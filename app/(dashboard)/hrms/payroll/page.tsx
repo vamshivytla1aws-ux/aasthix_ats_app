@@ -8,6 +8,7 @@ import Toast from "@/components/Toast";
 import { UI } from "@/lib/ui";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { apiFetchJson } from "@/lib/apiClient";
+import PayrollBatch from '@/components/hrms/PayrollBatch';
 
 type PayrollRun = {
   id: number;
@@ -147,10 +148,11 @@ export default function PayrollControlPage() {
     <AccessGate permissionKey="payroll.run">
       {toast ? <Toast message={toast.message} variant={toast.variant} onClose={() => setToast(null)} autoHideMs={1800} /> : null}
       <ModulePageFrame title="Payroll Control" subtitle="Generate payroll runs, approve payroll cycles, and export HRMS payroll reports.">
+        <PayrollBatch/>
         <section className={UI.card + " p-3 mb-4 bg-[var(--ats-fill-1)]"}>
           <div className="text-sm text-[var(--ats-text)]">
             CTC-first flow: <span className="font-semibold">1) Set CTC</span> in <a className="underline" href="/hrms/ctc">CTC Management</a>,{" "}
-            <span className="font-semibold">2) Generate/Approve/Lock payroll</span> here, <span className="font-semibold">3) Generate/download payslips</span> in{" "}
+            <span className="font-semibold">2) Review and generate payslips</span> here, <span className="font-semibold">3) Approve and lock payroll</span>. Individual payslips remain in{" "}
             <a className="underline" href="/salary">Salary</a>.
           </div>
           {selectedRun?.status === "locked" ? (
@@ -262,16 +264,13 @@ export default function PayrollControlPage() {
                             Approve
                           </button>
                         </div>
-                      ) : run.status === "approved" ? (
-                        <button type="button" className={UI.secondaryButton + " py-1.5 text-xs"} onClick={() => void lockRun(run.id)} disabled={busy}>
-                          Lock month
-                        </button>
                       ) : (
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-xs text-[var(--ats-text-muted)]">Locked</span>
+                          {run.status === "approved"&&<button type="button" className={UI.secondaryButton + " py-1.5 text-xs"} onClick={() => void lockRun(run.id)} disabled={busy}>Lock month</button>}
+                          <span className="text-xs text-[var(--ats-text-muted)]">{run.status}</span>
                           <input
                             className={UI.input + " h-8 w-48 text-xs"}
-                            placeholder="Unlock reason (admin)"
+                            placeholder="Reopen reason (owner/admin)"
                             value={unlockReasonByRun[run.id] || ""}
                             onChange={(e) =>
                               setUnlockReasonByRun((prev) => ({
@@ -281,7 +280,7 @@ export default function PayrollControlPage() {
                             }
                           />
                           <button type="button" className={UI.secondaryButton + " py-1.5 text-xs"} onClick={() => void unlockRun(run.id)} disabled={busy}>
-                            Unlock
+                            Reopen for correction
                           </button>
                         </div>
                       )}

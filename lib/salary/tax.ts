@@ -5,7 +5,7 @@ const DEFAULT_NEW_REGIME: TaxConfig = {
   financialYear: "FY 2025-26",
   regime: "new_regime",
   standardDeduction: 75000,
-  rebateThreshold: 1275000,
+  rebateThreshold: 1200000,
   cessPercent: 4,
   slabs: [
     { minAmount: 0, maxAmount: 400000, ratePercent: 0 },

@@ -79,6 +79,7 @@ export async function DELETE(_request: Request, { params }: { params: { id: stri
     );
   }
   const payslip = exists.rows[0];
+  if((await query('SELECT 1 FROM payslips WHERE id=$1 AND pdf_blob IS NOT NULL',[payslipId])).rowCount)return NextResponse.json({error:'Issued payslips are retained. Use a correction with a reason instead of deleting the historical PDF.'},{status:409});
   if (!await canAccessSalaryEmployee(auth.access, Number(payslip.employee_id))) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   if ((await getPayrollRunByMonthYear(Number(payslip.month), Number(payslip.year)))?.status === "locked") {
     return NextResponse.json({ error: "Payroll month is locked. The payslip cannot be deleted." }, { status: 409 });

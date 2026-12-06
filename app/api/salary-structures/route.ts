@@ -36,13 +36,14 @@ export async function POST(request: Request) {
   }
   try {
     const employeeId = Number(body.employeeId);
+    if(!body.agreedBreakup&&!body.packageReview)return NextResponse.json({error:'Use the reviewed CTC workflow to save a new salary package.'},{status:409});
     if (!Number.isSafeInteger(employeeId) || employeeId <= 0) throw new Error("Select an employee.");
     if (!await canAccessSalaryEmployee(auth.access, employeeId)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     const date = String(body.salaryMonth || "");
     const period = date.slice(0, 7);
     if (!salaryMonthPattern.test(period) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("Select a valid effective month.");
     const [year, month] = period.split("-").map(Number);
-    if ((await getPayrollRunByMonthYear(month, year))?.status === "locked") {
+    if (["locked","approved"].includes((await getPayrollRunByMonthYear(month, year))?.status || "")) {
       return NextResponse.json({ error: "Payroll month is locked. Salary setup cannot be changed." }, { status: 409 });
     }
     if (body.packageReview) {

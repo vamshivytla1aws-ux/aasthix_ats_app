@@ -154,7 +154,9 @@ describe("core HRMS with PostgreSQL storage and numbered migrations", () => {
     const read = (month?: string) => salarySetup(new Request(`http://localhost/api/salary-structures/${state.employeeId}${month ? `?month=${month}` : ""}`), context);
     expect((await (await read("2026-10")).json()).structure.agreed_breakup).toBeNull();
     expect((await (await read("2026-11")).json()).structure.agreed_breakup).toEqual(OFFER_BREAKUP);
-    expect((await (await generate(request({ employeeId: state.employeeId, year: 2026, month: 10, paidDays: 31, lopDays: 0, preview: true }))).json()).calculation.netMonthlySalary).toBe(135433.33);
+    const unreviewed=await generate(request({ employeeId: state.employeeId, year: 2026, month: 10, paidDays: 31, lopDays: 0, preview: true }));
+    expect(unreviewed.status).toBe(409);
+    expect((await unreviewed.json()).error).toContain('needs review');
     await salary("2026-10-01");
     expect(Number((await (await read()).json()).structure.id)).toBe(november.salaryStructureId);
     expect((await (await read("2026-10")).json()).structure.agreed_breakup).toEqual(OFFER_BREAKUP);

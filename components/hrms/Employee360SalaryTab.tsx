@@ -8,7 +8,8 @@ import SelfServiceSalaryView from "@/components/hrms/SelfServiceSalaryView";
 import StatusBadge from "@/components/enterprise/StatusBadge";
 import Toast from "@/components/Toast";
 import { ApiError, apiFetchJson } from "@/lib/apiClient";
-import PackageSalarySetup from "./PackageSalarySetup";
+import CtcSetup from "./CtcSetup";
+import PayslipRevisions from "./PayslipRevisions";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { UI } from "@/lib/ui";
 import { currentPayrollMonth, getMonthDaysFromDateString } from "@/lib/salary/monthDays";
@@ -79,6 +80,9 @@ export default function Employee360SalaryTab({ employeeId, employee, canManage =
   const [agreedBreakup, setAgreedBreakup] = React.useState<AgreedSalaryBreakup | null>(null);
   const [setupDirty, setSetupDirty] = React.useState(false);
   const [reviewPackage, setReviewPackage] = React.useState(false);
+  const [ctcPreviewHash,setCtcPreviewHash]=React.useState("");
+  const [daysConfirmed,setDaysConfirmed]=React.useState(false);
+  const [correctionReason,setCorrectionReason]=React.useState("");
   const [replaceReviewed, setReplaceReviewed] = React.useState(false);
   const [actualNetPaid, setActualNetPaid] = React.useState("");
   const setupRef = React.useRef<HTMLDetailsElement>(null);
@@ -148,6 +152,7 @@ export default function Employee360SalaryTab({ employeeId, employee, canManage =
     setCtcAnnual(structure.ctc_annual == null ? "" : String(Number(structure.ctc_annual)));
     setAgreedBreakup(structure.agreed_breakup || null);
     setSetupDirty(false);
+    setCtcPreviewHash("");setDaysConfirmed(false);
     setActualNetPaid("");
     setTaxRegime((String(structure.tax_regime || "new_regime") as "new_regime" | "old_regime" | "manual_tds"));
     setManualTdsAnnual(structure.manual_tds_annual == null ? "" : String(Number(structure.manual_tds_annual)));
@@ -163,6 +168,7 @@ export default function Employee360SalaryTab({ employeeId, employee, canManage =
     await refresh(key => typeof key === "string" && key.startsWith(`/api/salary-structures/${employeeId}?month=`));
     await refresh(`/api/hrms/employees/${employeeId}/setup`);
     setSetupDirty(false);
+    setCtcPreviewHash("");setDaysConfirmed(false);
     setActualNetPaid("");
   }
 
@@ -271,10 +277,11 @@ export default function Employee360SalaryTab({ employeeId, employee, canManage =
   async function generatePayslip(preview = false) {
     if (employeeId <= 0) return setToast({ message: "Please select employee", variant: "blocked" });
     if (setupDirty) return setToast({ message: "Save the salary setup changes first.", variant: "blocked" });
+    if(monthStructure?.payroll_package && !preview && !ctcPreviewHash)return setToast({message:"Preview this payslip before generating.",variant:"blocked"});
     setBusy(true);
     try {
       const [year, month] = salaryMonth.split("-").map(Number);
-      const response = await apiFetchJson<{ payslipId?: number; calculation?: SalaryCalculation; operation_status?: "success" | "partial" | "blocked" | "error"; user_message?: string }>("/api/payslips/generate", {
+      const response = await apiFetchJson<{ payslipId?: number; calculation?: SalaryCalculation; previewHash?:string; operation_status?: "success" | "partial" | "blocked" | "error"; user_message?: string }>("/api/payslips/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -285,10 +292,11 @@ export default function Employee360SalaryTab({ employeeId, employee, canManage =
           paidDays: Number(totalPaidDays || 0),
           lopDays: Number(lopDays || 0),
           preview,
+          ...(monthStructure?.payroll_package?{daysConfirmed,correctionReason,previewHash:preview?undefined:ctcPreviewHash}:{}),
           ...(actualNetPaid.trim() !== "" ? { actualNetPaid: Number(actualNetPaid) } : {}),
         }),
       });
-      if (preview && response.calculation) { setCalculation(response.calculation); return; }
+      if (preview && response.calculation) { setCalculation(response.calculation); setCtcPreviewHash(response.previewHash||""); return; }
       setToast({
         message: response.user_message || "Payslip generated successfully.",
         variant: response.operation_status === "blocked" ? "blocked" : response.operation_status === "error" ? "error" : "success",
@@ -340,9 +348,9 @@ export default function Employee360SalaryTab({ employeeId, employee, canManage =
           : monthStructureSwr.error ? <p role="alert" className="mt-3 text-sm">Unable to load this month&apos;s salary setup. <button type="button" className="underline" onClick={() => void monthStructureSwr.mutate()}>Try again</button>.</p>
           : salaryMonth && !monthStructure ? <p className="mt-3 text-sm">Loading salary setup for the selected month…</p> : null}
         {monthStructure && <section aria-label="Saved salary calculation" className="mt-3 rounded-lg border border-[var(--ats-border)] p-3 text-sm">
-          <p className="font-semibold">Saved calculation: {monthStructure.package_review ? "Reviewed package" : monthStructure.agreed_breakup ? "Agreed offer breakup" : "Automatic calculation"}</p>
+          <p className="font-semibold">Saved calculation: {monthStructure.payroll_package ? "Reviewed CTC" : monthStructure.package_review ? "Reviewed package" : monthStructure.agreed_breakup ? "Agreed offer breakup" : "Automatic calculation"}</p>
           <p className="mt-1 text-xs text-[var(--ats-text-muted)]">Effective month {String(monthStructure.effective_from ?? monthStructure.salary_month ?? "").slice(0, 7) || "unavailable"}.</p>
-          {!monthStructure.package_review && !monthStructure.agreed_breakup && Number(monthStructure.ctc_annual) === 1800000 && <>
+          {!monthStructure.payroll_package && !monthStructure.package_review && !monthStructure.agreed_breakup && Number(monthStructure.ctc_annual) === 1800000 && <>
             <p className="mt-2">The supplied ₹18 lakh offer is not saved for this salary month. That offer gives full-month earnings of ₹1,50,000, deductions of ₹15,817 and net pay of ₹1,34,183.</p>
             {canManage && <button type="button" className={UI.secondaryButton + " mt-3"} disabled={busy} onClick={reviewSuppliedOffer}>Review supplied ₹18 lakh offer</button>}
             <p className="mt-2 text-xs text-[var(--ats-text-muted)]">Review the breakup and select Save Structure once to use it for future payslips. Existing PDFs remain unchanged.</p>
@@ -357,10 +365,10 @@ export default function Employee360SalaryTab({ employeeId, employee, canManage =
             <input type="month" className={UI.input} disabled={busy || reviewPackage} value={salaryMonth.slice(0, 7)} onChange={e => selectMonth(e.target.value)} />
           </label>
           <label className={UI.label}>Eligible days before absence
-            <input type="number" className={UI.input} disabled={busy} min={0} max={Number(definedWorkDays)} value={totalPaidDays} onChange={e => { setTotalPaidDays(e.target.value); setCalculation(null); }} />
+            <input type="number" className={UI.input} disabled={busy} min={0} max={Number(definedWorkDays)} value={totalPaidDays} onChange={e => { setTotalPaidDays(e.target.value); setCalculation(null); setCtcPreviewHash(""); setDaysConfirmed(false); }} />
           </label>
           <label className={UI.label}>Absent / unpaid days
-            <input type="number" className={UI.input} disabled={busy} min={0} max={Number(totalPaidDays)} value={lopDays} onChange={e => { setLopDays(e.target.value); setCalculation(null); }} />
+            <input type="number" className={UI.input} disabled={busy} min={0} max={Number(totalPaidDays)} value={lopDays} onChange={e => { setLopDays(e.target.value); setCalculation(null); setCtcPreviewHash(""); setDaysConfirmed(false); }} />
           </label>
         </div>
         {monthStructure?.agreed_breakup && <div className="mt-4 max-w-sm">
@@ -369,7 +377,8 @@ export default function Employee360SalaryTab({ employeeId, employee, canManage =
           </label>
           <p className="mt-1 text-xs text-[var(--ats-text-muted)]">For past payments. Any difference is shown as a payment adjustment.</p>
         </div>}
-        <p className="mt-3 text-sm text-[var(--ats-text-muted)]">{Math.max(0, Number(totalPaidDays) - Number(lopDays))} payable days out of {definedWorkDays}. {monthStructure?.package_review ? "Reviewed cash earnings and deductions are prorated together." : monthStructure?.agreed_breakup ? "Agreed earnings and deductions are prorated once. Net pay is rounded down to whole rupees." : "Uses the automatic calculation when that setup is saved."}</p>
+        {monthStructure?.payroll_package&&<div className="mt-3 space-y-3"><label className="flex gap-2 text-sm"><input type="checkbox" checked={daysConfirmed} onChange={e=>{setDaysConfirmed(e.target.checked);setCtcPreviewHash("");}}/>I confirm these eligible and absent days. Missing attendance has not been treated as absence.</label><label className={UI.label}>Correction reason, if replacing an issued payslip<input className={UI.input} value={correctionReason} onChange={e=>setCorrectionReason(e.target.value)}/></label><a className="underline" href={`/api/hrms/ctc/${employeeId}/breakup`}>Download approved CTC statement</a></div>}
+        <p className="mt-3 text-sm text-[var(--ats-text-muted)]">{Math.max(0, Number(totalPaidDays) - Number(lopDays))} payable days out of {definedWorkDays}. {monthStructure?.payroll_package ? "Uses approved CTC with statutory deductions and year-to-date TDS calculated separately." : monthStructure?.package_review ? "Reviewed cash earnings and deductions are prorated together." : monthStructure?.agreed_breakup ? "Agreed earnings and deductions are prorated once. Net pay is rounded down to whole rupees." : "Uses the automatic calculation when that setup is saved."}</p>
         <div className="mt-4 flex flex-wrap gap-3">
           <button type="button" className={UI.secondaryButton} disabled={busy || reviewPackage || setupDirty || !salaryMonth || !canManage || !monthStructure || !!monthStructureSwr.error} onClick={() => void generatePayslip(true)}>Preview payslip</button>
           <button type="button" className={UI.primaryButton} disabled={busy || reviewPackage || setupDirty || !salaryMonth || !canManage || !monthStructure || !!monthStructureSwr.error} onClick={() => void generatePayslip()}>Generate payslip</button>
@@ -378,14 +387,7 @@ export default function Employee360SalaryTab({ employeeId, employee, canManage =
         {calculation && [...calculation.earningsAnnual, ...calculation.deductionsAnnual].filter(row => row.key === "payment_adjustment").map(row => <p key={row.key} className="mt-2 text-sm">{row.name}: {row.type === "earning" ? "+" : "−"}₹{inr(row.amountForMonth || 0)}</p>)}
       </section>
 
-      {reviewPackage && <PackageSalarySetup employeeId={employeeId} initialMonth={salaryMonth.slice(0, 7)} onCancel={() => setReviewPackage(false)}
-        onSaved={async month => {
-          selectMonth(month);
-          await refreshSavedSetup();
-          setReviewPackage(false);
-          setToast({ message: "Reviewed package saved. Preview the payslip for this month.", variant: "success" });
-          generatorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-        }} />}
+      {reviewPackage && <CtcSetup employeeId={employeeId} initialMonth={salaryMonth.slice(0,7)} onCancel={()=>setReviewPackage(false)} onDone={async()=>{await refreshSavedSetup();setReviewPackage(false);setToast({message:"Reviewed CTC saved. Confirm days and preview the selected month.",variant:"success"});}}/>}
       {/* Generated Payslips */}
       <section className={UI.card + " p-4 sm:p-5"}>
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -432,12 +434,7 @@ export default function Employee360SalaryTab({ employeeId, employee, canManage =
                       <a className="text-[var(--ats-text-muted)] hover:text-[var(--ats-text)] transition" href={`/api/payslips/${row.id}/download`}>
                         PDF
                       </a>
-                      {canManage && <button
-                        className="text-rose-400 hover:underline"
-                        onClick={() => void deletePayslip(row.id)}
-                      >
-                        Delete
-                      </button>}
+                      <PayslipRevisions payslipId={row.id} />
                     </td>
                   </tr>
                 ))
@@ -459,7 +456,7 @@ export default function Employee360SalaryTab({ employeeId, employee, canManage =
           <p>This month uses a reviewed package. Edit it above or choose a different calculation here.</p>
           {canManage && <button type="button" className={UI.secondaryButton + " mt-2"} onClick={() => setReplaceReviewed(true)}>Change calculation type</button>}
         </div>}
-        <fieldset disabled={!canManage || busy || reviewPackage || (!monthStructure && !missingSetup) || (Boolean(monthStructure?.package_review) && !replaceReviewed)}>
+        <fieldset disabled={Boolean(monthStructure?.payroll_package) || !canManage || busy || reviewPackage || (!monthStructure && !missingSetup) || (Boolean(monthStructure?.package_review) && !replaceReviewed)}>
         <p className="mt-3 text-sm text-[var(--ats-text-muted)]">Personal and employment details come from the Details section. Set salary amounts and payroll identity details here.</p>
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ats-border)] pb-3 mb-4">
           <div>

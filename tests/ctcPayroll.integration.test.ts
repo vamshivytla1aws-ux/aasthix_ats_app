@@ -1,0 +1,434 @@
+import { beforeAll, beforeEach, afterAll, it, expect, vi } from "vitest";
+import { PGlite } from "@electric-sql/pglite";
+import { readFile } from "node:fs/promises";
+import { policy, profile } from "./fixtures/ctc";
+const state = vi.hoisted(() => ({
+  db: null as any,
+  access: {
+    user_id: 1,
+    email: "hr@example.test",
+    role: "workspace_owner",
+    access_scope: "all",
+    permissions: {
+      "salary.manage": true,
+      "salary.view": true,
+      "payroll.run": true,
+    } as Record<string, boolean>,
+  },
+  jobs: [] as unknown[],
+}));
+vi.mock("@/lib/db", () => {
+  const query = async (sql: string, values?: unknown[]) => {
+    const r = await state.db.query(sql, values);
+    return { rows: r.rows, rowCount: r.rows.length || r.affectedRows || 0 };
+  };
+  return { query, pool: { connect: async () => ({ query, release() {} }) } };
+});
+vi.mock("@/lib/rbac", () => ({
+  requirePermission: async (key: string) =>
+    state.access.permissions[key]
+      ? { ok: true, access: state.access }
+      : { ok: false, status: 403, error: "Forbidden" },
+  loadUserAccess: async () => state.access,
+}));
+vi.mock("@/lib/queue/connection", () => ({ getBullConnection: () => ({}) }));
+vi.mock("bullmq", () => ({
+  Queue: class {
+    async waitUntilReady() {}
+    async add(...args: unknown[]) {
+      state.jobs.push(args);
+    }
+  },
+  Worker: class {
+    on() {
+      return this;
+    }
+  },
+}));
+import { POST as setup, GET as readSetup } from "@/app/api/hrms/ctc/route";
+import { estimateCtc, saveCtc } from "@/lib/salary/ctcService";
+import { generateCtcPayslip } from "@/lib/salary/ctcPayslip";
+import {
+  POST as batches,
+  GET as readBatch,
+} from "@/app/api/hrms/payroll/batches/route";
+import { processPayrollItem } from "@/lib/salary/payrollQueue";
+import { GET as statement } from "@/app/api/hrms/ctc/[employeeId]/breakup/route";
+import { GET as revisions } from "@/app/api/payslips/[id]/revisions/route";
+import { unlockPayrollRun } from "@/lib/hrms/payroll";
+const request = (v: unknown) =>
+  new Request("http://localhost/test", {
+    method: "POST",
+    body: JSON.stringify(v),
+  });
+const actor = () => state.access as any;
+let policyId = 0;
+const quoteRequest = () => ({
+  employeeId: 2,
+  policyId,
+  month: "2026-10",
+  basis: "annual_ctc" as const,
+  amount: 1800000,
+});
+const days = () => ({
+  employeeId: 2,
+  month: 10,
+  year: 2026,
+  paidDays: 31,
+  lopDays: 0,
+  daysConfirmed: true,
+});
+async function approveSetup() {
+  const response = await setup(
+    request({
+      action: "policy",
+      confirmed: true,
+      name: "Verified staging policy",
+      state: "TG",
+      category: "IT - verified test category",
+      from: "2026-10-01",
+      to: "2027-03-31",
+      rules: policy,
+      sources: "Official sources and independent fixture review; staging only",
+    }),
+  );
+  expect(response.status).toBe(200);
+  policyId = Number((await response.json()).id);
+  for (const row of (
+    await state.db.query("SELECT id FROM hrms_payroll_tax_rules")
+  ).rows) {
+    expect(
+      (
+        await setup(
+          request({
+            action: "approveTax",
+            id: Number(row.id),
+            confirmed: true,
+            note: "Official published tax benchmarks reconciled in staging",
+          }),
+        )
+      ).status,
+    ).toBe(200);
+  }
+  expect(
+    (
+      await setup(
+        request({
+          action: "profile",
+          employeeId: 2,
+          financialYear: "FY 2026-27",
+          confirmed: true,
+          proofReference: "Staging reviewed employee facts and opening payroll",
+          details: profile,
+        }),
+      )
+    ).status,
+  ).toBe(200);
+}
+async function save() {
+  const estimate = await estimateCtc(quoteRequest());
+  return saveCtc({ ...quoteRequest(), previewHash: estimate.previewHash }, 1);
+}
+beforeAll(async () => {
+  state.db = new PGlite();
+  await state.db.exec(
+    `CREATE TABLE users(id SERIAL PRIMARY KEY,full_name TEXT NOT NULL,email TEXT UNIQUE NOT NULL,role TEXT DEFAULT 'employee',is_active BOOLEAN DEFAULT true,password_hash TEXT,token_version INT DEFAULT 1,created_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW());CREATE TABLE app_audit_events(id SERIAL PRIMARY KEY,actor_user_id INT,action TEXT,metadata JSONB);CREATE TABLE user_permissions(user_id INT,permission_key TEXT,allowed BOOLEAN);`,
+  );
+  for (const name of [
+    "0064_employee_attendance.sql",
+    "0073_salary_module.sql",
+    "0074_hrms_leave_module.sql",
+    "0075_hrms_enterprise_modules.sql",
+    "0076_payroll_locked_status.sql",
+    "0077_hrms_doc_compliance_payroll_controls.sql",
+    "0078_payslip_tax_sheet_snapshot.sql",
+    "0086_salary_defined_work_days.sql",
+    "0104_employee_directory_baseline.sql",
+    "0108_agreed_salary_breakup.sql",
+    "0109_payslip_employee_snapshot.sql",
+    "0110_employee_job_details.sql",
+    "0111_hrms_salary_review_and_corrections.sql",
+    "0114_hrms_ctc_payroll.sql",
+  ])
+    await state.db.exec(await readFile("migrations/" + name, "utf8"));
+}, 30000);
+afterAll(async () => {
+  await state.db?.close();
+});
+beforeEach(async () => {
+  await state.db.exec(
+    `TRUNCATE users RESTART IDENTITY CASCADE;INSERT INTO users(id,full_name,email,role,employee_code,joining_date,employment_status)VALUES(1,'Sample HR','hr@example.test','workspace_owner','HR-1','2025-04-01','active'),(2,'Sample Employee','employee@example.test','employee','EMP-2','2025-04-01','active'),(3,'Other Employee','other@example.test','employee','EMP-3','2025-04-01','active');`,
+  );
+  await state.db.exec(
+    await readFile("migrations/0114_hrms_ctc_payroll.sql", "utf8"),
+  );
+  state.access = {
+    user_id: 1,
+    email: "hr@example.test",
+    role: "workspace_owner",
+    access_scope: "all",
+    permissions: {
+      "salary.manage": true,
+      "salary.view": true,
+      "payroll.run": true,
+    },
+  };
+  state.jobs = [];
+  vi.stubEnv("REDIS_URL", "redis://staging.invalid:6379");
+  await approveSetup();
+});
+it("seeds all templates and blocks incomplete / unapproved payroll facts", async () => {
+  expect(
+    (await state.db.query("SELECT * FROM hrms_salary_templates")).rows,
+  ).toHaveLength(10);
+  await expect(
+    estimateCtc({ ...quoteRequest(), employeeId: 3 }),
+  ).rejects.toThrow(/approve/);
+  await expect(
+    estimateCtc({ ...quoteRequest(), month: "2026-09" }),
+  ).rejects.toThrow(/policy/);
+});
+it("stores immutable employee versions, preserves exact inputs, and prints a separate CTC PDF", async () => {
+  const first = await save();
+  expect(first.quote.ctcAnnual).toBe(1800000);
+  const row = (
+    await state.db.query("SELECT * FROM salary_structures WHERE id=$1", [
+      first.salaryStructureId,
+    ])
+  ).rows[0];
+  expect(row.payroll_package.basis).toBe("annual_ctc");
+  await expect(
+    state.db.query("UPDATE salary_structures SET ctc_annual=1 WHERE id=$1", [
+      first.salaryStructureId,
+    ]),
+  ).rejects.toThrow(/immutable/);
+  const estimate = await estimateCtc({ ...quoteRequest(), amount: 2000000 });
+  await saveCtc(
+    { ...quoteRequest(), amount: 2000000, previewHash: estimate.previewHash },
+    1,
+  );
+  expect(
+    (await state.db.query("SELECT id FROM salary_structures")).rows,
+  ).toHaveLength(2);
+  const pdf = await statement(
+    new Request("http://localhost/test?structureId=" + first.salaryStructureId),
+    { params: { employeeId: "2" } },
+  );
+  expect(pdf.status).toBe(200);
+  expect(
+    Buffer.from(await pdf.arrayBuffer())
+      .subarray(0, 5)
+      .toString(),
+  ).toBe("%PDF-");
+});
+it("rejects stale previews after declarations change and requires confirmed days", async () => {
+  const estimate = await estimateCtc(quoteRequest());
+  await setup(
+    request({
+      action: "profile",
+      employeeId: 2,
+      financialYear: "FY 2026-27",
+      confirmed: true,
+      proofReference: "Updated employee regime choice",
+      details: { ...profile, regime: "old_regime" },
+    }),
+  );
+  await expect(
+    saveCtc({ ...quoteRequest(), previewHash: estimate.previewHash }, 1),
+  ).rejects.toThrow(/changed/);
+  await save();
+  expect(
+    (
+      await generateCtcPayslip(
+        { ...days(), daysConfirmed: false, preview: true },
+        actor(),
+      )
+    ).status,
+  ).toBe(409);
+});
+it("generates matching preview / PDF / stored totals and retains corrected original PDF bytes", async () => {
+  await save();
+  const response = await generateCtcPayslip(
+    { ...days(), preview: true },
+    actor(),
+  );
+  expect(response.status, await response.clone().text()).toBe(200);
+  const preview = await response.json();
+  const generated = await (
+    await generateCtcPayslip(
+      { ...days(), previewHash: preview.previewHash },
+      actor(),
+    )
+  ).json();
+  expect(generated.payslipId).toBeTruthy();
+  const original = (await state.db.query("SELECT * FROM payslips")).rows[0];
+  expect(Number(original.net_salary)).toBe(
+    preview.calculation.netMonthlySalary,
+  );
+  const duplicate = await (
+    await generateCtcPayslip(
+      { ...days(), previewHash: preview.previewHash },
+      actor(),
+    )
+  ).json();
+  expect(duplicate.payslipId).toBe(generated.payslipId);
+  const changedDays = { ...days(), paidDays: 30 };
+  const updated = await (
+    await generateCtcPayslip({ ...changedDays, preview: true }, actor())
+  ).json();
+  expect(
+    (
+      await generateCtcPayslip(
+        { ...changedDays, previewHash: updated.previewHash },
+        actor(),
+      )
+    ).status,
+  ).toBe(409);
+  expect(
+    (
+      await generateCtcPayslip(
+        {
+          ...changedDays,
+          previewHash: updated.previewHash,
+          correctionReason: "One eligible day was entered incorrectly",
+        },
+        actor(),
+      )
+    ).status,
+  ).toBe(200);
+  const originals = (
+    await state.db.query("SELECT * FROM hrms_payslip_revisions")
+  ).rows;
+  expect(originals).toHaveLength(1);
+  expect(Buffer.from(originals[0].pdf_blob)).toEqual(
+    Buffer.from(original.pdf_blob),
+  );
+  const list = await revisions(new Request("http://localhost/test"), {
+    params: { id: String(original.id) },
+  });
+  expect((await list.json()).revisions).toHaveLength(1);
+});
+it("queues reviewed selections once, runs the real processor, and exports complete results", async () => {
+  await save();
+  const input = { action: "preview", month: 10, year: 2026, items: [days()] };
+  const preview = await (await batches(request(input))).json();
+  expect(preview.items[0].ready, JSON.stringify(preview)).toBe(true);
+  const body = {
+    ...input,
+    action: "generate",
+    retryKey: crypto.randomUUID(),
+    items: [{ ...days(), previewHash: preview.items[0].previewHash }],
+  };
+  const created = await batches(request(body));
+  expect(created.status).toBe(200);
+  const { batchId } = await created.json();
+  expect((await (await batches(request(body))).json()).batchId).toBe(batchId);
+  expect(
+    (await state.db.query("SELECT * FROM hrms_payroll_batch_items")).rows,
+  ).toHaveLength(1);
+  const item = (await state.db.query("SELECT id FROM hrms_payroll_batch_items"))
+    .rows[0];
+  await processPayrollItem(Number(item.id));
+  await processPayrollItem(Number(item.id));
+  expect((await state.db.query("SELECT * FROM payslips")).rows).toHaveLength(1);
+  const zip = await readBatch(
+    new Request(`http://localhost/test?id=${batchId}&export=zip`),
+  );
+  expect(zip.headers.get("Content-Type")).toBe("application/zip");
+  expect((await zip.arrayBuffer()).byteLength).toBeGreaterThan(500);
+  const csv = await readBatch(
+    new Request(`http://localhost/test?id=${batchId}&export=csv`),
+  );
+  expect(await csv.text()).toContain("Sample Employee");
+});
+it("honours lock and maker/checker constraints in direct writes and queued work", async () => {
+  await save();
+  const preview = await (
+    await generateCtcPayslip({ ...days(), preview: true }, actor())
+  ).json();
+  await state.db.exec(
+    "INSERT INTO payroll_runs(month,year,status,generated_by_user_id)VALUES(10,2026,'generated',1)",
+  );
+  await expect(
+    state.db.exec(
+      "UPDATE payroll_runs SET status='approved',approved_by_user_id=1",
+    ),
+  ).rejects.toThrow(/cannot approve/);
+  await state.db.exec(
+    "UPDATE payroll_runs SET status='approved',approved_by_user_id=3;UPDATE payroll_runs SET status='locked'",
+  );
+  expect(
+    (
+      await generateCtcPayslip(
+        { ...days(), previewHash: preview.previewHash },
+        actor(),
+      )
+    ).status,
+  ).toBe(409);
+  await expect(save()).rejects.toThrow(/approved or locked/);
+  const run = (await state.db.query("SELECT id FROM payroll_runs")).rows[0];
+  await unlockPayrollRun(Number(run.id), 1, "Reopen for verified correction");
+  expect(
+    (
+      await state.db.query(
+        "SELECT status,approved_by_user_id FROM payroll_runs",
+      )
+    ).rows[0],
+  ).toMatchObject({ status: "generated", approved_by_user_id: null });
+});
+it("denies employee mutation and another employee’s CTC or historical documents", async () => {
+  await save();
+  state.access = {
+    ...state.access,
+    user_id: 3,
+    role: "employee",
+    permissions: {
+      "salary.view": true,
+      "salary.manage": true,
+      "payroll.run": true,
+    },
+  };
+  expect(
+    (await setup(request({ action: "estimate", ...quoteRequest() }))).status,
+  ).toBe(403);
+  expect(
+    (await readSetup(new Request("http://localhost/test?employeeId=2"))).status,
+  ).toBe(403);
+  expect(
+    (
+      await statement(new Request("http://localhost/test"), {
+        params: { employeeId: "2" },
+      })
+    ).status,
+  ).toBe(403);
+  expect(
+    (
+      await batches(
+        request({ action: "preview", items: [days()], month: 10, year: 2026 }),
+      )
+    ).status,
+  ).toBe(403);
+});
+it("rechecks revoked permissions when a reviewed payroll item reaches the worker", async () => {
+  await save();
+  const selection = { action: "preview", month: 10, year: 2026, items: [days()] };
+  const preview = await (await batches(request(selection))).json();
+  expect((await batches(request({ ...selection, action: "generate", retryKey: crypto.randomUUID(), items: [{ ...days(), previewHash: preview.items[0].previewHash }] }))).status).toBe(200);
+  const item = (await state.db.query("SELECT id FROM hrms_payroll_batch_items")).rows[0];
+  state.access.permissions["payroll.run"] = false;
+  await expect(processPayrollItem(Number(item.id))).rejects.toThrow(/revoked/);
+  expect((await state.db.query("SELECT status FROM hrms_payroll_batch_items")).rows[0].status).toBe("failed");
+  expect((await state.db.query("SELECT * FROM payslips")).rows).toHaveLength(0);
+});
+it("saves and explicitly clears optional payroll identifiers in a new immutable salary revision", async () => {
+  const firstRequest = { ...quoteRequest(), identifiers: { pan: "ABCDE1234F", uanNumber: "123456789012", bankAccountNumber: "1234567890" } };
+  const first = await estimateCtc(firstRequest);
+  await saveCtc({ ...firstRequest, previewHash: first.previewHash }, 1);
+  const nextRequest = { ...quoteRequest(), identifiers: { pan: "", uanNumber: "", bankAccountNumber: "" } };
+  const next = await estimateCtc(nextRequest);
+  await saveCtc({ ...nextRequest, previewHash: next.previewHash }, 1);
+  const rows = (await state.db.query("SELECT pan,uan_number,bank_account_number FROM salary_structures ORDER BY id")).rows;
+  expect(rows).toHaveLength(2);
+  expect(rows[0].pan).toBe("ABCDE1234F");
+  expect(rows[1]).toMatchObject({pan:null,uan_number:null,bank_account_number:null});
+});

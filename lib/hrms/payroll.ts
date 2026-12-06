@@ -35,15 +35,26 @@ export async function createOrUpdatePayrollRun(input: {
     [input.month, input.year],
   );
   const existingRun = existing.rows[0] as
-    | { id: number; status: string; generated_by_user_id: number | null; approved_by_user_id: number | null }
+    | {
+        id: number;
+        status: string;
+        generated_by_user_id: number | null;
+        approved_by_user_id: number | null;
+      }
     | undefined;
-  if (existingRun?.status === "locked") {
+  if (existingRun?.status === "locked" || existingRun?.status === "approved") {
     await writeAuditLog({
       actorUserId: input.actorUserId,
       action: "hrms.payroll.run.generate_blocked_locked",
-      metadata: { payroll_run_id: existingRun.id, month: input.month, year: input.year },
+      metadata: {
+        payroll_run_id: existingRun.id,
+        month: input.month,
+        year: input.year,
+      },
     });
-    const error = new Error("Payroll month is locked. Unlock before generating again.");
+    const error = new Error(
+      "Payroll month is locked. Unlock before generating again.",
+    );
     (error as Error & { code?: string }).code = "PAYROLL_LOCKED";
     throw error;
   }
@@ -67,7 +78,12 @@ export async function createOrUpdatePayrollRun(input: {
   await writeAuditLog({
     actorUserId: input.actorUserId,
     action: "hrms.payroll.run.generated",
-    metadata: { payroll_run_id: id, month: input.month, year: input.year, status },
+    metadata: {
+      payroll_run_id: id,
+      month: input.month,
+      year: input.year,
+      status,
+    },
   });
   return id;
 }
@@ -82,7 +98,10 @@ export async function approvePayrollRun(id: number, actorUserId: number) {
     (error as Error & { code?: string }).code = "PAYROLL_NOT_FOUND";
     throw error;
   }
-  const row = existing.rows[0] as { generated_by_user_id: number | null; status: string };
+  const row = existing.rows[0] as {
+    generated_by_user_id: number | null;
+    status: string;
+  };
   if (row.status === "locked") {
     await writeAuditLog({
       actorUserId,
@@ -93,13 +112,18 @@ export async function approvePayrollRun(id: number, actorUserId: number) {
     (error as Error & { code?: string }).code = "PAYROLL_LOCKED";
     throw error;
   }
-  if (row.generated_by_user_id && Number(row.generated_by_user_id) === actorUserId) {
+  if (
+    row.generated_by_user_id &&
+    Number(row.generated_by_user_id) === actorUserId
+  ) {
     await writeAuditLog({
       actorUserId,
       action: "hrms.payroll.run.approve_blocked_maker_checker",
       metadata: { payroll_run_id: id },
     });
-    const error = new Error("Maker-checker violation: generator cannot approve the same payroll run.");
+    const error = new Error(
+      "Maker-checker violation: generator cannot approve the same payroll run.",
+    );
     (error as Error & { code?: string }).code = "MAKER_CHECKER_BLOCKED";
     throw error;
   }
@@ -154,7 +178,11 @@ export async function lockPayrollRun(id: number, actorUserId: number) {
   });
 }
 
-export async function unlockPayrollRun(id: number, actorUserId: number, reason: string) {
+export async function unlockPayrollRun(
+  id: number,
+  actorUserId: number,
+  reason: string,
+) {
   const existing = await query(
     `SELECT status FROM payroll_runs WHERE id = $1 LIMIT 1`,
     [id],
@@ -165,8 +193,10 @@ export async function unlockPayrollRun(id: number, actorUserId: number, reason: 
     throw error;
   }
   const status = String(existing.rows[0]?.status || "draft");
-  if (status !== "locked") {
-    const error = new Error("Only locked payroll runs can be unlocked.");
+  if (status !== "locked" && status !== "approved") {
+    const error = new Error(
+      "Only approved or locked payroll runs can be reopened.",
+    );
     (error as Error & { code?: string }).code = "PAYROLL_NOT_LOCKED";
     throw error;
   }
@@ -174,7 +204,9 @@ export async function unlockPayrollRun(id: number, actorUserId: number, reason: 
     `
       UPDATE payroll_runs
       SET
-        status = 'approved',
+        status = 'generated',
+        approved_by_user_id = NULL,
+        approved_at = NULL,
         unlocked_by_user_id = $2,
         unlocked_at = NOW(),
         unlock_reason = $3,

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OFFER_BREAKUP } from "@/lib/salary/agreed";
 
-vi.mock("@/lib/rbac", () => ({ requirePermission: vi.fn(async () => ({ ok: true, access: { user_id: 9 } })) }));
+vi.mock("@/lib/rbac", () => ({ requirePermission: vi.fn(async () => ({ ok: true, access: { user_id: 9, role: "workspace_owner", permissions: {"salary.manage":true} } })) }));
 vi.mock("@/lib/db", () => {
   const query = vi.fn(async () => ({ rows: [{ id: 7 }], rowCount: 1 }));
   return { query, pool: { connect: async () => ({ query, release() {} }) } };
@@ -37,7 +37,7 @@ describe("simple payslip generation", () => {
     const response = await POST(request({ preview: true }));
     expect(response.status).toBe(200);
     expect((await response.json()).calculation.netMonthlySalary).toBe(129854);
-    expect(query).not.toHaveBeenCalled();
+    expect(vi.mocked(query).mock.calls.every(([sql])=>sql.trim().startsWith("SELECT"))).toBe(true);
     expect(buildPayslipPdf).not.toHaveBeenCalled();
     expect(getMonthlyApprovedLopDays).not.toHaveBeenCalled();
   });
@@ -69,7 +69,7 @@ describe("simple payslip generation", () => {
     const data = await response.json();
     expect(data.calculation.netMonthlySalary).toBe(60598);
     expect(data.calculation.earningsAnnual.find((row: any) => row.key === "payment_adjustment").amountForMonth).toBe(4327.72);
-    expect(query).not.toHaveBeenCalled();
+    expect(vi.mocked(query).mock.calls.every(([sql])=>sql.trim().startsWith("SELECT"))).toBe(true);
   });
   it.each([-1, "60598", 60598.001, 100000001])("rejects invalid actual payment %s", async actualNetPaid => {
     expect((await POST(request({ actualNetPaid }))).status).toBe(400);

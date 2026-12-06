@@ -27,6 +27,7 @@ export type SalaryCalcInput = {
   healthInsuranceAnnual?: number | null;
   agreedBreakup?: AgreedSalaryBreakup | null;
   packageReview?: PackageReview | null;
+  payrollPackage?: import('./ctcTypes').StoredCtcPackage | null;
 };
 
 export type PackageReview = {

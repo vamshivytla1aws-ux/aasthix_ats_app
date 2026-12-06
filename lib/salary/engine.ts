@@ -1,6 +1,7 @@
 import { query } from "@/lib/db";
 import { calculateAgreedSalary } from "@/lib/salary/agreed";
 import { calculateReviewedPackage } from "@/lib/salary/packageReview";
+import {calculateStoredCtc} from './ctcService';
 import { amountToRupeesWords } from "@/lib/salary/numberToWords";
 import { calculateAnnualTaxFromConfig, loadActiveTaxConfig } from "@/lib/salary/tax";
 import type { SalaryCalcInput, SalaryCalcResult, SalaryComponent } from "@/lib/salary/types";
@@ -64,6 +65,7 @@ function deduction(name: string, key: string, annual: number, monthly: number, s
 }
 
 export async function calculateSalaryStructure(input: SalaryCalcInput): Promise<SalaryCalcResult> {
+  if(input.payrollPackage)return (await calculateStoredCtc({...input,payrollPackage:input.payrollPackage})).calculation;
   if (input.agreedBreakup) return calculateAgreedSalary(input);
   if (input.packageReview) return calculateReviewedPackage(input);
   validateInput(input);

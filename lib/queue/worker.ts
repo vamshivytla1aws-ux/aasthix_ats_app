@@ -9,6 +9,8 @@ import { AI_MATCH_QUEUE_NAME, getAiMatchQueue } from "@/lib/queue/queue";
 import { aiMatchingConfig } from "@/lib/config/aiMatching";
 import { runSkillProfileExtractCore } from "@/lib/matchJobs/runSkillProfileExtractCore";
 import { query } from "@/lib/db";
+import {startPayrollWorker} from '@/lib/salary/payrollQueue';
+startPayrollWorker();
 
 const failureTimestamps: number[] = [];
 

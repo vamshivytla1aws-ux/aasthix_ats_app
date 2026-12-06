@@ -6,6 +6,7 @@ import { UI } from "@/lib/ui";
 import type { EmployeeSalaryOverview } from "@/lib/salary/overview";
 import { currentPayrollMonth } from "@/lib/salary/monthDays";
 import { ApiError } from "@/lib/apiClient";
+import {employerCostLabels} from '@/lib/salary/ctcTypes';
 
 const rupees = (amount: number) => `₹${amount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 export default function SelfServiceSalaryDetails({ employeeId }: { employeeId?: number }) {
@@ -30,6 +31,7 @@ export default function SelfServiceSalaryDetails({ employeeId }: { employeeId?: 
             </div>)}</dl>
           </section>)}
         </div>
+        {salary.mode==='Reviewed CTC'&&<div className="mt-4"><h3 className="font-semibold">Employer costs and provisions</h3><p className="my-2 text-sm">These are included in CTC and are separate from monthly cash earnings.</p><dl className="space-y-1 text-sm">{Object.entries(salary.employer_costs||{}).map(([label,value])=><div className="flex justify-between gap-3" key={label}><dt>{employerCostLabels[label]||label}</dt><dd>{rupees(value)}</dd></div>)}</dl><a className="mt-3 inline-block underline" href={`/api/hrms/ctc/${employeeId}/breakup`}>Download approved CTC statement</a></div>}
       </>}
   </section>;
 }

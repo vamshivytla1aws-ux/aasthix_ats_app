@@ -82,6 +82,7 @@ export async function withSalaryTransaction<T>(work: (query: typeof import("@/li
 }
 
 export async function createSalaryStructure(input: SalaryCalcInput, actorUserId: number) {
+  if(input.payrollPackage)throw new Error('Use the reviewed CTC workflow to save this package.');
   if (input.agreedBreakup && input.packageReview) throw new Error("Choose one salary calculation.");
   const identity = await loadEmployeeSnapshot(input.employeeId, {});
   input = { ...input, employeeName: identity.employeeName, employeeCode: identity.employeeCode, department: identity.department,
@@ -125,7 +126,7 @@ async function saveSalaryStructure(query: typeof import("@/lib/db").query, input
 
   const existingForMonth = await query(
     `
-    SELECT id
+    SELECT id, to_jsonb(salary_structures)->'payroll_package' AS payroll_package
     FROM salary_structures
     WHERE employee_id = $1::bigint
       AND effective_from = $2::date
@@ -137,6 +138,7 @@ async function saveSalaryStructure(query: typeof import("@/lib/db").query, input
 
   let salaryStructureId = 0;
   if (existingForMonth.rowCount > 0) {
+    if(existingForMonth.rows[0].payroll_package)throw new Error('Create a salary revision in the reviewed CTC workflow.');
     salaryStructureId = Number(existingForMonth.rows[0].id);
     await query(
       `
@@ -279,6 +281,7 @@ export function toCalcInputFromStructure(structure: any): SalaryCalcInput {
     healthInsuranceAnnual: Number(structure.health_insurance_annual || 0),
     agreedBreakup: structure.agreed_breakup || null,
     packageReview: structure.package_review || null,
+    payrollPackage: structure.payroll_package || null,
   };
 }
 
@@ -361,7 +364,7 @@ export async function updateCtcVersion(
   const current = await query("SELECT *, effective_from::text AS effective_date, updated_at::text AS updated_version FROM salary_structures WHERE id = $1", [id]);
   const row = current.rows[0];
   if (!row) throw new Error("CTC version not found.");
-  if (row.agreed_breakup || row.package_review) throw new Error("Edit the agreed or reviewed breakup in the employee’s Salary & Payslips tab.");
+  if (row.agreed_breakup || row.package_review || row.payroll_package) throw new Error("Edit the agreed or reviewed breakup in the employee’s Salary & Payslips tab.");
   const effectiveFrom = updates.effectiveFrom || row.effective_date;
   const calc = await calculateSalaryStructure({ ...toCalcInputFromStructure(row), ctcAnnual: updates.ctcAnnual, salaryMonth: effectiveFrom });
   await withSalaryTransaction(async query => {

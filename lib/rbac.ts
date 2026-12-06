@@ -342,17 +342,22 @@ export function getEffectivePermissions(
 export async function getAuthAccess() {
   const auth = await requireAuthUser();
   if (!auth) return null;
+  return loadUserAccess(auth.user_id,Number(auth.token_version||1));
+}
+
+/** Background payroll jobs revalidate the actor against current roles and overrides. */
+export async function loadUserAccess(userId:number,tokenVersion?:number) {
 
   const userRes = await query(
     `SELECT id, email, role, COALESCE(is_active, true) AS is_active,
             COALESCE(access_scope, 'own') AS access_scope, COALESCE(token_version, 1) AS token_version, employment_status
      FROM users WHERE id = $1 LIMIT 1`,
-    [auth.user_id]
+    [userId]
   );
   if (userRes.rowCount === 0) return null;
 
   const row = userRes.rows[0] as { id: number; email: string; role: string | null; is_active: boolean; access_scope: "own" | "team" | "all"; token_version: number; employment_status?: string };
-  if (!row.is_active || Number(auth.token_version || 1) !== Number(row.token_version || 1)) return null;
+  if (!row.is_active || (tokenVersion!=null&&tokenVersion!==Number(row.token_version||1))) return null;
   const configuredOwner = process.env.WORKSPACE_OWNER_EMAIL?.trim().toLowerCase();
   const role = configuredOwner && row.email.trim().toLowerCase() === configuredOwner ? "workspace_owner" : normalizeRole(row.role);
   if (role === "employee" && ["inactive", "resigned"].includes(row.employment_status || "")) return null;
@@ -361,7 +366,7 @@ export async function getAuthAccess() {
   try {
     const permRes = await query(
       `SELECT permission_key, allowed FROM user_permissions WHERE user_id = $1`,
-      [auth.user_id]
+      [userId]
     );
     for (const r of permRes.rows as Array<{ permission_key: string; allowed: boolean }>) {
       explicit.set(r.permission_key, Boolean(r.allowed));
