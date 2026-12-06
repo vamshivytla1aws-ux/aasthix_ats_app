@@ -12,6 +12,7 @@ import {
   type PackageBasis,
 } from "@/lib/salary/ctcTypes";
 import type { quoteCtc } from "@/lib/salary/ctcCalculator";
+import PayrollEmployeePicker from "./PayrollEmployeePicker";
 type Field = {
   key: string;
   label: string;
@@ -196,6 +197,14 @@ export default function CtcSetup({
     string,
     string
   > | null>(null);
+  const companySetup = React.useRef<HTMLDetailsElement>(null);
+  const employeeSetup = React.useRef<HTMLDetailsElement>(null);
+  function openSetup(ref: React.RefObject<HTMLDetailsElement>) {
+    if (ref.current) {
+      ref.current.open = true;
+      ref.current.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
   const { data, error, mutate, isLoading } = useSWR<Data>(
     "/api/hrms/ctc?employeeId=" + Number(employee || 0),
     dashboardFetcher,
@@ -269,17 +278,10 @@ export default function CtcSetup({
           Select employee → enter the agreed monthly amount → review and save →
           generate payslip.
         </p>
-        <button
-          type="button"
-          className={UI.secondaryButton + " mb-3"}
-          onClick={() => {
-            setBasis("monthly_net");
-            setAmount("15000");
-            setTemplate("");
-          }}
-        >
-          Use ₹15,000 monthly take-home
-        </button>
+        <p className="mb-3 text-sm">
+          Enter any amount you agree with the employee. Templates are optional;
+          there is no fixed monthly salary.
+        </p>
         {employeeLoading && (
           <p role="status" className="my-2 text-sm">
             Loading selected employee’s salary details…
@@ -304,22 +306,12 @@ export default function CtcSetup({
           </p>
         )}
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          <label className={UI.label}>
-            Employee
-            <select
-              disabled={Boolean(fixedEmployee)}
-              className={UI.select}
-              value={employee}
-              onChange={(e) => setEmployee(e.target.value)}
-            >
-              <option value="">Select employee</option>
-              {data.employees.map((e) => (
-                <option key={e.id} value={e.id}>
-                  {e.full_name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <PayrollEmployeePicker
+            employees={data.employees}
+            value={employee}
+            onChange={setEmployee}
+            fixed={Boolean(fixedEmployee)}
+          />
           <label className={UI.label}>
             Effective month
             <input
@@ -329,22 +321,43 @@ export default function CtcSetup({
               onChange={(e) => setMonth(e.target.value)}
             />
           </label>
-          <label className={UI.label}>
+          <div className={UI.label}>
             Verified company policy
-            <select
-              className={UI.select}
-              value={policyId}
-              onChange={(e) => setPolicy(e.target.value)}
-            >
-              <option value="">Select reviewed policy</option>
-              {data.policies.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} · {p.state_code} · {p.effective_from} to{" "}
-                  {p.effective_to}
-                </option>
-              ))}
-            </select>
-          </label>
+            {!data.policies.length ? (
+              <div className="rounded border border-[var(--ats-border)] p-3 text-sm">
+                <p>No company payroll rules saved.</p>
+                {data.canApproveCompany ? (
+                  <button
+                    type="button"
+                    className="mt-2 underline"
+                    onClick={() => openSetup(companySetup)}
+                  >
+                    Set up company payroll rules
+                  </button>
+                ) : (
+                  <p>
+                    Ask the workspace owner or admin to complete company payroll
+                    setup.
+                  </p>
+                )}
+              </div>
+            ) : (
+              <select
+                aria-label="Verified company policy"
+                className={UI.select}
+                value={policyId}
+                onChange={(e) => setPolicy(e.target.value)}
+              >
+                <option value="">Select reviewed policy</option>
+                {data.policies.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} · {p.state_code} · {p.effective_from} to{" "}
+                    {p.effective_to}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
           <label className={UI.label}>
             Reusable template
             <select
@@ -401,7 +414,11 @@ export default function CtcSetup({
               min="0.01"
               step="0.01"
               value={amount}
-              onChange={(e) => setAmount(e.target.value)}
+              placeholder="Enter your agreed amount"
+              onChange={(e) => {
+                setAmount(e.target.value);
+                setTemplate("");
+              }}
             />
           </label>
         </div>
@@ -414,20 +431,72 @@ export default function CtcSetup({
                 ? "Monthly gross is before employee deductions. Choose Monthly take-home if the agreed amount must reach the employee after deductions."
                 : "Annual CTC includes the agreed employer costs; take-home is calculated separately."}
         </p>
-        {employee &&
-          !employeeLoading &&
-          (!policyId ||
-            !profile ||
-            data.taxRules.filter(
-              (r) => r.financial_year === fiscalYear(month) && r.approved_at,
-            ).length !== 2) && (
-            <p className="mt-2 text-sm">
-              Before the first payslip, HR must save the company payroll rules
-              and this employee’s coverage/tax setup below. These settings are
-              reused; an agreed take-home does not establish PF, ESI or tax
-              applicability.
-            </p>
-          )}
+        {(!policyId ||
+          !profile ||
+          data.taxRules.filter(
+            (r) => r.financial_year === fiscalYear(month) && r.approved_at,
+          ).length !== 2) && (
+          <section
+            aria-label="Payroll setup steps"
+            className="mt-3 rounded border border-[var(--ats-border)] p-3 text-sm"
+          >
+            <h3 className="font-semibold">
+              Complete automatic payroll setup once
+            </h3>
+            <ol className="mt-2 list-decimal space-y-2 pl-5">
+              <li>
+                Company rules:{" "}
+                {policyId ? "Selected" : "Not saved for this month"}.{" "}
+                {data.canApproveCompany && (
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => openSetup(companySetup)}
+                  >
+                    Open company setup
+                  </button>
+                )}
+              </li>
+              <li>
+                Tax rules for {fiscalYear(month)}:{" "}
+                {data.taxRules.filter(
+                  (r) =>
+                    r.financial_year === fiscalYear(month) && r.approved_at,
+                ).length === 2
+                  ? "Approved"
+                  : "Need approval"}
+                .{" "}
+                {data.canApproveCompany && (
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => openSetup(companySetup)}
+                  >
+                    Review tax rules
+                  </button>
+                )}
+              </li>
+              <li>
+                Employee coverage and tax details:{" "}
+                {profile
+                  ? "Saved"
+                  : employee
+                    ? "Not saved"
+                    : "Select an employee first"}
+                .{" "}
+                {employee && !employeeLoading && (
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => openSetup(employeeSetup)}
+                  >
+                    Open employee setup
+                  </button>
+                )}
+              </li>
+            </ol>
+          </section>
+        )}
         <details className="mt-3">
           <summary className="cursor-pointer text-sm">
             Optional payroll identifiers
@@ -478,15 +547,42 @@ export default function CtcSetup({
         <div className="mt-4 flex flex-wrap gap-3">
           <button
             className={UI.secondaryButton}
-            disabled={
-              busy ||
-              employeeLoading ||
-              Boolean(error) ||
-              !employee ||
-              !policyId ||
-              !amount
-            }
+            disabled={busy || employeeLoading || Boolean(error)}
             onClick={async () => {
+              if (!employee) {
+                setMessage("Select an employee first.");
+                return;
+              }
+              if (!Number.isFinite(Number(amount)) || Number(amount) <= 0) {
+                setMessage("Enter your monthly or annual amount.");
+                return;
+              }
+              if (!policyId) {
+                setMessage(
+                  "No company payroll rules are saved for this month. Complete company setup to calculate automatic deductions.",
+                );
+                openSetup(companySetup);
+                return;
+              }
+              if (
+                data.taxRules.filter(
+                  (r) =>
+                    r.financial_year === fiscalYear(month) && r.approved_at,
+                ).length !== 2
+              ) {
+                setMessage(
+                  "Approve the company tax rules for this financial year first.",
+                );
+                openSetup(companySetup);
+                return;
+              }
+              if (!profile) {
+                setMessage(
+                  "Save this employee’s coverage and tax details first.",
+                );
+                openSetup(employeeSetup);
+                return;
+              }
               setBusy(true);
               setMessage("");
               try {
@@ -624,7 +720,7 @@ export default function CtcSetup({
         </section>
       )}
       {employee && !employeeLoading && !error && (
-        <details className={UI.card + " p-4"}>
+        <details ref={employeeSetup} className={UI.card + " scroll-mt-24 p-4"}>
           <summary className="cursor-pointer font-semibold">
             Employee coverage and tax declarations — HR entry
           </summary>
@@ -704,7 +800,7 @@ export default function CtcSetup({
         </section>
       )}
       {data.canApproveCompany && (
-        <details className={UI.card + " p-4"}>
+        <details ref={companySetup} className={UI.card + " scroll-mt-24 p-4"}>
           <summary className="cursor-pointer font-semibold">
             Company payroll rules, tax approval and templates
           </summary>
