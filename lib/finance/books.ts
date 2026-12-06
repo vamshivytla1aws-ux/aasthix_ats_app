@@ -57,6 +57,8 @@ type AgreementRow = {
   from_date: string;
   to_date: string;
   commitment_minor: string;
+  ownership_basis_points: number | null;
+  profit_share_basis_points: number | null;
   note: string;
 };
 export type VoucherInput = {

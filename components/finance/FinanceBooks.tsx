@@ -732,6 +732,8 @@ export default function FinanceBooks() {
                       "Commitment",
                       "Contributed",
                       "Outstanding",
+                      "Agreed ownership",
+                      "Agreed profit share",
                       "Agreement note",
                     ]}
                     rows={partner.agreements.map((a) => [
@@ -740,6 +742,12 @@ export default function FinanceBooks() {
                       rupees(a.commitment_minor),
                       rupees(a.contributedMinor),
                       rupees(a.outstandingMinor),
+                      a.ownership_basis_points === null
+                        ? "Not recorded"
+                        : `${a.ownership_basis_points / 100}%`,
+                      a.profit_share_basis_points === null
+                        ? "Not recorded"
+                        : `${a.profit_share_basis_points / 100}%`,
                       a.note,
                     ])}
                   />
@@ -756,6 +764,18 @@ export default function FinanceBooks() {
                       name: "amountMinor",
                       label: "Agreed capital commitment (₹)",
                       type: "amount",
+                    },
+                    {
+                      name: "ownershipBasisPoints",
+                      label: "Agreed ownership (%)",
+                      type: "amount",
+                      optional: true,
+                    },
+                    {
+                      name: "profitShareBasisPoints",
+                      label: "Agreed profit share (%)",
+                      type: "amount",
+                      optional: true,
                     },
                     {
                       name: "note",

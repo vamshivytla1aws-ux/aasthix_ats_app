@@ -335,11 +335,44 @@ export async function POST(request: Request) {
           break;
         }
         case "agreement": {
+          const shares = [
+            input.ownershipBasisPoints ?? null,
+            input.profitShareBasisPoints ?? null,
+          ];
+          if (
+            shares.some(
+              (value) =>
+                value !== null &&
+                (!Number.isInteger(value) || value < 0 || value > 10000),
+            )
+          )
+            throw new FinanceError(
+              "Ownership and profit share must be between 0 and 100 percent.",
+            );
           await ensurePartnerAccounts(db, workspace, money(input.partnerId));
           const from = dateOnly(input.from),
             to = dateOnly(input.to);
           if (from > to || !input.note?.trim())
             throw new FinanceError("Enter an agreement period and note.");
+          for (const [index, column] of [
+            "ownership_basis_points",
+            "profit_share_basis_points",
+          ].entries()) {
+            if (shares[index] === null) continue;
+            const exceeds = (
+              await db.query(
+                `WITH points AS (
+              SELECT $2::date AS day UNION SELECT from_date FROM finance_partner_agreements WHERE workspace_id=$1 AND from_date BETWEEN $2::date AND $3::date)
+              SELECT 1 FROM points p WHERE (SELECT COALESCE(sum(${column}),0) FROM finance_partner_agreements a
+              WHERE a.workspace_id=$1 AND a.from_date<=p.day AND a.to_date>=p.day)+$4>10000 LIMIT 1`,
+                [workspace, from, to, shares[index]],
+              )
+            ).rowCount;
+            if (exceeds)
+              throw new FinanceError(
+                "Combined agreed ownership or profit shares cannot exceed 100 percent during an overlapping period.",
+              );
+          }
           if (
             (
               await db.query(
@@ -352,7 +385,7 @@ export async function POST(request: Request) {
               "This partner already has a commitment agreement for an overlapping period.",
             );
           await db.query(
-            "INSERT INTO finance_partner_agreements(workspace_id,partner_id,from_date,to_date,commitment_minor,note,created_by) VALUES($1,$2,$3,$4,$5,$6,$7)",
+            "INSERT INTO finance_partner_agreements(workspace_id,partner_id,from_date,to_date,commitment_minor,note,created_by,ownership_basis_points,profit_share_basis_points) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             [
               workspace,
               input.partnerId,
@@ -361,6 +394,7 @@ export async function POST(request: Request) {
               money(input.amountMinor, true),
               input.note,
               actor,
+              ...shares,
             ],
           );
           output = { saved: true };

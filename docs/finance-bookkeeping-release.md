@@ -2,7 +2,7 @@
 
 ## Data protection and activation
 
-Migration `0112_finance_books.sql` adds the accounting tables. It does not classify historical transactions or change their amounts. Railway runs numbered migrations at web startup. The owner initializes bookkeeping using a verified backup reference in Finance. Initialization copies the original Finance tables into an immutable source archive and creates one classification review per original transaction. Legacy transaction writes are then disabled.
+Migration `0112_finance_books.sql` adds the accounting tables; `0113` adds optional agreed ownership and profit shares, separately from capital commitments. Neither migration classifies historical transactions or changes their amounts. Railway serializes numbered migrations across replicas at web startup. The owner initializes bookkeeping using a verified backup reference in Finance. Initialization copies the original Finance tables into an immutable source archive and creates one classification review per original transaction. Legacy transaction writes are then disabled.
 
 The pre-revamp and fresh cutover backups are stored privately outside the repository, under the operator's `Backups/Aasthix` folder. Both full database dumps were restored into isolated PostgreSQL databases. Verification compared all 132 original table counts, exact Finance row payloads, original identifiers and timestamps, and all five partner totals. The fresh cutover snapshot contains 291 Finance transactions and eight import batches. Temporary Railway SSH access was removed after capture.
 

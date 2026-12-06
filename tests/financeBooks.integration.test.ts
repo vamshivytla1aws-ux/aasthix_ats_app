@@ -77,6 +77,12 @@ beforeAll(async () => {
   await state.db.exec(
     await readFile("migrations/0112_finance_books.sql", "utf8"),
   );
+  await state.db.exec(
+    await readFile(
+      "migrations/0113_finance_partner_agreement_shares.sql",
+      "utf8",
+    ),
+  );
 }, 30000);
 afterAll(async () => {
   await state.db?.close();
@@ -688,6 +694,8 @@ it("validates historical dates, empty months, leap days and commitment agreement
         from: "2026-04-01",
         to: "2027-03-31",
         amountMinor: 500000,
+        ownershipBasisPoints: 2500,
+        profitShareBasisPoints: 3000,
         note: "Signed test agreement.",
       })
     ).status,
@@ -707,4 +715,36 @@ it("validates historical dates, empty months, leap days and commitment agreement
   expect(
     (await readBooks(1, period)).partners![0].agreements[0].outstandingMinor,
   ).toBe(500000);
+  expect((await readBooks(1, period)).partners![0].agreements[0]).toMatchObject(
+    { ownership_basis_points: 2500, profit_share_basis_points: 3000 },
+  );
+  const another = await (
+    await api({ action: "partner", name: "Another partner" })
+  ).json();
+  expect(
+    (
+      await api({
+        action: "agreement",
+        partnerId: another.partnerId,
+        from: "2026-06-01",
+        to: "2026-06-30",
+        amountMinor: 0,
+        note: "Exceeds combined ownership",
+        ownershipBasisPoints: 7501,
+      })
+    ).status,
+  ).toBe(400);
+  expect(
+    (
+      await api({
+        action: "agreement",
+        partnerId: 1,
+        from: "2028-04-01",
+        to: "2029-03-31",
+        amountMinor: 0,
+        note: "Invalid share",
+        ownershipBasisPoints: 10001,
+      })
+    ).status,
+  ).toBe(400);
 });
