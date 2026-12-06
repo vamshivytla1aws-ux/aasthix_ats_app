@@ -6,4 +6,4 @@ export const pool: Pool;
 export function query(
   text: string,
   params?: unknown[]
-): ReturnType<Pool["query"]>;
+): Promise<{ rows: any[]; rowCount: number }>;

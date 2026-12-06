@@ -18,6 +18,13 @@ function createTxId() {
   return `fin_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+async function requireLegacyWrite(workspaceId: number) {
+  const exists = await query("SELECT to_regclass('finance_books') AS table_name");
+  if (exists.rows[0]?.table_name && (await query("SELECT 1 FROM finance_books WHERE workspace_id=$1",[workspaceId])).rowCount) {
+    throw new Error("Use the Finance bookkeeping screens. Legacy records are retained as source history.");
+  }
+}
+
 function toDateOnly(input: string) {
   const trimmed = input.trim();
   const ymd = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -152,6 +159,7 @@ export async function createPartner(input: {
   roleLabel?: string | null;
   joinedAt?: string | null;
 }) {
+  await requireLegacyWrite(input.workspaceId);
   if (!input.name.trim()) throw new Error("Partner name is required.");
   const res = await query(
     `INSERT INTO finance_partners (workspace_id, name, email, role_label, joined_at, is_active)
@@ -178,6 +186,7 @@ export async function updatePartner(input: {
   roleLabel?: string | null;
   isActive?: boolean;
 }) {
+  await requireLegacyWrite(input.workspaceId);
   const res = await query(
     `UPDATE finance_partners
      SET name = $3, email = $4, role_label = $5, is_active = COALESCE($6, is_active), updated_at = NOW()
@@ -218,6 +227,7 @@ type UpsertTxInput = {
 };
 
 export async function upsertTransaction(input: UpsertTxInput): Promise<FinanceTransaction> {
+  await requireLegacyWrite(input.workspaceId);
   const payload = [
     input.workspaceId,
     input.kind,
@@ -244,7 +254,7 @@ export async function upsertTransaction(input: UpsertTxInput): Promise<FinanceTr
            partner_id = $8, account_entry_type = $9, payments_json = $10::jsonb, shares_json = $11::jsonb,
            metadata_json = $12::jsonb, source_fingerprint = $13, import_batch_id = $14, audit_note = $15, updated_at = NOW()
        WHERE id = $1 AND workspace_id = $16
-       RETURNING *`,
+       RETURNING *, tx_date::text AS tx_date`,
       [
         input.id,
         input.kind,
@@ -278,7 +288,7 @@ export async function upsertTransaction(input: UpsertTxInput): Promise<FinanceTr
       $1, $2, $3, $4, $5, $6, $7, $8,
       $9, $10, $11::jsonb, $12::jsonb, $13::jsonb,
       $14, $15, $16, $17
-    ) RETURNING *`,
+    ) RETURNING *, tx_date::text AS tx_date`,
     [payload[0], txId, payload[1], payload[2], payload[3], payload[4], payload[5], payload[6], payload[7], payload[8], payload[9], payload[10], payload[11], payload[12], payload[13], payload[14], payload[15]]
   );
   return mapTx(res.rows[0]);
@@ -335,7 +345,7 @@ export async function listTransactions(input: {
     where += ` AND tx_date <= $${params.length}`;
   }
   const res = await query(
-    `SELECT * FROM finance_transactions
+    `SELECT *,tx_date::text AS tx_date FROM finance_transactions
      WHERE ${where}
      ORDER BY tx_date ${sort}, created_at ${sort}`,
     params
@@ -383,6 +393,7 @@ export async function updateTransactionGroup(input: UpsertTxInput): Promise<Fina
 }
 
 export async function deleteTransaction(workspaceId: number, id: number) {
+  await requireLegacyWrite(workspaceId);
   const ref = await query(
     `SELECT tx_id, metadata_json
      FROM finance_transactions
@@ -436,6 +447,7 @@ export async function importStateSnapshot(input: {
   createdByUserId: number;
   payload: Record<string, unknown>;
 }) {
+  await requireLegacyWrite(input.workspaceId);
   function normalizeSnapshotPayload(raw: Record<string, unknown>) {
     const candidates: Array<Record<string, unknown>> = [raw];
     const nestedKeys = ["payload", "state", "data", "backup"];

@@ -67,7 +67,10 @@ export async function withSalaryTransaction<T>(work: (query: typeof import("@/li
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const result = await work(client.query.bind(client));
+    const result = await work(async (sql, values) => {
+      const response = await client.query(sql, values);
+      return { ...response, rowCount: response.rowCount ?? 0 };
+    });
     await client.query("COMMIT");
     return result;
   } catch (error) {
