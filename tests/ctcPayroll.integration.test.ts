@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, afterAll, it, expect, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { policy, profile } from "./fixtures/ctc";
 const state = vi.hoisted(() => ({
   db: null as any,
@@ -56,6 +57,10 @@ import { processPayrollItem } from "@/lib/salary/payrollQueue";
 import { GET as statement } from "@/app/api/hrms/ctc/[employeeId]/breakup/route";
 import { GET as revisions } from "@/app/api/payslips/[id]/revisions/route";
 import { unlockPayrollRun } from "@/lib/hrms/payroll";
+import {
+  POST as simplePayroll,
+  GET as simpleRead,
+} from "@/app/api/hrms/payroll/simple/route";
 const request = (v: unknown) =>
   new Request("http://localhost/test", {
     method: "POST",
@@ -150,6 +155,7 @@ beforeAll(async () => {
     "0111_hrms_salary_review_and_corrections.sql",
     "0114_hrms_ctc_payroll.sql",
     "0115_hrms_monthly_packages.sql",
+    "0116_simple_payroll_setup.sql",
   ])
     await state.db.exec(await readFile("migrations/" + name, "utf8"));
 }, 30000);
@@ -499,6 +505,266 @@ it("saves monthly package templates and uses the annual equivalent for a saved s
     basis: "monthly_ctc",
     amount: 25000,
   });
+});
+const simpleCompany = () => ({
+  state: "TG",
+  city: "Synthetic staging city",
+  headcount: 6,
+  highestHeadcount: 6,
+  pfRegistered: true,
+  esiRegistered: false,
+  ordinaryOffice: true,
+  minimumWage: 1000,
+  wageCategory: "Synthetic category only",
+  minimumFrom: "2026-10",
+  minimumThrough: "2027-03",
+  minimumReference: "Synthetic isolated fixture, not a real statutory minimum",
+});
+const simpleInput = () => ({
+  employeeId: 2,
+  month: "2026-10",
+  basis: "monthly_gross",
+  amount: 15000,
+});
+it("publishes only maintained tax versions and keeps an insufficient salary as a draft", async () => {
+  await state.db.exec("TRUNCATE hrms_payroll_tax_rules RESTART IDENTITY");
+  await state.db.exec(
+    await readFile("migrations/0114_hrms_ctc_payroll.sql", "utf8"),
+  );
+  await state.db.exec(
+    "INSERT INTO hrms_payroll_tax_rules(financial_year,regime,version,act_reference,source_reference)VALUES('FY 2026-27','new_regime',2,'Custom','Unpublished custom source')",
+  );
+  const r = await simplePayroll(
+    request({
+      action: "company",
+      facts: { ...simpleCompany(), minimumWage: 20000 },
+      confirmed: true,
+    }),
+  );
+  expect(r.status).toBe(200);
+  const rules = (
+    await state.db.query(
+      "SELECT version,approved_at FROM hrms_payroll_tax_rules ORDER BY version",
+    )
+  ).rows;
+  expect(
+    rules.filter((v: any) => v.version === 1).every((v: any) => v.approved_at),
+  ).toBe(true);
+  expect(rules.find((v: any) => v.version === 2).approved_at).toBeNull();
+  expect(
+    (
+      await simplePayroll(
+        request({
+          action: "employee",
+          employeeId: 2,
+          month: "2026-10",
+          facts: {
+            resident: true,
+            ageBand: "under60",
+            pfMember: true,
+            earlierPayrollComplete: true,
+          },
+          confirmed: true,
+        }),
+      )
+    ).status,
+  ).toBe(200);
+  const p = await (
+    await simplePayroll(request({ action: "preview", input: simpleInput() }))
+  ).json();
+  expect(p.status).toBe("indicative");
+  expect(p.pending.join(" ")).toMatch(/minimum wage/);
+  expect(
+    (
+      await simplePayroll(
+        request({
+          action: "approve",
+          input: simpleInput(),
+          previewHash: p.previewHash,
+          confirmed: true,
+        }),
+      )
+    ).status,
+  ).toBe(400);
+});
+it("previews and saves a draft without company setup, while preventing it from becoming approved payroll", async () => {
+  const preview = await (
+    await simplePayroll(request({ action: "preview", input: simpleInput() }))
+  ).json();
+  expect(preview.status).toBe("indicative");
+  expect(preview.quote.grossMonthly).toBe(15000);
+  expect(preview.pending.join(" ")).toMatch(/company/);
+  const saved = await simplePayroll(
+    request({ action: "draft", input: simpleInput() }),
+  );
+  expect(saved.status).toBe(200);
+  expect(
+    (await state.db.query("SELECT * FROM hrms_salary_drafts")).rows,
+  ).toHaveLength(1);
+  expect(
+    (await state.db.query("SELECT * FROM salary_structures")).rows,
+  ).toHaveLength(0);
+  expect(
+    (
+      await simplePayroll(
+        request({
+          action: "approve",
+          input: simpleInput(),
+          confirmed: true,
+          previewHash: "fake",
+        }),
+      )
+    ).status,
+  ).toBe(400);
+  const pdf = await simplePayroll(
+    request({ action: "pdf", input: simpleInput() }),
+  );
+  expect(pdf.headers.get("Content-Type")).toBe("application/pdf");
+  const parse = createRequire(import.meta.url)("pdf-parse/lib/pdf-parse.js");
+  const parsed = await parse(Buffer.from(await pdf.arrayBuffer()));
+  expect(parsed.text).toMatch(/DRAFT - NOT ISSUED/);
+  const read = await (
+    await simpleRead(new Request("http://localhost/test?employeeId=2"))
+  ).json();
+  expect(read.drafts).toHaveLength(1);
+});
+it("retains a recorded old-regime choice and declarations in an indicative preview", async () => {
+  await setup(
+    request({
+      action: "profile",
+      employeeId: 2,
+      financialYear: "FY 2026-27",
+      details: {
+        ...profile,
+        regime: "old_regime",
+        previousSalary: 200000,
+        old80C: 10000,
+      },
+      confirmed: true,
+      proofReference: "Synthetic recorded employee declarations",
+    }),
+  );
+  const p = await (
+    await simplePayroll(request({ action: "preview", input: simpleInput() }))
+  ).json();
+  expect(p.status).toBe("indicative");
+  expect(p.quote.selected).toEqual(p.quote.comparison.old_regime);
+  expect(p.quote.selected.annualGross).toBe(290000);
+  expect(p.assumptions.join(" ")).toMatch(/recorded employee/);
+});
+it("uses short company/employee facts to approve a package and generates consistent later-month payslips", async () => {
+  const company = await simplePayroll(
+    request({ action: "company", facts: simpleCompany(), confirmed: true }),
+  );
+  expect(company.status, await company.clone().text()).toBe(200);
+  const duplicate = await simplePayroll(
+    request({ action: "company", facts: simpleCompany(), confirmed: true }),
+  );
+  expect((await duplicate.json()).id).toBe((await company.clone().json()).id);
+  const facts = {
+    resident: true,
+    ageBand: "under60",
+    pfMember: true,
+    earlierPayrollComplete: true,
+  };
+  const employee = await simplePayroll(
+    request({
+      action: "employee",
+      employeeId: 2,
+      month: "2026-10",
+      facts,
+      confirmed: true,
+    }),
+  );
+  expect(employee.status, await employee.clone().text()).toBe(200);
+  const input = { ...simpleInput(), basis: "monthly_net", amount: 20000 };
+  const preview = await (
+    await simplePayroll(request({ action: "preview", input }))
+  ).json();
+  expect(preview.status, JSON.stringify(preview)).toBe("ready");
+  expect(preview.quote.selected.net).toBe(20000);
+  const saved = await simplePayroll(
+    request({
+      action: "approve",
+      input,
+      previewHash: preview.previewHash,
+      confirmed: true,
+    }),
+  );
+  expect(saved.status, await saved.clone().text()).toBe(200);
+  for (const month of [10, 11]) {
+    const inputDays = { ...days(), month, paidDays: month === 10 ? 31 : 30 };
+    const p = await (
+      await generateCtcPayslip({ ...inputDays, preview: true }, actor())
+    ).json();
+    expect(p.calculation.netMonthlySalary).toBe(20000);
+    expect(
+      (
+        await generateCtcPayslip(
+          { ...inputDays, previewHash: p.previewHash },
+          actor(),
+        )
+      ).status,
+    ).toBe(200);
+  }
+  const original = (
+    await state.db.query("SELECT pdf_blob FROM payslips WHERE month=10")
+  ).rows[0].pdf_blob;
+  await simplePayroll(
+    request({ action: "draft", input: { ...input, amount: 22000 } }),
+  );
+  expect(
+    (await state.db.query("SELECT pdf_blob FROM payslips WHERE month=10"))
+      .rows[0].pdf_blob,
+  ).toEqual(original);
+  await simplePayroll(
+    request({
+      action: "company",
+      facts: { ...simpleCompany(), highestHeadcount: 10 },
+      confirmed: true,
+    }),
+  );
+  const blocked = await generateCtcPayslip(
+    { ...days(), month: 12, paidDays: 31, preview: true },
+    actor(),
+  );
+  expect(blocked.status).toBe(409);
+  expect((await blocked.json()).error).toMatch(/facts changed/);
+  expect(
+    (
+      await simplePayroll(
+        request({
+          action: "approve",
+          input,
+          previewHash: preview.previewHash,
+          confirmed: true,
+        }),
+      )
+    ).status,
+  ).toBe(400);
+});
+it("enforces permissions on simplified salary drafts, settings and previews", async () => {
+  state.access = { ...state.access, user_id: 3, role: "employee" };
+  expect(
+    (await simplePayroll(request({ action: "draft", input: simpleInput() })))
+      .status,
+  ).toBe(403);
+  expect(
+    (await simpleRead(new Request("http://localhost/test?employeeId=2")))
+      .status,
+  ).toBe(403);
+  state.access = { ...state.access, role: "manager" };
+  expect(
+    (
+      await simplePayroll(
+        request({ action: "company", facts: simpleCompany(), confirmed: true }),
+      )
+    ).status,
+  ).toBe(403);
+  expect(
+    (await simplePayroll(request({ action: "preview", input: simpleInput() })))
+      .status,
+  ).toBe(403);
 });
 it("saves and explicitly clears optional payroll identifiers in a new immutable salary revision", async () => {
   const firstRequest = {

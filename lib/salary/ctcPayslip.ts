@@ -41,6 +41,7 @@ export async function generateCtcPayslip(
         "A reviewed CTC payslip cannot be overwritten with an amount paid. Use an approved correction; historical agreed offers retain their payment-adjustment flow.",
       );
     const response = await payrollTransaction(async (db) => {
+      await db.query("SELECT pg_advisory_xact_lock_shared(127934525,1)");
       if (
         !Number.isInteger(body.year) ||
         !Number.isInteger(body.month) ||
@@ -102,6 +103,21 @@ export async function generateCtcPayslip(
         db,
       );
       const { calculation: calc, context, result } = calculated;
+      if (context.policyRow.setup_facts_id) {
+        const current = (
+          await db.query(
+            "SELECT id,facts FROM hrms_payroll_company_facts ORDER BY id DESC LIMIT 1",
+          )
+        ).rows[0];
+        if (
+          current &&
+          Number(current.id) !== Number(context.policyRow.setup_facts_id) &&
+          (!current.facts.minimumFrom || month >= current.facts.minimumFrom)
+        )
+          throw new Error(
+            "Company payroll facts changed. Review the employee details and approve a current package before generating another payslip.",
+          );
+      }
       const identity = {
         ...(await loadEmployeeSnapshot(body.employeeId, latest)),
         simple: true,

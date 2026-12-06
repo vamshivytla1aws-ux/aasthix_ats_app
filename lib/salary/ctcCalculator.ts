@@ -148,8 +148,19 @@ export function monthCosts(
   checkMinimum = true,
 ) {
   const ratio = paid / days,
-    basic = round((gross * policy.basicPercent) / 100),
-    hra = round((basic * policy.hraPercentOfBasic) / 100),
+    basic = round(
+      policy.adjustBasicForMinimumWage
+        ? Math.max(
+            (gross * policy.basicPercent) / 100,
+            Math.min(gross, policy.minimumMonthlyWage),
+          )
+        : (gross * policy.basicPercent) / 100,
+    ),
+    hra = round(
+      policy.adjustBasicForMinimumWage
+        ? Math.min((basic * policy.hraPercentOfBasic) / 100, gross - basic)
+        : (basic * policy.hraPercentOfBasic) / 100,
+    ),
     allowance = round(gross - basic - hra);
   if (allowance < 0)
     throw new Error(
@@ -315,8 +326,8 @@ export function calculateCtcMonth(
       0,
       Math.min(
         full.hra,
-        profile.rentMonthly - ((gross * policy.basicPercent) / 100) * 0.1,
-        ((gross * policy.basicPercent) / 100) * (profile.hraMetro ? 0.5 : 0.4),
+        profile.rentMonthly - full.basic * 0.1,
+        full.basic * (profile.hraMetro ? 0.5 : 0.4),
       ),
     ),
   );
@@ -349,8 +360,14 @@ export function calculateCtcMonth(
       const deductions =
         regime === "old_regime"
           ? Math.min(150000, profile.old80C + pfTotal) +
-            profile.old80DSelf +
-            profile.old80DParents +
+            Math.min(
+              profile.old80DSelf,
+              profile.medicalSelfSenior ? 50000 : 25000,
+            ) +
+            Math.min(
+              profile.old80DParents,
+              profile.medicalParentsSenior ? 50000 : 25000,
+            ) +
             profile.oldNpsSelf +
             profile.oldOtherDeductions +
             profile.housePropertyLoss
@@ -558,6 +575,14 @@ export function quoteCtc(
     takeHomeDifference:
       basis === "monthly_net" ? round(result.selected.net - amount) : null,
     assumptions: [
+      ...(policy.adjustBasicForMinimumWage &&
+      (result.cost.basic > (gross * policy.basicPercent) / 100 + 0.01 ||
+        result.cost.hra <
+          (result.cost.basic * policy.hraPercentOfBasic) / 100 - 0.01)
+        ? [
+            "Basic and HRA were adjusted within the gross salary to meet the confirmed wage floor. Review the proposed components before approval.",
+          ]
+        : []),
       "Take-home reflects the selected salary month and recorded tax-year facts.",
       "Gratuity and bonus provisions are employer costs, not monthly cash earnings.",
       "Shared establishment overhead is outside the employee package.",

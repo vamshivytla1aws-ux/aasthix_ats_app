@@ -14,6 +14,7 @@ export const policySchema = z
     minimumMonthlyWage: money.refine((n) => n > 0),
     minimumWageBasis: z.enum(["cash_gross", "statutory", "basic_da"]),
     basicPercent: percentage.default(50),
+    adjustBasicForMinimumWage: z.boolean().default(false),
     hraPercentOfBasic: percentage.default(40),
     wageFloorPercent: percentage,
     includeEmployerPfInWages: z.boolean(),

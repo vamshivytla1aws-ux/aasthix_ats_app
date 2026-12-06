@@ -73,7 +73,7 @@ export async function loadCtcContext(
   const sql = q(db),
     fy = fiscalYear(month),
     first = month + "-01";
-  const policyRow = (
+  let policyRow = (
     await sql(
       "SELECT *,effective_from::text,effective_to::text FROM hrms_payroll_policy_versions WHERE id=$1",
       [policyId],
@@ -84,6 +84,17 @@ export async function loadCtcContext(
   )
     .toISOString()
     .slice(0, 10);
+  if (
+    policyRow?.setup_facts_id &&
+    (policyRow.effective_from > first || policyRow.effective_to < last)
+  ) {
+    policyRow = (
+      await sql(
+        "SELECT *,effective_from::text,effective_to::text FROM hrms_payroll_policy_versions WHERE setup_facts_id=$1 AND effective_from=$2::date",
+        [policyRow.setup_facts_id, first],
+      )
+    ).rows[0];
+  }
   if (
     !policyRow ||
     policyRow.effective_from > first ||
@@ -247,6 +258,7 @@ export async function loadCtcContext(
   return { policyRow, policy, taxRow, profile, rules, employee, ytd, fy };
 }
 export type CtcRequest = {
+  companyFactsId?: number;
   employeeId: number;
   policyId: number;
   month: string;
@@ -315,6 +327,18 @@ export async function estimateCtc(request: CtcRequest, db?: PoolClient) {
 }
 export async function saveCtc(request: CtcRequest, actor: number) {
   return payrollTransaction(async (db) => {
+    if (request.companyFactsId) {
+      await db.query("SELECT pg_advisory_xact_lock(127934525,1)");
+      const current = (
+        await db.query(
+          "SELECT id FROM hrms_payroll_company_facts ORDER BY id DESC LIMIT 1",
+        )
+      ).rows[0];
+      if (Number(current?.id) !== request.companyFactsId)
+        throw new Error(
+          "Company settings changed. Preview again before saving.",
+        );
+    }
     await requireUnlocked(request.month, db);
     await db.query("SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE", [
       request.employeeId,

@@ -1,4 +1,4 @@
-import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFImage } from "pdf-lib";
+import { PDFDocument, StandardFonts, rgb, degrees, type PDFFont, type PDFImage } from "pdf-lib";
 import path from "path";
 import { readFile } from "fs/promises";
 import type { PayslipTaxSheetSnapshot } from "@/lib/salary/types";
@@ -26,6 +26,7 @@ export type PayslipPdfPayload = {
   netSalaryInWords: string;
   taxSheetSnapshot?: PayslipTaxSheetSnapshot | null;
   simple?: boolean;
+  draft?: boolean;
 };
 
 const PAGE_W = 595;
@@ -435,6 +436,10 @@ export async function buildPayslipPdf(payload: PayslipPdfPayload) {
   cursorY = payload.simple ? drawSimpleAmounts(page, bold, font, cursorY, payload, scale) : drawEarningsDeductionsBlock(page, bold, font, cursorY, payload, scale);
   if (!payload.simple) cursorY = drawTaxDeductionDetailsBlock(page, bold, font, cursorY, payload, scale);
   drawSignatures(page, bold, font, Math.max(cursorY - 3, 108), payload, scale);
+  if(payload.draft){
+    page.drawText('DRAFT - NOT ISSUED',{x:100,y:380,size:32,font:bold,color:rgb(.75,.1,.1),opacity:.2,rotate:degrees(25)});
+    page.drawText('Salary preview only. Outstanding setup checks must be resolved before payroll approval.',{x:PAGE_MARGIN_X,y:78,size:8,font,color:rgb(.65,.1,.1)});
+  }
 
   return Buffer.from(await pdf.save());
 }

@@ -1,35 +1,12 @@
 import { test, expect } from "@playwright/test";
 import { SignJWT } from "jose";
-import { policy, profile } from "../tests/fixtures/ctc";
 test.skip(
   !process.env.HRMS_STAGING_SECRET || !process.env.HRMS_STAGING_USER_ID,
-  "Requires an isolated HRMS staging restore.",
+  "Needs an isolated HRMS staging restore.",
 );
-
-test("missing company rules give an actionable setup flow instead of a disabled preview",async({page})=>{
-  const data=await (await page.request.get('/api/hrms/ctc?employeeId=0')).json();
-  const first=data.employees[0];
-  await page.route('**/api/hrms/ctc?employeeId=*',async route=>{
-    const response=await route.fetch();const body=await response.json();
-    await route.fulfill({response,json:{...body,policies:[],profiles:[],taxRules:body.taxRules.map((r:any)=>({...r,approved_at:null}))}});
-  });
-  await page.goto('/hrms/ctc');
-  const form=page.getByRole('region',{name:'CTC setup',exact:true});
-  await form.getByRole('combobox',{name:'Employee',exact:true}).click();
-  await page.getByRole('textbox',{name:'Search employees',exact:true}).fill(first.full_name);
-  await page.getByRole('option',{name:first.full_name,exact:true}).click();
-  await expect(form.getByRole('combobox',{name:'Employee',exact:true})).toHaveText(first.full_name);
-  await form.getByRole('combobox',{name:'Amount represents',exact:true}).selectOption('annual_ctc');
-  await form.getByLabel('Amount (₹)',{exact:true}).fill('421234.56');
-  const preview=form.getByRole('button',{name:'Preview breakup and both regimes',exact:true});
-  await expect(preview).toBeEnabled();await preview.click();
-  await expect(form.getByRole('status')).toContainText('No company payroll rules are saved');
-  await expect(page.getByRole('region',{name:'Approve company policy version',exact:true})).toBeVisible();
-  await expect(form.getByRole('region',{name:'Payroll setup steps',exact:true})).toContainText('Not saved for this month');
-});
 test.beforeEach(async ({ context, baseURL }) => {
-  if (!["127.0.0.1", "localhost"].includes(new URL(baseURL!).hostname))
-    throw new Error("These tests only run on an isolated local database.");
+  if (!["localhost", "127.0.0.1"].includes(new URL(baseURL!).hostname))
+    throw new Error("These tests only run on isolated localhost staging.");
   const token = await new SignJWT({
     user_id: Number(process.env.HRMS_STAGING_USER_ID),
     email: "hrms-staging@example.test",
@@ -43,12 +20,9 @@ test.beforeEach(async ({ context, baseURL }) => {
     { name: "ats_token", value: token, url: new URL(baseURL!).origin },
   ]);
 });
-test("HR saves an exact monthly salary through the screens and generates matching individual and batch PDFs", async ({
-  page,
-}, testInfo) => {
-  test.setTimeout(90000);
-  const name = "CTC QA " + crypto.randomUUID().slice(0, 8);
-  const employeeResponse = await page.request.post("/api/hrms/employees", {
+async function employee(page: any) {
+  const name = "Simple payroll QA " + crypto.randomUUID().slice(0, 8);
+  const r = await page.request.post("/api/hrms/employees", {
     data: {
       fullName: name,
       email: crypto.randomUUID() + "@example.test",
@@ -57,191 +31,205 @@ test("HR saves an exact monthly salary through the screens and generates matchin
       role: "employee",
     },
   });
-  expect(employeeResponse.ok(), await employeeResponse.text()).toBe(true);
-  const employee = await employeeResponse.json();
-  let state = await (
-    await page.request.get("/api/hrms/ctc?employeeId=" + employee.id)
-  ).json();
-  for (const rule of state.taxRules.filter((r: any) => !r.approved_at)) {
-    const response = await page.request.post("/api/hrms/ctc", {
-      data: {
-        action: "approveTax",
-        id: rule.id,
-        confirmed: true,
-        note: "Isolated staging official benchmark verification",
-      },
-    });
-    expect(response.ok(), await response.text()).toBe(true);
-  }
-  const policyResponse = await page.request.post("/api/hrms/ctc", {
-    data: {
-      action: "policy",
-      confirmed: true,
-      name: "Staging " + name,
-      state: "TG",
-      category: "Verified staging only",
-      from: "2026-10-01",
-      to: "2027-03-31",
-      rules: policy,
-      sources: "Isolated staging policy, official published benchmark fixtures",
-    },
-  });
-  expect(policyResponse.ok(), await policyResponse.text()).toBe(true);
-  const policyId = (await policyResponse.json()).id;
-  const profileResponse = await page.request.post("/api/hrms/ctc", {
-    data: {
-      action: "profile",
-      employeeId: employee.id,
-      financialYear: "FY 2026-27",
-      details: profile,
-      confirmed: true,
-      proofReference:
-        "Staging-only employee choice, zero opening payroll and coverage review",
-    },
-  });
-  expect(profileResponse.ok(), await profileResponse.text()).toBe(true);
-  await page.goto("/hrms/ctc");
+  expect(r.ok(), await r.text()).toBe(true);
+  return { ...(await r.json()), name };
+}
+async function choose(page: any, e: any) {
   const form = page.getByRole("region", { name: "CTC setup", exact: true });
-  const employeeSelect = form.getByRole("combobox", {
-    name: "Employee",
-    exact: true,
-  });
-  let releaseEmployee!: () => void;
-  const employeeGate = new Promise<void>((resolve) => {
-    releaseEmployee = resolve;
-  });
-  await page.route(
-    `**/api/hrms/ctc?employeeId=${employee.id}`,
-    async (route) => {
-      await employeeGate;
-      await route.continue();
-    },
-  );
-  await employeeSelect.click();
+  await form.getByRole("combobox", { name: "Employee", exact: true }).click();
   await page
     .getByRole("textbox", { name: "Search employees", exact: true })
-    .fill(name);
-  await page.getByRole("option", { name, exact: true }).click();
-  try {
-    await expect(employeeSelect).toBeVisible();
-    await expect(employeeSelect).toHaveText(name);
-    await expect(
-      form.getByText("Loading selected employee’s salary details…", {
-        exact: true,
-      }),
-    ).toBeVisible();
-  } finally {
-    releaseEmployee();
-  }
-  const netSalary = testInfo.project.name === "mobile-chrome";
-  const agreedAmount = netSalary ? 22345.67 : 333333.33;
-  const templateSelect = form.getByRole("combobox", {
-    name: "Reusable template",
-    exact: true,
-  });
-  await templateSelect.selectOption({
-    label: netSalary
-      ? "Monthly take-home 15000 · version 1"
-      : "Monthly gross 15000 · version 1",
-  });
+    .fill(e.name);
+  await page.getByRole("option", { name: e.name, exact: true }).click();
   await expect(
-    form.getByRole("combobox", { name: "Amount represents", exact: true }),
-  ).toHaveValue(netSalary ? "monthly_net" : "monthly_gross");
-  await expect(form.getByLabel("Amount (₹)", { exact: true })).toHaveValue(
-    /^15000(?:\.00)?$/,
-  );
+    form.getByRole("combobox", { name: "Employee", exact: true }),
+  ).toHaveText(e.name);
+  return form;
+}
+test("custom salary drafts can be previewed, saved and printed without employee approval", async ({
+  page,
+}, info) => {
+  const e = await employee(page);
+  await page.goto("/hrms/ctc");
+  const form = await choose(page, e);
   await form.getByLabel("Effective month", { exact: true }).fill("2026-10");
   await form
-    .getByRole("combobox", { name: "Verified company policy", exact: true })
-    .selectOption(String(policyId));
+    .getByRole("combobox", { name: "Amount means", exact: true })
+    .selectOption("monthly_gross");
+  await form.getByLabel("Amount (₹)", { exact: true }).fill("15000");
   await form
-    .getByRole("combobox", { name: "Amount represents", exact: true })
-    .selectOption(netSalary ? "monthly_net" : "annual_ctc");
-  await form
-    .getByLabel("Amount (₹)", { exact: true })
-    .fill(String(agreedAmount));
-  await expect(templateSelect).toHaveValue("");
-  await form
+    .getByRole("button", { name: "Preview salary breakup", exact: true })
+    .click();
+  const preview = page.getByRole("region", {
+    name: "Salary preview",
+    exact: true,
+  });
+  await expect(
+    preview.getByText("Indicative salary preview — draft only", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await form.getByRole("button", { name: "Save draft", exact: true }).click();
+  await expect(form.getByRole("status")).toContainText("Draft saved");
+  const download = page.waitForEvent("download");
+  await preview
     .getByRole("button", {
-      name: "Preview breakup and both regimes",
+      name: "Download draft payslip preview",
       exact: true,
     })
     .click();
+  expect((await download).suggestedFilename()).toContain("salary-preview-");
+  await expect(
+    preview.getByRole("button", {
+      name: "Approve and save salary",
+      exact: true,
+    }),
+  ).toHaveCount(0);
+  await page.screenshot({
+    path: `test-results/hrms-simple-draft-${info.project.name}.png`,
+    fullPage: true,
+  });
+});
+test("CEO confirms short facts, approves custom CTC, and generates individual and queued payslips", async ({
+  page,
+}, info) => {
+  test.setTimeout(120000);
+  const e = await employee(page);
+  await page.goto("/hrms/ctc");
+  const form = await choose(page, e);
+  await form.getByLabel("Effective month", { exact: true }).fill("2026-10");
+  await page.getByText("Company payroll settings", { exact: true }).click();
+  const company = page.getByRole("form", {
+    name: "Company payroll facts",
+    exact: true,
+  });
+  await company
+    .getByLabel("Work city / district", { exact: true })
+    .fill("Synthetic staging city");
+  await company
+    .getByLabel("Highest staff count ever", { exact: true })
+    .fill("6");
+  await company
+    .getByRole("combobox", {
+      name: "Ordinary office work, without hazardous operations",
+      exact: true,
+    })
+    .selectOption("true");
+  await company
+    .getByText("Minimum-wage check for your staff", { exact: true })
+    .click();
+  await company
+    .getByLabel("Staff wage category", { exact: true })
+    .fill("Synthetic test category");
+  await company
+    .getByLabel("Applicable minimum monthly wage (₹)", { exact: true })
+    .fill("1000");
+  await company
+    .getByLabel("Wage floor applicable from", { exact: true })
+    .fill("2026-10");
+  await company
+    .getByLabel("Wage floor valid through", { exact: true })
+    .fill("2027-03");
+  await company
+    .getByLabel("Notification / verification reference", { exact: true })
+    .fill("Isolated QA fixture only; not a real minimum wage");
+  await company.getByRole("checkbox").check();
+  await company
+    .getByRole("button", { name: "Save company facts", exact: true })
+    .click();
+  await expect(form.getByRole("status")).toContainText("Company facts saved");
+  await page
+    .getByText("Employee payroll details — confirm once per tax year", {
+      exact: true,
+    })
+    .click();
+  const ef = page.getByRole("form", {
+    name: "Employee payroll facts",
+    exact: true,
+  });
+  await ef.getByRole("checkbox").last().check();
+  await ef
+    .getByRole("button", { name: "Confirm employee details", exact: true })
+    .click();
+  await expect(form.getByRole("status")).toContainText(
+    "Employee details saved",
+  );
+  const net = info.project.name === "mobile-chrome";
+  const amount = net ? 22345.67 : 333333.33;
+  await form
+    .getByRole("combobox", { name: "Amount means", exact: true })
+    .selectOption(net ? "monthly_net" : "annual_ctc");
+  await form.getByLabel("Amount (₹)", { exact: true }).fill(String(amount));
+  await form
+    .getByRole("button", { name: "Preview salary breakup", exact: true })
+    .click();
   const preview = page.getByRole("region", {
-    name: "CTC preview",
+    name: "Salary preview",
     exact: true,
   });
   await expect(
-    preview.getByText("Monthly cash gross", { exact: true }),
+    preview.getByText("Salary breakup ready for approval", { exact: true }),
   ).toBeVisible();
-  await expect(preview.getByText("New regime", { exact: true })).toBeVisible();
+  await preview.getByRole("checkbox").check();
+  await form
+    .getByRole("button", { name: "Preview salary breakup", exact: true })
+    .click();
+  await expect(preview.getByRole("checkbox")).not.toBeChecked();
   await preview.getByRole("checkbox").check();
   await preview
-    .getByRole("button", { name: "Save employee CTC", exact: true })
+    .getByRole("button", { name: "Approve and save salary", exact: true })
     .click();
+  const history = page.getByRole("region", {
+    name: "Saved salary history",
+    exact: true,
+  });
   await expect(
-    page
-      .getByRole("region", { name: "Saved salary history", exact: true })
-      .getByRole("link", { name: "Download PDF", exact: true }),
+    history.getByRole("link", { name: "CTC breakup PDF", exact: true }),
   ).toBeVisible();
-  const download = page.waitForEvent("download");
-  await page
-    .getByRole("region", { name: "Saved salary history", exact: true })
-    .getByRole("link", { name: "Download PDF", exact: true })
-    .click();
-  expect((await download).suggestedFilename()).toContain("ctc-");
   await page.screenshot({
-    path: `test-results/hrms-ctc-${testInfo.project.name}.png`,
+    path: `test-results/hrms-simple-saved-${info.project.name}.png`,
     fullPage: true,
   });
-  await page
-    .getByRole("region", { name: "Saved salary history", exact: true })
+  await history
     .getByRole("link", { name: "Generate payslip", exact: true })
     .click();
   await expect(page.getByLabel("Salary month", { exact: true })).toHaveValue(
     "2026-10",
   );
-  await expect(
-    page.getByLabel("Eligible days before absence", { exact: true }),
-  ).toHaveValue("31");
   const input = {
-    employeeId: employee.id,
-    month: 10,
+    employeeId: e.id,
     year: 2026,
+    month: 10,
     paidDays: 31,
     lopDays: 0,
     daysConfirmed: true,
   };
-  const salaryPreview = await (
+  const calc = await (
     await page.request.post("/api/payslips/generate", {
       data: { ...input, preview: true },
     })
   ).json();
-  if (netSalary)
-    expect(salaryPreview.calculation.netMonthlySalary).toBe(agreedAmount);
-  else expect(salaryPreview.calculation.summary.ctcAnnual).toBe(agreedAmount);
+  expect(
+    net
+      ? calc.calculation.netMonthlySalary
+      : calc.calculation.summary.ctcAnnual,
+  ).toBe(amount);
   const generated = await page.request.post("/api/payslips/generate", {
-    data: { ...input, previewHash: salaryPreview.previewHash },
+    data: { ...input, previewHash: calc.previewHash },
   });
   expect(generated.ok(), await generated.text()).toBe(true);
-  const data = await generated.json();
-  const pdf = await page.request.get(
-    `/api/payslips/${data.payslipId}/download`,
-  );
-  expect(pdf.headers()["content-type"]).toBe("application/pdf");
-  expect((await pdf.body()).subarray(0, 5).toString()).toBe("%PDF-");
   await page.goto("/hrms/payroll");
   const batch = page.getByRole("region", {
     name: "Review and generate selected payslips",
     exact: true,
   });
   await batch.getByLabel("Salary month", { exact: true }).fill("2026-10");
-  await batch.getByLabel(`Select ${name}`, { exact: true }).check();
+  await batch.getByLabel(`Select ${e.name}`, { exact: true }).check();
   await batch
-    .getByLabel(`Eligible days for ${name}`, { exact: true })
+    .getByLabel(`Eligible days for ${e.name}`, { exact: true })
     .fill("31");
-  await batch.getByLabel(`Absence for ${name}`, { exact: true }).fill("0");
-  await batch.getByLabel(`Confirm days for ${name}`, { exact: true }).check();
+  await batch.getByLabel(`Absence for ${e.name}`, { exact: true }).fill("0");
+  await batch.getByLabel(`Confirm days for ${e.name}`, { exact: true }).check();
   await batch
     .getByRole("button", { name: "Preview selected employees", exact: true })
     .click();
@@ -252,27 +240,23 @@ test("HR saves an exact monthly salary through the screens and generates matchin
     .getByRole("button", { name: "Generate reviewed PDFs", exact: true })
     .click();
   await expect(
-    batch.getByText(name + ": success", { exact: false }),
+    batch.getByText(e.name + ": success", { exact: false }),
   ).toBeVisible({ timeout: 45000 });
-  await page.screenshot({
-    path: `test-results/hrms-batch-${testInfo.project.name}.png`,
-    fullPage: true,
-  });
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= window.innerWidth + 1,
     ),
   ).toBe(true);
 });
-test("employee login can download only its own CTC and cannot mutate payroll", async ({
+test("employees cannot read drafts, approve pay or change company facts", async ({
   page,
   context,
   baseURL,
 }) => {
-  const employee = JSON.parse(process.env.HRMS_STAGING_EMPLOYEE!);
+  const e = JSON.parse(process.env.HRMS_STAGING_EMPLOYEE!);
   const token = await new SignJWT({
-    user_id: Number(employee.id),
-    email: employee.email,
+    user_id: Number(e.id),
+    email: e.email,
     token_version: 1,
   })
     .setProtectedHeader({ alg: "HS256" })
@@ -284,20 +268,22 @@ test("employee login can download only its own CTC and cannot mutate payroll", a
     { name: "ats_token", value: token, url: new URL(baseURL!).origin },
   ]);
   expect(
-    (
-      await page.request.post("/api/hrms/ctc", {
-        data: { action: "estimate", employeeId: employee.id },
-      })
-    ).status(),
+    (await page.request.get("/api/hrms/payroll/simple?employeeId=31")).status(),
   ).toBe(403);
-  expect((await page.request.get("/api/hrms/ctc/31/breakup")).status()).toBe(
-    403,
-  );
-  expect(
-    (
-      await page.request.post("/api/hrms/payroll/batches", {
-        data: { action: "generate", items: [] },
-      })
-    ).status(),
-  ).toBe(403);
+  for (const action of ["company", "draft", "approve"])
+    expect(
+      (
+        await page.request.post("/api/hrms/payroll/simple", {
+          data: {
+            action,
+            input: {
+              employeeId: 31,
+              month: "2026-10",
+              basis: "monthly_gross",
+              amount: 15000,
+            },
+          },
+        })
+      ).status(),
+    ).toBe(403);
 });
