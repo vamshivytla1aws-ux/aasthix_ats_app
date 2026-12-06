@@ -39,6 +39,9 @@ COMMIT;
 }
 
 await client.connect();
+// Multiple Railway replicas can start together. Serialize schema changes and
+// their migration markers on the same database connection.
+await client.query("SELECT pg_advisory_lock(127934523, 1)");
 await client.query(`
   CREATE TABLE IF NOT EXISTS schema_migrations (
     file_name TEXT PRIMARY KEY,
@@ -91,5 +94,6 @@ if (ownerEmail) {
     process.stdout.write(`[owner-bootstrap] workspace owner confirmed: ${ownerEmail}\n`);
   }
 }
+await client.query("SELECT pg_advisory_unlock(127934523, 1)");
 await client.end();
 process.stdout.write('[migrate] complete\n');
