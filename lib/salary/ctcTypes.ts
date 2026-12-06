@@ -83,7 +83,8 @@ export const taxProfileSchema = z
   .strict();
 export type PayrollPolicy = z.infer<typeof policySchema>;
 export type TaxProfile = z.infer<typeof taxProfileSchema>;
-export type PackageBasis = "annual_ctc" | "monthly_gross" | "monthly_net";
+export type PackageBasis =
+  "annual_ctc" | "monthly_ctc" | "monthly_gross" | "monthly_net";
 export type StoredCtcPackage = {
   version: 1;
   basis: PackageBasis;

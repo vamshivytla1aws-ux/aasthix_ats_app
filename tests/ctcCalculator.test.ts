@@ -45,12 +45,16 @@ export const profile = taxProfileSchema.parse({
   bonusCovered: false,
   minimumWageConfirmed: true,
   old80C: 0,
-  old80DSelf: 0, old80DParents: 0, medicalSelfSenior: false, medicalParentsSenior: false,
+  old80DSelf: 0,
+  old80DParents: 0,
+  medicalSelfSenior: false,
+  medicalParentsSenior: false,
   oldNpsSelf: 0,
   oldOtherDeductions: 0,
   rentMonthly: 0,
   hraMetro: false,
-  previousSalary: 0,previousEmployeePf:0,
+  previousSalary: 0,
+  previousEmployeePf: 0,
   previousExemptions: 0,
   previousTds: 0,
   otherOrdinaryIncome: 0,
@@ -67,11 +71,33 @@ export const profile = taxProfileSchema.parse({
   remainingTaxableBonus: 0,
 });
 describe("verified Indian salary arithmetic, tax-year 2025-26/2026-27", () => {
-  it('checks the approved minimum-wage basis and retains actual rent during unpaid leave',()=>{
-    expect(()=>quoteCtc('monthly_gross',15000,{...policy,minimumWageBasis:'basic_da'},profile,'2026-10')).toThrow(/minimum wage/);
-    const q=quoteCtc('annual_ctc',300000,{...policy,minimumWageBasis:'basic_da'},profile,'2026-10');expect(q.cost.basic).toBeGreaterThanOrEqual(10000);
-    const r=calculateCtcMonth(30000,policy,{...profile,regime:'old_regime',rentMonthly:2000},'2026-10',31,15);
-    expect(r.hraExemption).toBeCloseTo(2000-r.cost.basic*.1,1);
+  it("checks the approved minimum-wage basis and retains actual rent during unpaid leave", () => {
+    expect(() =>
+      quoteCtc(
+        "monthly_gross",
+        15000,
+        { ...policy, minimumWageBasis: "basic_da" },
+        profile,
+        "2026-10",
+      ),
+    ).toThrow(/minimum wage/);
+    const q = quoteCtc(
+      "annual_ctc",
+      300000,
+      { ...policy, minimumWageBasis: "basic_da" },
+      profile,
+      "2026-10",
+    );
+    expect(q.cost.basic).toBeGreaterThanOrEqual(10000);
+    const r = calculateCtcMonth(
+      30000,
+      policy,
+      { ...profile, regime: "old_regime", rentMonthly: 2000 },
+      "2026-10",
+      31,
+      15,
+    );
+    expect(r.hraExemption).toBeCloseTo(2000 - r.cost.basic * 0.1, 1);
   });
   it("applies the 12 lakh taxable rebate and marginal relief, not 12.75 lakh taxable", () => {
     expect(annualIncomeTax(1200000, "new_regime").annualTax).toBe(0);
@@ -123,6 +149,16 @@ describe("verified Indian salary arithmetic, tax-year 2025-26/2026-27", () => {
     expect(q.selected.net).toBeLessThan(15001);
     expect(q.grossMonthly).toBeGreaterThan(15000);
     expect(q.ctcAnnual).toBeLessThan(3000000);
+  });
+  it("accepts a monthly company package with the same result as its annual budget", () => {
+    const monthly = quoteCtc("monthly_ctc", 25000, policy, profile, "2026-10");
+    const annual = quoteCtc("annual_ctc", 300000, policy, profile, "2026-10");
+    expect(monthly.ctcAnnual).toBe(300000);
+    expect(monthly.grossMonthly).toBe(annual.grossMonthly);
+    expect(monthly.selected.net).toBe(annual.selected.net);
+    expect(() =>
+      quoteCtc("monthly_ctc", 250000.01, policy, profile, "2026-10"),
+    ).toThrow(/30/);
   });
   it("checks budget, minimum wages, unsupported years and incomplete inputs", () => {
     expect(() =>

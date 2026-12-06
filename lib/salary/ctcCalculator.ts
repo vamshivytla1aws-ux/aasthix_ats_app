@@ -445,7 +445,9 @@ export function quoteCtc(
   ytd: Ytd = emptyYtd,
 ) {
   if (
-    !["annual_ctc", "monthly_gross", "monthly_net"].includes(basis) ||
+    !["annual_ctc", "monthly_ctc", "monthly_gross", "monthly_net"].includes(
+      basis,
+    ) ||
     !Number.isFinite(amount) ||
     amount <= 0 ||
     Math.abs(round(amount) - amount) > 0.000001
@@ -477,18 +479,19 @@ export function quoteCtc(
     minimumGross = Math.ceil(hi * 100) / 100;
   }
   let gross = amount;
-  if (basis === "annual_ctc") {
-    if (amount > MAX_CTC)
+  const budget = basis === "monthly_ctc" ? round(amount * 12) : amount;
+  if (basis === "annual_ctc" || basis === "monthly_ctc") {
+    if (budget > MAX_CTC)
       throw new Error("New packages are limited to ₹30,00,000 annual CTC.");
     let lo = minimumGross,
-      hi = amount / 12;
-    if (hi < lo || costAt(lo) > amount + 0.01)
+      hi = budget / 12;
+    if (hi < lo || costAt(lo) > budget + 0.01)
       throw new Error(
         "This budget cannot meet minimum wages and required employer costs. Increase the approved CTC.",
       );
     for (let i = 0; i < 60; i++) {
       const m = (lo + hi) / 2;
-      if (costAt(m) > amount) hi = m;
+      if (costAt(m) > budget) hi = m;
       else lo = m;
     }
     gross = Math.floor(lo * 100 + 0.00001) / 100;
@@ -540,7 +543,9 @@ export function quoteCtc(
   }
   const result = evaluate(round(gross));
   const ctcAnnual =
-    basis === "annual_ctc" ? amount : round(result.cost.companyCost * 12);
+    basis === "annual_ctc" || basis === "monthly_ctc"
+      ? budget
+      : round(result.cost.companyCost * 12);
   if (ctcAnnual > MAX_CTC + 0.01)
     throw new Error("The resulting annual company cost exceeds ₹30 lakh.");
   return {

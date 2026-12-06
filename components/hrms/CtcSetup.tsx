@@ -20,6 +20,7 @@ type Field = {
   options?: string[];
 };
 type Data = {
+  employeeId: number;
   employees: { id: number; full_name: string }[];
   templates: {
     id: number;
@@ -181,7 +182,7 @@ export default function CtcSetup({
       initialMonth || new Date().toISOString().slice(0, 7),
     ),
     [policyId, setPolicy] = React.useState(""),
-    [basis, setBasis] = React.useState<PackageBasis>("annual_ctc"),
+    [basis, setBasis] = React.useState<PackageBasis>("monthly_net"),
     [amount, setAmount] = React.useState(""),
     [templateId, setTemplate] = React.useState("");
   const [preview, setPreview] = React.useState<{
@@ -195,16 +196,29 @@ export default function CtcSetup({
     string,
     string
   > | null>(null);
-  const { data, error, mutate } = useSWR<Data>(
+  const { data, error, mutate, isLoading } = useSWR<Data>(
     "/api/hrms/ctc?employeeId=" + Number(employee || 0),
     dashboardFetcher,
-    { revalidateOnFocus: false },
+    { revalidateOnFocus: false, keepPreviousData: true },
   );
   React.useEffect(() => {
     setPreview(null);
     setConfirmation(false);
   }, [employee, month, policyId, basis, amount, templateId, identifiers]);
   React.useEffect(() => setIdentifiers(null), [employee]);
+  React.useEffect(() => {
+    if (policyId || !data || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return;
+    const first = month + "-01";
+    const last = new Date(
+      Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0),
+    )
+      .toISOString()
+      .slice(0, 10);
+    const applicable = data.policies.filter(
+      (p) => p.effective_from <= first && p.effective_to >= last,
+    );
+    if (applicable.length === 1) setPolicy(String(applicable[0].id));
+  }, [data, month, policyId]);
   const send = async (body: Record<string, unknown>) => {
     await apiFetchJson("/api/hrms/ctc", {
       method: "POST",
@@ -215,21 +229,25 @@ export default function CtcSetup({
     setPreview(null);
     await mutate();
   };
-  if (error)
+  if (error && !data)
     return (
       <p role="alert">
         Unable to load CTC setup. Check salary access and database migrations.
       </p>
     );
   if (!data) return <p>Loading saved CTC packages…</p>;
-  const profile = data.profiles.find(
-    (p) => p.financial_year === fiscalYear(month),
-  );
+  const employeeLoading =
+    isLoading || data.employeeId !== Number(employee || 0);
+  const history = employeeLoading || error ? [] : data.history;
+  const profile =
+    employeeLoading || error
+      ? undefined
+      : data.profiles.find((p) => p.financial_year === fiscalYear(month));
   const identifierValues = {
-    pan: data.history[0]?.pan || "",
-    uanNumber: data.history[0]?.uan_number || "",
-    pfNumber: data.history[0]?.pf_number || "",
-    bankAccountNumber: data.history[0]?.bank_account_number || "",
+    pan: history[0]?.pan || "",
+    uanNumber: history[0]?.uan_number || "",
+    pfNumber: history[0]?.pf_number || "",
+    bankAccountNumber: history[0]?.bank_account_number || "",
     ...identifiers,
   };
   const request = {
@@ -248,9 +266,38 @@ export default function CtcSetup({
           Saved CTC packages up to ₹30 lakh
         </h2>
         <p className="my-2 text-sm">
-          Enter gross salary, take-home or annual company budget. Review once
-          and save an effective salary version.
+          Select employee → enter the agreed monthly amount → review and save →
+          generate payslip.
         </p>
+        <button
+          type="button"
+          className={UI.secondaryButton + " mb-3"}
+          onClick={() => {
+            setBasis("monthly_net");
+            setAmount("15000");
+            setTemplate("");
+          }}
+        >
+          Use ₹15,000 monthly take-home
+        </button>
+        {employeeLoading && (
+          <p role="status" className="my-2 text-sm">
+            Loading selected employee’s salary details…
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="my-2 text-sm">
+            Could not load this employee’s details. Choose another employee or{" "}
+            <button
+              type="button"
+              className="underline"
+              onClick={() => void mutate()}
+            >
+              retry
+            </button>
+            .
+          </p>
+        )}
         {message && (
           <p role="status" className="my-3">
             {message}
@@ -306,7 +353,7 @@ export default function CtcSetup({
               onChange={(e) => {
                 setTemplate(e.target.value);
                 const t = data.templates.find(
-                  (t) => t.id === Number(e.target.value),
+                  (t) => Number(t.id) === Number(e.target.value),
                 );
                 if (t) {
                   setBasis(t.input_basis);
@@ -327,7 +374,10 @@ export default function CtcSetup({
             <select
               className={UI.select}
               value={basis}
-              onChange={(e) => setBasis(e.target.value as PackageBasis)}
+              onChange={(e) => {
+                setBasis(e.target.value as PackageBasis);
+                setTemplate("");
+              }}
             >
               <option value="annual_ctc">
                 Annual CTC — all agreed employee costs
@@ -336,7 +386,10 @@ export default function CtcSetup({
                 Monthly gross — before deductions
               </option>
               <option value="monthly_net">
-                Monthly take-home — reverse calculation
+                Monthly take-home — amount employee receives
+              </option>
+              <option value="monthly_ctc">
+                Monthly package (CTC) — including employer costs
               </option>
             </select>
           </label>
@@ -352,6 +405,29 @@ export default function CtcSetup({
             />
           </label>
         </div>
+        <p className="mt-3 text-sm">
+          {basis === "monthly_net"
+            ? `Agreed take-home: ${money(Number(amount || 0))} for a full paid month. We calculate the gross salary and company cost required after approved deductions.`
+            : basis === "monthly_ctc"
+              ? `Monthly company package: ${money(Number(amount || 0))}; annual CTC: ${money(Number(amount || 0) * 12)}. Take-home is calculated after employer costs and employee deductions.`
+              : basis === "monthly_gross"
+                ? "Monthly gross is before employee deductions. Choose Monthly take-home if the agreed amount must reach the employee after deductions."
+                : "Annual CTC includes the agreed employer costs; take-home is calculated separately."}
+        </p>
+        {employee &&
+          !employeeLoading &&
+          (!policyId ||
+            !profile ||
+            data.taxRules.filter(
+              (r) => r.financial_year === fiscalYear(month) && r.approved_at,
+            ).length !== 2) && (
+            <p className="mt-2 text-sm">
+              Before the first payslip, HR must save the company payroll rules
+              and this employee’s coverage/tax setup below. These settings are
+              reused; an agreed take-home does not establish PF, ESI or tax
+              applicability.
+            </p>
+          )}
         <details className="mt-3">
           <summary className="cursor-pointer text-sm">
             Optional payroll identifiers
@@ -402,7 +478,14 @@ export default function CtcSetup({
         <div className="mt-4 flex flex-wrap gap-3">
           <button
             className={UI.secondaryButton}
-            disabled={busy || !employee || !policyId || !amount}
+            disabled={
+              busy ||
+              employeeLoading ||
+              Boolean(error) ||
+              !employee ||
+              !policyId ||
+              !amount
+            }
             onClick={async () => {
               setBusy(true);
               setMessage("");
@@ -540,7 +623,7 @@ export default function CtcSetup({
           </button>
         </section>
       )}
-      {employee && (
+      {employee && !employeeLoading && !error && (
         <details className={UI.card + " p-4"}>
           <summary className="cursor-pointer font-semibold">
             Employee coverage and tax declarations — HR entry
@@ -572,7 +655,7 @@ export default function CtcSetup({
           />
         </details>
       )}
-      {employee && (
+      {employee && !employeeLoading && !error && (
         <section className={UI.card + " p-4"} aria-label="Saved salary history">
           <h3 className="font-semibold">Saved package history</h3>
           <div className="overflow-x-auto">
@@ -586,7 +669,7 @@ export default function CtcSetup({
                 </tr>
               </thead>
               <tbody>
-                {data.history.map((h) => (
+                {history.map((h) => (
                   <tr key={h.id}>
                     <td className="p-2">{h.effective_from}</td>
                     <td>{money(Number(h.ctc_annual))}</td>
@@ -602,6 +685,14 @@ export default function CtcSetup({
                           href={`/api/hrms/ctc/${employee}/breakup?structureId=${h.id}`}
                         >
                           Download PDF
+                        </a>
+                      )}
+                      {h.payroll_package && (
+                        <a
+                          className="ml-3 underline"
+                          href={`/hrms/employees/${employee}?tab=salary&salaryMonth=${h.effective_from.slice(0, 7)}`}
+                        >
+                          Generate payslip
                         </a>
                       )}
                     </td>
@@ -656,7 +747,12 @@ export default function CtcSetup({
                   key: "basis",
                   label: "Input basis",
                   type: "select",
-                  options: ["annual_ctc", "monthly_gross", "monthly_net"],
+                  options: [
+                    "annual_ctc",
+                    "monthly_ctc",
+                    "monthly_gross",
+                    "monthly_net",
+                  ],
                 },
                 { key: "amount", label: "Amount (₹)", type: "number" },
               ]}

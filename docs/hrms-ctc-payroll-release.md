@@ -6,6 +6,8 @@ Open HRMS → CTC Management, or an employee's Salary & Payslips tab. Select the
 
 Common templates are suggestions. Saving creates an employee salary version; later template edits do not change saved terms. The maximum annual CTC is ₹30,00,000, including approved individual employer costs. Minimum wages or deduction thresholds can prevent an exact desired take-home; the preview displays the difference.
 
+Monthly entry offers three distinct choices: take-home after employee deductions, gross before employee deductions, and monthly package (CTC) including employer costs. Use the ₹15,000 take-home shortcut for an agreed net amount. Migration `0115_hrms_monthly_packages.sql` adds that reusable template and permits monthly CTC templates. The saved package links to Generate payslip with its effective month selected. Employee switching retains the selector while loading and prevents previous employee details from being used for the new selection.
+
 ## Required payroll review
 
 The owner/admin records a dated company policy with work state, wage category, minimum wage and the wage basis to which it applies, PF/ESI contribution rules, gratuity/bonus provisions, PT bands and evidence. HR records employee coverage, age/residency, regime choice, deductions and supporting references for each financial year. Opening payroll figures must reconcile actual issued records, not an inferred salary history. Enter approved previous-employer amounts and remaining taxable bonuses separately.

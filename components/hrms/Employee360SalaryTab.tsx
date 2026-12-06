@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { useSearchParams } from "next/navigation";
 import useSWR, { useSWRConfig } from "swr";
 import AccessGate from "@/components/AccessGate";
 import ModulePageFrame from "@/components/enterprise/ModulePageFrame";
@@ -98,9 +99,13 @@ export default function Employee360SalaryTab({ employeeId, employee, canManage =
   const [bankAccountNumber, setBankAccountNumber] = React.useState("");
   const [workLocation, setWorkLocation] = React.useState("");
   const [ctcAnnual, setCtcAnnual] = React.useState("1600000");
-  const [salaryMonth, setSalaryMonth] = React.useState(todayMonthDate());
-  const [totalPaidDays, setTotalPaidDays] = React.useState(String(getMonthDaysFromDateString(todayMonthDate())));
-  const [definedWorkDays, setDefinedWorkDays] = React.useState(String(getMonthDaysFromDateString(todayMonthDate())));
+  const salarySearch = useSearchParams();
+  const [salaryMonth, setSalaryMonth] = React.useState(() => {
+    const requested = salarySearch.get("salaryMonth");
+    return requested && /^(20\d{2})-(0[1-9]|1[0-2])$/.test(requested) ? requested + "-01" : todayMonthDate();
+  });
+  const [totalPaidDays, setTotalPaidDays] = React.useState(String(getMonthDaysFromDateString(salaryMonth)));
+  const [definedWorkDays, setDefinedWorkDays] = React.useState(String(getMonthDaysFromDateString(salaryMonth)));
   const [lopDays, setLopDays] = React.useState("0");
   const [taxRegime, setTaxRegime] = React.useState<"new_regime" | "old_regime" | "manual_tds">("new_regime");
   const [manualTdsAnnual, setManualTdsAnnual] = React.useState("");

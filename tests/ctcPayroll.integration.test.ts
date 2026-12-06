@@ -149,6 +149,7 @@ beforeAll(async () => {
     "0110_employee_job_details.sql",
     "0111_hrms_salary_review_and_corrections.sql",
     "0114_hrms_ctc_payroll.sql",
+    "0115_hrms_monthly_packages.sql",
   ])
     await state.db.exec(await readFile("migrations/" + name, "utf8"));
 }, 30000);
@@ -411,24 +412,121 @@ it("denies employee mutation and another employee’s CTC or historical document
 });
 it("rechecks revoked permissions when a reviewed payroll item reaches the worker", async () => {
   await save();
-  const selection = { action: "preview", month: 10, year: 2026, items: [days()] };
+  const selection = {
+    action: "preview",
+    month: 10,
+    year: 2026,
+    items: [days()],
+  };
   const preview = await (await batches(request(selection))).json();
-  expect((await batches(request({ ...selection, action: "generate", retryKey: crypto.randomUUID(), items: [{ ...days(), previewHash: preview.items[0].previewHash }] }))).status).toBe(200);
-  const item = (await state.db.query("SELECT id FROM hrms_payroll_batch_items")).rows[0];
+  expect(
+    (
+      await batches(
+        request({
+          ...selection,
+          action: "generate",
+          retryKey: crypto.randomUUID(),
+          items: [{ ...days(), previewHash: preview.items[0].previewHash }],
+        }),
+      )
+    ).status,
+  ).toBe(200);
+  const item = (await state.db.query("SELECT id FROM hrms_payroll_batch_items"))
+    .rows[0];
   state.access.permissions["payroll.run"] = false;
   await expect(processPayrollItem(Number(item.id))).rejects.toThrow(/revoked/);
-  expect((await state.db.query("SELECT status FROM hrms_payroll_batch_items")).rows[0].status).toBe("failed");
+  expect(
+    (await state.db.query("SELECT status FROM hrms_payroll_batch_items"))
+      .rows[0].status,
+  ).toBe("failed");
   expect((await state.db.query("SELECT * FROM payslips")).rows).toHaveLength(0);
 });
+it("preserves an agreed 15000 monthly take-home from saved package through issued payslips", async () => {
+  const input = {
+    ...quoteRequest(),
+    basis: "monthly_net" as const,
+    amount: 15000,
+  };
+  const estimate = await estimateCtc(input);
+  expect(estimate.quote.selected.net).toBe(15000);
+  await saveCtc({ ...input, previewHash: estimate.previewHash }, 1);
+  for (const month of [10, 11]) {
+    const inputDays = { ...days(), month, paidDays: month === 10 ? 31 : 30 };
+    const preview = await (
+      await generateCtcPayslip({ ...inputDays, preview: true }, actor())
+    ).json();
+    expect(preview.calculation.netMonthlySalary).toBe(15000);
+    const generated = await generateCtcPayslip(
+      { ...inputDays, previewHash: preview.previewHash },
+      actor(),
+    );
+    expect(generated.status).toBe(200);
+  }
+  expect(
+    (
+      await state.db.query("SELECT net_salary FROM payslips ORDER BY month")
+    ).rows.map((r: any) => Number(r.net_salary)),
+  ).toEqual([15000, 15000]);
+});
+it("saves monthly package templates and uses the annual equivalent for a saved salary", async () => {
+  expect(
+    (
+      await setup(
+        request({
+          action: "template",
+          name: "Monthly package QA",
+          basis: "monthly_ctc",
+          amount: 25000,
+        }),
+      )
+    ).status,
+  ).toBe(200);
+  const input = {
+    ...quoteRequest(),
+    basis: "monthly_ctc" as const,
+    amount: 25000,
+  };
+  const estimate = await estimateCtc(input);
+  expect(estimate.quote.ctcAnnual).toBe(300000);
+  await saveCtc({ ...input, previewHash: estimate.previewHash }, 1);
+  const row = (
+    await state.db.query(
+      "SELECT ctc_annual,payroll_package FROM salary_structures",
+    )
+  ).rows[0];
+  expect(Number(row.ctc_annual)).toBe(300000);
+  expect(row.payroll_package).toMatchObject({
+    basis: "monthly_ctc",
+    amount: 25000,
+  });
+});
 it("saves and explicitly clears optional payroll identifiers in a new immutable salary revision", async () => {
-  const firstRequest = { ...quoteRequest(), identifiers: { pan: "ABCDE1234F", uanNumber: "123456789012", bankAccountNumber: "1234567890" } };
+  const firstRequest = {
+    ...quoteRequest(),
+    identifiers: {
+      pan: "ABCDE1234F",
+      uanNumber: "123456789012",
+      bankAccountNumber: "1234567890",
+    },
+  };
   const first = await estimateCtc(firstRequest);
   await saveCtc({ ...firstRequest, previewHash: first.previewHash }, 1);
-  const nextRequest = { ...quoteRequest(), identifiers: { pan: "", uanNumber: "", bankAccountNumber: "" } };
+  const nextRequest = {
+    ...quoteRequest(),
+    identifiers: { pan: "", uanNumber: "", bankAccountNumber: "" },
+  };
   const next = await estimateCtc(nextRequest);
   await saveCtc({ ...nextRequest, previewHash: next.previewHash }, 1);
-  const rows = (await state.db.query("SELECT pan,uan_number,bank_account_number FROM salary_structures ORDER BY id")).rows;
+  const rows = (
+    await state.db.query(
+      "SELECT pan,uan_number,bank_account_number FROM salary_structures ORDER BY id",
+    )
+  ).rows;
   expect(rows).toHaveLength(2);
   expect(rows[0].pan).toBe("ABCDE1234F");
-  expect(rows[1]).toMatchObject({pan:null,uan_number:null,bank_account_number:null});
+  expect(rows[1]).toMatchObject({
+    pan: null,
+    uan_number: null,
+    bank_account_number: null,
+  });
 });

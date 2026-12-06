@@ -63,6 +63,7 @@ export async function GET(request: Request) {
         : Promise.resolve({ rows: [] }),
     ]);
   return NextResponse.json({
+    employeeId,
     employees: employees.rows,
     templates: templates.rows,
     policies: policies.rows,
@@ -187,7 +188,9 @@ export async function POST(request: Request) {
       result = { id: row.rows[0].id };
     } else if (action === "template") {
       if (
-        !["annual_ctc", "monthly_gross", "monthly_net"].includes(body.basis) ||
+        !["annual_ctc", "monthly_ctc", "monthly_gross", "monthly_net"].includes(
+          body.basis,
+        ) ||
         !Number.isFinite(body.amount) ||
         body.amount <= 0 ||
         body.amount > (body.basis === "annual_ctc" ? 3000000 : 250000) ||
