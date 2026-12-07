@@ -25,6 +25,9 @@ async function employee(page: any) {
   const r = await page.request.post("/api/hrms/employees", {
     data: {
       fullName: name,
+      designation: "Talent Acquisition/IT Recruiter",
+      department: "Human Resources",
+      workLocation: "Hyderabad",
       email: crypto.randomUUID() + "@example.test",
       joiningDate: "2026-04-01",
       status: "active",
@@ -55,8 +58,11 @@ test("custom salary drafts can be previewed, saved and printed without employee 
   await form.getByLabel("Effective month", { exact: true }).fill("2026-10");
   await form
     .getByRole("combobox", { name: "Amount means", exact: true })
-    .selectOption("monthly_gross");
+    .selectOption("monthly_net");
   await form.getByLabel("Amount (₹)", { exact: true }).fill("15000");
+  await form
+    .getByLabel("PF contributions enabled for this salary", { exact: true })
+    .uncheck();
   await form
     .getByRole("button", { name: "Preview salary breakup", exact: true })
     .click();
@@ -78,7 +84,11 @@ test("custom salary drafts can be previewed, saved and printed without employee 
       exact: true,
     })
     .click();
-  expect((await download).suggestedFilename()).toContain("salary-preview-");
+  const draftPdf = await download;
+  expect(draftPdf.suggestedFilename()).toContain("salary-preview-");
+  await draftPdf.saveAs(
+    `test-results/hrms-pf-off-draft-${info.project.name}.pdf`,
+  );
   await expect(
     preview.getByRole("button", {
       name: "Approve and save salary",

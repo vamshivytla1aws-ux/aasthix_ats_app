@@ -201,6 +201,15 @@ export async function previewSimpleSalary(value: unknown) {
         )
       ).rows[0]
     : null;
+  // Final approval must use confirmed membership, not a draft override.
+  if (
+    profile &&
+    input.pfEnabled !== undefined &&
+    profile.details.pfCovered !== input.pfEnabled
+  )
+    pending.push(
+      "Confirm the changed PF membership in Employee payroll details before approving this salary.",
+    );
   if (!pending.length && policy) {
     try {
       const approvalInput = {
@@ -235,14 +244,25 @@ export async function previewSimpleSalary(value: unknown) {
       : "Draft tax comparison assumes resident status, age below 60 and salary-only income. Earlier issued company payroll and reported declarations are reconciled on approval.",
   ];
   let quote: ReturnType<typeof quoteCtc> | null = null;
+  if (input.pfEnabled !== undefined)
+    assumptions.push(
+      input.pfEnabled
+        ? "This proposal includes PF contributions. Confirm employee membership before approval."
+        : "PF is disabled in this proposal: employee and employer PF are zero. Confirm that PF does not apply in Employee payroll details before approval.",
+    );
   try {
     quote = quoteCtc(
       input.basis,
       input.amount,
       managedPolicy(facts, input.month, true),
-      profile
-        ? taxProfileSchema.parse(profile.details)
-        : managedProfile(facts, input.month),
+      {
+        ...(profile
+          ? taxProfileSchema.parse(profile.details)
+          : managedProfile(facts, input.month)),
+        ...(input.pfEnabled === undefined
+          ? {}
+          : { pfCovered: input.pfEnabled }),
+      },
       input.month,
     );
   } catch (e) {

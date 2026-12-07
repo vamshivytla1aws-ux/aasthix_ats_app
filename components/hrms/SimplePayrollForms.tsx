@@ -236,12 +236,14 @@ export function EmployeeFactsForm({
   month,
   existing,
   pfRegistered,
+  proposedPfMember,
   saved,
 }: {
   employeeId: number;
   month: string;
   existing: any;
   pfRegistered: boolean;
+  proposedPfMember?: boolean;
   saved: () => Promise<void>;
 }) {
   const [message, setMessage] = React.useState(""),
@@ -256,7 +258,11 @@ export function EmployeeFactsForm({
         : existing?.details?.ageAtYearEnd >= 60
           ? "60to79"
           : "under60"),
-    pfMember: prior?.pfMember ?? existing?.details?.pfCovered ?? pfRegistered,
+    pfMember:
+      proposedPfMember ??
+      prior?.pfMember ??
+      existing?.details?.pfCovered ??
+      pfRegistered,
     regime: prior?.regime ?? existing?.details?.regime ?? "new_regime",
   });
   const [declarations, setDeclarations] = React.useState<Record<string, any>>(

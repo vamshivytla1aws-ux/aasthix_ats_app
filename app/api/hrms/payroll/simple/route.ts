@@ -99,11 +99,18 @@ export async function POST(request: Request) {
           preview.quote,
           preview.quote.ctcAnnual,
         );
-        const identity = await loadEmployeeSnapshot(id, {}, body.showPfDetails);
+        const identity = await loadEmployeeSnapshot(
+          id,
+          {},
+          preview.quote.cost.employeePf === 0 ? false : body.showPfDetails,
+        );
         const [year, m] = preview.input.month.split("-").map(Number);
         const pdf = await buildPayslipPdf({
           companyName: "AASTHIX TALENT",
-          monthLabel: preview.input.month,
+          monthLabel: new Date(Date.UTC(year, m - 1, 1)).toLocaleString(
+            "en-IN",
+            { month: "long", year: "numeric", timeZone: "Asia/Kolkata" },
+          ),
           ...identity,
           paidDays: getMonthDays(year, m),
           lopDays: 0,

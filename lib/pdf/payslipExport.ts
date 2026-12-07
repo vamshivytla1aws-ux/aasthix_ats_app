@@ -197,77 +197,71 @@ function drawSectionHeader(page: any, bold: PDFFont, title: string, x: number, y
   page.drawText(title, { x: x + (w - titleW) / 2, y: y - h + (h - fontSize) / 2 + 1.2, size: fontSize, font: bold, color: TEXT });
 }
 
-function drawPersonalDetailsBlock(page: any, bold: PDFFont, font: PDFFont, y: number, payload: PayslipPdfPayload, s: ScaleBand) {
-  page.drawText(`Payslip For : ${payload.monthLabel}    Amount in INR`, {
-    x: PAGE_W - 285,
-    y: y + 10,
-    size: s.baseFont + 1.1,
-    font,
-    color: TEXT,
-  });
+function wrapPersonalText(value: string, font: PDFFont, width: number, size: number): string[] {
+  const lines: string[] = [];
+  let line = "";
+  for (const word of String(value || "-").trim().split(/\s+/)) {
+    if (line && font.widthOfTextAtSize(line + " " + word, size) <= width) {
+      line += " " + word;
+      continue;
+    }
+    if (line) { lines.push(line); line = ""; }
+    for (const char of word) {
+      if (line && font.widthOfTextAtSize(line + char, size) > width) { lines.push(line); line = ""; }
+      line += char;
+    }
+  }
+  if (line) lines.push(line);
+  return lines.length ? lines : ["-"];
+}
 
-  const x = PAGE_MARGIN_X;
-  const w = PAGE_W - PAGE_MARGIN_X * 2;
-  const headH = s.tableTitleH;
-  const rowH = s.rowH;
+function personalDetailsLayout(payload: PayslipPdfPayload, s: ScaleBand, font: PDFFont, bold: PDFFont) {
   const leftRows = [
-    ["Employee Name", payload.employeeName],
-    ["Designation", payload.designation],
-    ["DOJ", formatDoj(payload.dateOfJoining)],
-    ["Bank A/c", payload.bankAccountNumber],
-    ["PAN", payload.pan],
-    ["UAN", payload.showPfDetails === false ? "" : payload.uanNumber],
+    ["Employee Name", payload.employeeName], ["Designation", payload.designation],
+    ["DOJ", formatDoj(payload.dateOfJoining)], ["Bank A/c", payload.bankAccountNumber],
+    ["PAN", payload.pan], ["UAN", payload.showPfDetails === false ? "" : payload.uanNumber],
     ["PF No.", payload.showPfDetails === false ? "" : payload.pfNumber],
-    ["Net Pay", inr(payload.netSalary)],
-  ].filter((row): row is [string, string] => String(row[1] || "").trim() !== "");
-  const rightRows = [
-    ["Employee Code", payload.employeeCode],
-    ["Department", payload.department],
-    ["Location", payload.workLocation],
-    ["Pay Days", String(payload.paidDays)],
-    ["LOP Days", String(payload.lopDays)],
+    ["Net Pay", inr(payload.netSalary)], ["Salary Month", payload.monthLabel],
     ["Gross Earnings", inr(payload.grossSalary)],
-    ["Gross Deductions", inr(payload.totalDeductions)],
-    ["Salary Month", payload.monthLabel],
-  ].filter((row): row is [string, string] => String(row[1] || "").trim() !== "");
-  const rowCount = Math.max(leftRows.length, rightRows.length);
-  const totalH = headH + rowCount * rowH;
-  const topY = y - 18;
-  drawSectionHeader(page, bold, "Personal details", x, topY, w, headH, s.baseFont + 1);
+  ].filter(row => String(row[1] || "").trim() !== "");
+  const rightRows = [
+    ["Employee Code", payload.employeeCode], ["Department", payload.department],
+    ["Location", payload.workLocation], ["Pay Days", String(payload.paidDays)],
+    ["LOP Days", String(payload.lopDays)], ["Gross Deductions", inr(payload.totalDeductions)],
+  ].filter(row => String(row[1] || "").trim() !== "");
+  const w = PAGE_W - PAGE_MARGIN_X * 2;
+  const widths = [w * .16, w * .24, w * .15, w * .45];
+  const rows = Array.from({length: Math.max(leftRows.length,rightRows.length)}, (_, i) => {
+    const l = leftRows[i] || ["", ""], r = rightRows[i] || ["", ""];
+    const cells = [l[0],l[1],r[0],r[1]].map((text, col) => wrapPersonalText(text, col % 2 ? bold : font, widths[col] - s.padX * 2, s.baseFont));
+    const height = Math.max(s.rowH, Math.max(...cells.map(c=>c.length)) * (s.baseFont + 2) + 6);
+    return {cells,height};
+  });
+  return {rows,widths,height: rows.reduce((sum,row)=>sum+row.height,0)};
+}
 
-  const tableTop = topY - headH;
-  // Two label/value pairs that consume full table width (no trailing empty column).
-  const col1X = x;
-  const col2X = x + w * 0.16;
-  const col3X = x + w * 0.40;
-  const col4X = x + w * 0.55;
-  const col5X = x + w;
-  const leftLabelW = col2X - col1X;
-  const leftValW = col3X - col2X;
-  const rightLabelW = col4X - col3X;
-  const rightValW = col5X - col4X;
-
-  page.drawRectangle({ x, y: tableTop - rowCount * rowH, width: w, height: rowCount * rowH, borderWidth: 1, borderColor: BORDER });
-  [col2X, col3X, col4X, col5X].forEach((vx) =>
-    page.drawLine({ start: { x: vx, y: tableTop }, end: { x: vx, y: tableTop - rowCount * rowH }, thickness: 1, color: BORDER }),
-  );
-  for (let i = 1; i < rowCount; i += 1) {
-    const ly = tableTop - i * rowH;
-    page.drawLine({ start: { x, y: ly }, end: { x: x + w, y: ly }, thickness: 1, color: BORDER });
-  }
-
-  let cy = tableTop - rowH + (rowH - s.baseFont) / 2;
-  for (let i = 0; i < rowCount; i += 1) {
-    const l = leftRows[i] || ["", ""];
-    const r = rightRows[i] || ["", ""];
-    drawCellText(page, font, l[0], col1X + s.padX, cy, leftLabelW - s.padX * 2, s.baseFont, false, bold, "center");
-    drawCellText(page, font, l[1] || "-", col2X + s.padX, cy, leftValW - s.padX * 2, s.baseFont, true, bold, "center");
-    drawCellText(page, font, r[0], col3X + s.padX, cy, rightLabelW - s.padX * 2, s.baseFont, false, bold, "center");
-    drawCellText(page, font, r[1] || "-", col4X + s.padX, cy, rightValW - s.padX * 2, s.baseFont, true, bold, "center");
-    cy -= rowH;
-  }
-
-  return topY - totalH - s.sectionGap;
+function drawPersonalDetailsBlock(page: any, bold: PDFFont, font: PDFFont, y: number, payload: PayslipPdfPayload, s: ScaleBand) {
+  page.drawText(`Payslip For : ${payload.monthLabel}    Amount in INR`, {x:PAGE_W-285,y:y+10,size:s.baseFont+1.1,font,color:TEXT});
+  const x = PAGE_MARGIN_X, w = PAGE_W - x * 2;
+  const layout = personalDetailsLayout(payload,s,font,bold);
+  const topY = y-18, tableTop = topY-s.tableTitleH;
+  drawSectionHeader(page,bold,"Personal details",x,topY,w,s.tableTitleH,s.baseFont+1);
+  page.drawRectangle({x,y:tableTop-layout.height,width:w,height:layout.height,borderWidth:1,borderColor:BORDER});
+  const columns = [x];
+  layout.widths.forEach(width=>columns.push(columns[columns.length-1]+width));
+  columns.slice(1,-1).forEach(vx=>page.drawLine({start:{x:vx,y:tableTop},end:{x:vx,y:tableTop-layout.height},thickness:1,color:BORDER}));
+  let rowTop = tableTop;
+  layout.rows.forEach((row,index)=>{
+    if(index) page.drawLine({start:{x,y:rowTop},end:{x:x+w,y:rowTop},thickness:1,color:BORDER});
+    row.cells.forEach((lines,col)=>{
+      const activeFont = col%2 ? bold : font;
+      const lineHeight = s.baseFont+2;
+      const firstY = rowTop-(row.height-lines.length*lineHeight)/2-s.baseFont;
+      lines.forEach((line,i)=>page.drawText(line,{x:columns[col]+(layout.widths[col]-activeFont.widthOfTextAtSize(line,s.baseFont))/2,y:firstY-i*lineHeight,size:s.baseFont,font:activeFont,color:TEXT}));
+    });
+    rowTop-=row.height;
+  });
+  return rowTop-s.sectionGap;
 }
 
 function drawEarningsDeductionsBlock(page: any, bold: PDFFont, font: PDFFont, y: number, payload: PayslipPdfPayload, s: ScaleBand) {
@@ -375,9 +369,9 @@ function drawSignatures(page: any, _bold: PDFFont, font: PDFFont, y: number, _pa
   page.drawText(note, { x: Math.max(PAGE_MARGIN_X + 2, (PAGE_W - textW) / 2), y, size, font, color: TEXT });
 }
 
-function estimateHeight(payload: PayslipPdfPayload, s: ScaleBand) {
+function estimateHeight(payload: PayslipPdfPayload, s: ScaleBand, font: PDFFont, bold: PDFFont) {
   const rows = Math.max(6, Math.max(payload.earnings.length, payload.deductions.length));
-  const personal = 24 + s.tableTitleH + 8 * s.rowH + s.sectionGap;
+  const personal = 24 + s.tableTitleH + personalDetailsLayout(payload,s,font,bold).height + s.sectionGap;
   const earnDed = s.tableTitleH + (rows + 3) * s.rowH + s.sectionGap;
   const tax = s.tableTitleH + s.sectionGap + (s.rowH + 2) + (s.rowH - 2) + s.sectionGap + 6;
   const signs = 34;
@@ -424,7 +418,7 @@ export async function buildPayslipPdf(payload: PayslipPdfPayload) {
   const availableHeight = CONTENT_TOP - CONTENT_BOTTOM;
   let scale = SCALE_BANDS[SCALE_BANDS.length - 1];
   for (const band of SCALE_BANDS) {
-    if (estimateHeight(payload, band) <= availableHeight) {
+    if (estimateHeight(payload, band, font, bold) <= availableHeight) {
       scale = band;
       break;
     }

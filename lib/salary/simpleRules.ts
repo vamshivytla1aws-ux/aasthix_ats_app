@@ -59,6 +59,7 @@ export const simpleInputSchema = z
       "annual_ctc",
     ]),
     amount: money.refine((n) => n > 0),
+    pfEnabled: z.boolean().optional(),
     identifiers: z
       .object({
         pan: z

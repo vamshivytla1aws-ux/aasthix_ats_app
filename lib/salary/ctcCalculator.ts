@@ -654,7 +654,9 @@ export function toSalaryCalculation(
     );
   return {
     earningsAnnual: earnings,
-    deductionsAnnual: deductions,
+    deductionsAnnual: deductions.filter(
+      (c) => c.key !== "employee_pf" || c.amountForMonth !== 0,
+    ),
     grossMonthlySalary: result.cost.gross,
     totalMonthlyDeductions: round(result.cost.gross - result.selected.net),
     netMonthlySalary: result.selected.net,

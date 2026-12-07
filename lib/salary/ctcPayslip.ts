@@ -123,7 +123,7 @@ export async function generateCtcPayslip(
         ...(await loadEmployeeSnapshot(
           body.employeeId,
           latest,
-          body.showPfDetails,
+          context.profile.pfCovered ? body.showPfDetails : false,
         )),
         simple: true,
       };

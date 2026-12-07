@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, afterAll, it, expect, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { PDFExtract } from "pdf.js-extract";
 import { createRequire } from "node:module";
 import { policy, profile } from "./fixtures/ctc";
 const state = vi.hoisted(() => ({
@@ -573,6 +574,112 @@ const simpleInput = () => ({
   month: "2026-10",
   basis: "monthly_gross",
   amount: 15000,
+});
+it("previews and prints a PF-disabled 15000 take-home with full designation and requested left-hand fields", async () => {
+  await state.db.query(
+    "UPDATE users SET designation='Talent Acquisition/IT Recruiter',department='Human Resources',work_location='Hyderabad' WHERE id=3",
+  );
+  const input = {
+    ...simpleInput(),
+    employeeId: 3,
+    month: "2026-04",
+    basis: "monthly_net",
+    pfEnabled: false,
+  };
+  const preview = await (
+    await simplePayroll(request({ action: "preview", input }))
+  ).json();
+  expect(preview.quote.selected.net).toBe(15000);
+  expect(preview.quote.cost).toMatchObject({
+    employeePf: 0,
+    benefits: { employerPf: 0 },
+    gross: 15000,
+    professionalTax: 0,
+  });
+  expect(preview.status).toBe("indicative");
+  const pdf = await simplePayroll(request({ action: "pdf", input }));
+  expect(pdf.status, await pdf.clone().text()).toBe(200);
+  const bytes = Buffer.from(await pdf.arrayBuffer());
+  if (process.env.HRMS_PDF_QA_PATH)
+    await writeFile(process.env.HRMS_PDF_QA_PATH, bytes);
+  const parsed = await new PDFExtract().extractBuffer(bytes, {});
+  expect(parsed.pages).toHaveLength(1);
+  const content = parsed.pages[0].content;
+  const text = content
+    .map((c) => c.str)
+    .join(" ")
+    .replace(/\s+/g, " ");
+  expect(text).toContain("Talent Acquisition/IT Recruiter");
+  expect(text).not.toMatch(/Employee PF|PF No\.|UAN/);
+  const net = content.find((c) => c.str.trim() === "Net Pay")!,
+    month = content.find((c) => c.str.trim() === "Salary Month")!,
+    gross = content.find((c) => c.str.trim() === "Gross Earnings")!;
+  expect(month.x).toBeLessThan(110);
+  expect(net.x).toBeLessThan(110);
+  expect(gross.x).toBeLessThan(150);
+  expect(month.y).toBeGreaterThan(net.y);
+  expect(gross.y).toBeGreaterThan(month.y);
+  expect(text).toContain("April 2026");
+  const saved = await (
+    await simplePayroll(request({ action: "draft", input }))
+  ).json();
+  expect(saved.preview.input.pfEnabled).toBe(false);
+});
+it("requires the PF proposal to match confirmed employee membership, then issues without PF at the same take-home", async () => {
+  await simplePayroll(
+    request({ action: "company", facts: simpleCompany(), confirmed: true }),
+  );
+  const input = { ...simpleInput(), basis: "monthly_net", pfEnabled: false };
+  const mismatch = await (
+    await simplePayroll(request({ action: "preview", input }))
+  ).json();
+  expect(mismatch.status).toBe("indicative");
+  expect(mismatch.pending.join(" ")).toMatch(/PF membership/);
+  await simplePayroll(
+    request({
+      action: "employee",
+      employeeId: 2,
+      month: "2026-10",
+      confirmed: true,
+      facts: {
+        resident: true,
+        ageBand: "under60",
+        pfMember: false,
+        earlierPayrollComplete: true,
+      },
+    }),
+  );
+  const ready = await (
+    await simplePayroll(request({ action: "preview", input }))
+  ).json();
+  expect(ready.status).toBe("ready");
+  expect(ready.quote.selected.net).toBe(15000);
+  const approved = await simplePayroll(
+    request({
+      action: "approve",
+      input,
+      confirmed: true,
+      previewHash: ready.previewHash,
+    }),
+  );
+  expect(approved.status, await approved.clone().text()).toBe(200);
+  const preview = await (
+    await generateCtcPayslip({ ...days(), preview: true }, actor())
+  ).json();
+  expect(preview.calculation.netMonthlySalary).toBe(15000);
+  expect(
+    preview.calculation.deductionsAnnual.some(
+      (c: any) => c.key === "employee_pf",
+    ),
+  ).toBe(false);
+  const generated = await generateCtcPayslip(
+    { ...days(), previewHash: preview.previewHash },
+    actor(),
+  );
+  expect(generated.status, await generated.clone().text()).toBe(200);
+  const row = (await state.db.query("SELECT * FROM payslips")).rows[0];
+  expect(row.employee_snapshot.showPfDetails).toBe(false);
+  expect(Number(row.net_salary)).toBe(15000);
 });
 it("publishes only maintained tax versions and keeps an insufficient salary as a draft", async () => {
   await state.db.exec("TRUNCATE hrms_payroll_tax_rules RESTART IDENTITY");

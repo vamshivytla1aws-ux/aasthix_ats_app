@@ -43,7 +43,12 @@ type Data = {
   }[];
   drafts: {
     id: number;
-    input: { month: string; basis: PackageBasis; amount: number };
+    input: {
+      month: string;
+      basis: PackageBasis;
+      amount: number;
+      pfEnabled?: boolean;
+    };
     created_at: string;
   }[];
   ruleVersion: string;
@@ -78,6 +83,8 @@ export default function CtcSetup({
   const [employee, setEmployee] = React.useState(String(fixedEmployee || ""));
   const [showPfDetails, setShowPfDetails] =
     React.useState(initialShowPfDetails);
+  const [pfChoice, setPfChoice] = React.useState<boolean | undefined>();
+  React.useEffect(() => setPfChoice(undefined), [employee]);
   const [month, setMonth] = React.useState(
     initialMonth || new Date().toISOString().slice(0, 7),
   );
@@ -109,7 +116,7 @@ export default function CtcSetup({
     setPreview(null);
     setConfirmed(false);
     setMessage("");
-  }, [employee, month, basis, amount, identifiers]);
+  }, [employee, month, basis, amount, identifiers, pfChoice]);
   function open(ref: React.RefObject<HTMLDetailsElement>) {
     if (ref.current) {
       ref.current.open = true;
@@ -121,6 +128,7 @@ export default function CtcSetup({
     month,
     basis,
     amount: Number(amount),
+    ...(pfChoice === undefined ? {} : { pfEnabled: pfChoice }),
     ...(identifiers ? { identifiers } : {}),
   };
   const openedPreview = React.useRef(false);
@@ -341,6 +349,25 @@ export default function CtcSetup({
             </p>
           </details>
         )}
+        <label className="my-3 flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            disabled={busy || employeeLoading}
+            checked={
+              pfChoice ??
+              data?.profiles?.[0]?.details?.pfCovered ??
+              data?.company?.facts.pfRegistered ??
+              true
+            }
+            onChange={(e) => setPfChoice(e.target.checked)}
+          />
+          PF contributions enabled for this salary
+        </label>
+        <p className="mb-3 text-xs">
+          Turning PF off removes employee and employer PF from the proposal. An
+          agreed take-home amount stays unchanged; gross and CTC are
+          recalculated. This is separate from hiding PF/UAN identifiers.
+        </p>
         {employeeLoading && (
           <p role="status">Loading selected employee’s salary details…</p>
         )}
@@ -586,6 +613,7 @@ export default function CtcSetup({
                     setMonth(d.input.month);
                     setBasis(d.input.basis);
                     setAmount(String(d.input.amount));
+                    setPfChoice(d.input.pfEnabled);
                     setIdentifiers((d.input as any).identifiers ?? null);
                     setPreview(null);
                     setMessage(
@@ -604,11 +632,20 @@ export default function CtcSetup({
               Employee payroll details — confirm once per tax year
             </summary>
             <EmployeeFactsForm
-              key={employee + "-" + month + "-" + (profile?.id || "new")}
+              key={
+                employee +
+                "-" +
+                month +
+                "-" +
+                (profile?.id || "new") +
+                "-" +
+                String(pfChoice)
+              }
               employeeId={Number(employee)}
               month={month}
               existing={profile}
               pfRegistered={data.company?.facts.pfRegistered ?? true}
+              proposedPfMember={pfChoice}
               saved={async () => {
                 setPreview(null);
                 setMessage("Employee details saved. Preview the salary again.");
