@@ -65,6 +65,7 @@ export default function CtcSetup({
   onCancel,
   initialAmount,
   previewOnOpen = false,
+  initialShowPfDetails = true,
 }: {
   employeeId?: number;
   initialMonth?: string;
@@ -72,8 +73,11 @@ export default function CtcSetup({
   onCancel?: () => void;
   initialAmount?: number;
   previewOnOpen?: boolean;
+  initialShowPfDetails?: boolean;
 }) {
   const [employee, setEmployee] = React.useState(String(fixedEmployee || ""));
+  const [showPfDetails, setShowPfDetails] =
+    React.useState(initialShowPfDetails);
   const [month, setMonth] = React.useState(
     initialMonth || new Date().toISOString().slice(0, 7),
   );
@@ -187,7 +191,7 @@ export default function CtcSetup({
       const response = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "pdf", input }),
+        body: JSON.stringify({ action: "pdf", input, showPfDetails }),
       });
       if (!response.ok)
         throw new Error(
@@ -462,6 +466,18 @@ export default function CtcSetup({
                     wages and rounding before approval.
                   </p>
                 )}
+              <label className="my-3 flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={showPfDetails}
+                  disabled={busy}
+                  onChange={(e) => setShowPfDetails(e.target.checked)}
+                />
+                Show PF/UAN details on draft payslip
+              </label>
+              <p className="mb-2 text-xs">
+                PF deductions and net pay stay unchanged.
+              </p>
               <button
                 className={UI.secondaryButton}
                 disabled={busy}

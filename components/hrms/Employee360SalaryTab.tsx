@@ -114,6 +114,7 @@ export default function Employee360SalaryTab({
   const [reviewPreview, setReviewPreview] = React.useState(false);
   const [payslipError, setPayslipError] = React.useState("");
   const [ctcPreviewHash, setCtcPreviewHash] = React.useState("");
+  const [showPfDetails, setShowPfDetails] = React.useState(true);
   const [daysConfirmed, setDaysConfirmed] = React.useState(false);
   const [correctionReason, setCorrectionReason] = React.useState("");
   const [replaceReviewed, setReplaceReviewed] = React.useState(false);
@@ -442,6 +443,7 @@ export default function Employee360SalaryTab({
           paidDays: Number(totalPaidDays || 0),
           lopDays: Number(lopDays || 0),
           preview,
+          showPfDetails,
           ...(monthStructure?.payroll_package
             ? {
                 daysConfirmed,
@@ -782,6 +784,27 @@ export default function Employee360SalaryTab({
               : "Generate payslip"}
           </button>
         </div>
+        {canManage && (
+          <div className="mt-3 text-sm">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={showPfDetails}
+                disabled={busy}
+                onChange={(e) => {
+                  setShowPfDetails(e.target.checked);
+                  setCalculation(null);
+                  setCtcPreviewHash("");
+                }}
+              />
+              Show PF/UAN details on payslip
+            </label>
+            <p className="mt-1 text-xs text-[var(--ats-text-muted)]">
+              Only controls PF number and UAN visibility. PF deductions and net
+              pay stay unchanged.
+            </p>
+          </div>
+        )}
         {payslipError && (
           <p role="alert" className="mt-3 text-sm text-red-700">
             {payslipError}
@@ -822,6 +845,7 @@ export default function Employee360SalaryTab({
                 pan,
                 uanNumber,
                 pfNumber,
+                showPfDetails,
                 bankAccountNumber,
                 workLocation,
                 paidDays: calculation.payable_days,
@@ -845,6 +869,7 @@ export default function Employee360SalaryTab({
             initialMonth={salaryMonth.slice(0, 7)}
             initialAmount={Number(monthStructure?.ctc_annual) || undefined}
             previewOnOpen={reviewPreview}
+            initialShowPfDetails={showPfDetails}
             onCancel={() => setReviewPackage(false)}
             onDone={async () => {
               await refreshSavedSetup();

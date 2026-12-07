@@ -98,6 +98,7 @@ export async function GET(_request: Request, { params }: { params: { id: string 
       pan: String(row.pan || ""),
       uanNumber: String(row.uan_number || ""),
       pfNumber: String(row.pf_number || ""),
+      showPfDetails: row.show_pf_details !== false,
       bankAccountNumber: String(row.bank_account_number || ""),
       workLocation: String(row.work_location || ""),
       paidDays: Number(row.paid_days || 0),

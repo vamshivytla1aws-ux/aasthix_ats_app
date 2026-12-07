@@ -21,6 +21,7 @@ export type CtcPayslipRequest = {
   daysConfirmed?: boolean;
   previewHash?: string;
   correctionReason?: string;
+  showPfDetails?: boolean;
 };
 export async function generateCtcPayslip(
   body: CtcPayslipRequest,
@@ -119,7 +120,11 @@ export async function generateCtcPayslip(
           );
       }
       const identity = {
-        ...(await loadEmployeeSnapshot(body.employeeId, latest)),
+        ...(await loadEmployeeSnapshot(
+          body.employeeId,
+          latest,
+          body.showPfDetails,
+        )),
         simple: true,
       };
       const snapshot = {
@@ -190,6 +195,7 @@ export async function generateCtcPayslip(
         pan: identity.pan,
         uanNumber: identity.uanNumber,
         pfNumber: identity.pfNumber,
+        showPfDetails: identity.showPfDetails,
         bankAccountNumber: identity.bankAccountNumber,
         paidDays: calc.payable_days,
         lopDays: body.lopDays,

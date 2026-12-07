@@ -138,6 +138,7 @@ export async function generatePayslipForAccess(
       previewHash?: string;
       daysConfirmed?: boolean;
       correctionReason?: string;
+      showPfDetails?: boolean;
     } | null;
     if (!body)
       return NextResponse.json({ error: "Invalid payload" }, { status: 400 });
@@ -345,7 +346,11 @@ export async function generatePayslipForAccess(
       calc,
       paidDaysResolved,
       totalLopDays,
-      identity: await loadEmployeeSnapshot(employeeId, latest.structure),
+      identity: await loadEmployeeSnapshot(
+        employeeId,
+        latest.structure,
+        body.showPfDetails,
+      ),
     });
     if (body.previewHash && body.previewHash !== previewHash)
       return NextResponse.json(
@@ -372,6 +377,7 @@ export async function generatePayslipForAccess(
     const employeeSnapshot = await loadEmployeeSnapshot(
       employeeId,
       latest.structure,
+      body.showPfDetails,
     );
     const employeeName = employeeSnapshot.employeeName;
     const monthLabel = new Date(Date.UTC(year, month - 1, 1)).toLocaleString(
@@ -404,6 +410,7 @@ export async function generatePayslipForAccess(
       pan: employeeSnapshot.pan || "-",
       uanNumber: employeeSnapshot.uanNumber || "-",
       pfNumber: employeeSnapshot.pfNumber || "-",
+      showPfDetails: employeeSnapshot.showPfDetails,
       bankAccountNumber: employeeSnapshot.bankAccountNumber || "-",
       workLocation: employeeSnapshot.workLocation || "-",
       paidDays: paidDaysResolved - totalLopDays,

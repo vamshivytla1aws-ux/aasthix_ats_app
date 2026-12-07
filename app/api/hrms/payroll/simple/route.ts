@@ -99,7 +99,7 @@ export async function POST(request: Request) {
           preview.quote,
           preview.quote.ctcAnnual,
         );
-        const identity = await loadEmployeeSnapshot(id, {});
+        const identity = await loadEmployeeSnapshot(id, {}, body.showPfDetails);
         const [year, m] = preview.input.month.split("-").map(Number);
         const pdf = await buildPayslipPdf({
           companyName: "AASTHIX TALENT",

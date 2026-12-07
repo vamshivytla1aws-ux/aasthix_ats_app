@@ -22,6 +22,8 @@ Employee payroll details ask for regime (new by default unless another choice is
 
 ## Generation, permissions and history
 
+The employee payslip generator and draft PDF preview have a separate PF/UAN visibility switch, enabled by default. Switching it off hides only the identifiers; PF membership, employee/employer PF amounts, gross, deductions and net pay are unchanged. The choice is saved with each issued employee snapshot, enforced in PDF rendering, saved views and missing-PDF rebuilds. Changing it invalidates a reviewed payslip preview. Older snapshots without the flag retain their existing display, and stored PDF bytes are never rewritten by changing this switch.
+
 Older automatic salary rows are labelled as needing review rather than approved packages. From an employee profile, Preview opens an indicative draft with the existing annual CTC prefilled; the generation action opens the same review instead of calling an endpoint that must reject unreviewed payroll. The draft covers a full paid month and does not replace an approved salary. Approved/agreed payslip previews display the complete payslip, and missing day confirmation or generation errors remain visible beside the buttons. Partial-month previews return the actual payable days.
 
 Payroll Control uses selected employees, explicit payable-day confirmation and reviewed previews. Missing attendance is not absence. Redis/BullMQ processes two employee jobs concurrently, persists success/error/PDF snapshots, retries failures and exports successful PDFs plus summary CSV. The cron route accepts a previously reviewed batch ID.

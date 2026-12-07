@@ -253,6 +253,54 @@ it("rejects stale previews after declarations change and requires confirmed days
     ).status,
   ).toBe(409);
 });
+it("hides PF identifiers without changing PF deductions or net, and snapshots the PDF choice", async () => {
+  const input = {
+    ...quoteRequest(),
+    identifiers: { uanNumber: "987654321012", pfNumber: "PF-PRIVATE-987" },
+  };
+  const estimate = await estimateCtc(input);
+  await saveCtc({ ...input, previewHash: estimate.previewHash }, 1);
+  const visible = await (
+    await generateCtcPayslip({ ...days(), preview: true }, actor())
+  ).json();
+  const hidden = await (
+    await generateCtcPayslip(
+      { ...days(), preview: true, showPfDetails: false },
+      actor(),
+    )
+  ).json();
+  expect(hidden.calculation).toEqual(visible.calculation);
+  expect(hidden.previewHash).not.toBe(visible.previewHash);
+  expect(
+    (
+      await generateCtcPayslip(
+        { ...days(), showPfDetails: false, previewHash: visible.previewHash },
+        actor(),
+      )
+    ).status,
+  ).toBe(409);
+  const generated = await generateCtcPayslip(
+    { ...days(), showPfDetails: false, previewHash: hidden.previewHash },
+    actor(),
+  );
+  expect(generated.status, await generated.clone().text()).toBe(200);
+  const row = (await state.db.query("SELECT * FROM payslips")).rows[0];
+  expect(row.employee_snapshot).toMatchObject({
+    showPfDetails: false,
+    uanNumber: "987654321012",
+    pfNumber: "PF-PRIVATE-987",
+  });
+  expect(Number(row.net_salary)).toBe(visible.calculation.netMonthlySalary);
+  const parse = createRequire(import.meta.url)("pdf-parse/lib/pdf-parse.js");
+  const text = (await parse(Buffer.from(row.pdf_blob))).text;
+  expect(text).not.toMatch(/987654321012|PF-PRIVATE-987|UAN|PF No\./);
+  expect(text).toContain("Employee PF");
+  expect(
+    hidden.calculation.deductionsAnnual.find(
+      (c: any) => c.key === "employee_pf",
+    ).amountForMonth,
+  ).toBeGreaterThan(0);
+});
 it("generates matching preview / PDF / stored totals and retains corrected original PDF bytes", async () => {
   await save();
   const response = await generateCtcPayslip(

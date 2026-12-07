@@ -14,6 +14,7 @@ export type PayslipPdfPayload = {
   pan: string;
   uanNumber: string;
   pfNumber: string;
+  showPfDetails?: boolean;
   bankAccountNumber: string;
   workLocation: string;
   paidDays: number;
@@ -215,8 +216,8 @@ function drawPersonalDetailsBlock(page: any, bold: PDFFont, font: PDFFont, y: nu
     ["DOJ", formatDoj(payload.dateOfJoining)],
     ["Bank A/c", payload.bankAccountNumber],
     ["PAN", payload.pan],
-    ["UAN", payload.uanNumber],
-    ["PF No.", payload.pfNumber],
+    ["UAN", payload.showPfDetails === false ? "" : payload.uanNumber],
+    ["PF No.", payload.showPfDetails === false ? "" : payload.pfNumber],
     ["Net Pay", inr(payload.netSalary)],
   ].filter((row): row is [string, string] => String(row[1] || "").trim() !== "");
   const rightRows = [

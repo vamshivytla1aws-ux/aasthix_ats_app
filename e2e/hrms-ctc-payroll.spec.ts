@@ -170,12 +170,27 @@ test("CEO confirms short facts, approves custom CTC, and generates individual an
   await expect(
     preview.getByText("Salary breakup ready for approval", { exact: true }),
   ).toBeVisible();
-  await preview.getByRole("checkbox").check();
+  await preview
+    .getByRole("checkbox", {
+      name: "I approve this salary breakup, company cost and effective month.",
+      exact: true,
+    })
+    .check();
   await form
     .getByRole("button", { name: "Preview salary breakup", exact: true })
     .click();
-  await expect(preview.getByRole("checkbox")).not.toBeChecked();
-  await preview.getByRole("checkbox").check();
+  await expect(
+    preview.getByRole("checkbox", {
+      name: "I approve this salary breakup, company cost and effective month.",
+      exact: true,
+    }),
+  ).not.toBeChecked();
+  await preview
+    .getByRole("checkbox", {
+      name: "I approve this salary breakup, company cost and effective month.",
+      exact: true,
+    })
+    .check();
   await preview
     .getByRole("button", { name: "Approve and save salary", exact: true })
     .click();
@@ -216,23 +231,48 @@ test("CEO confirms short facts, approves custom CTC, and generates individual an
   });
   await expect(slipPreview).toBeVisible();
   await expect(slipPreview).toContainText(e.name);
+  await expect(
+    slipPreview.getByText("PF Number / UAN", { exact: true }),
+  ).toBeVisible();
+  await page
+    .getByLabel("Show PF/UAN details on payslip", { exact: true })
+    .uncheck();
+  await expect(slipPreview).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "Preview payslip", exact: true })
+    .click();
+  await expect(slipPreview).toBeVisible();
+  await expect(
+    slipPreview.getByText("PF Number / UAN", { exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    slipPreview.getByText("Employee PF", { exact: true }),
+  ).toBeVisible();
   await page
     .getByRole("button", { name: "Generate payslip", exact: true })
     .click();
   await expect(
     page.getByRole("button", { name: "Download PDF", exact: true }),
   ).toBeVisible();
+  await expect(page.getByText("PF Number / UAN", { exact: true })).toHaveCount(
+    0,
+  );
+  const hiddenPdf = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download PDF", exact: true }).click();
+  await (
+    await hiddenPdf
+  ).saveAs(`test-results/hrms-pf-hidden-${info.project.name}.pdf`);
   await page.getByRole("button", { name: /Close$/ }).click();
   await page.goto("/hrms/payroll");
   const batch = page.getByRole("region", {
     name: "Review and generate selected payslips",
     exact: true,
   });
-  await batch.getByLabel("Salary month", { exact: true }).fill("2026-10");
+  await batch.getByLabel("Salary month", { exact: true }).fill("2026-11");
   await batch.getByLabel(`Select ${e.name}`, { exact: true }).check();
   await batch
     .getByLabel(`Eligible days for ${e.name}`, { exact: true })
-    .fill("31");
+    .fill("30");
   await batch.getByLabel(`Absence for ${e.name}`, { exact: true }).fill("0");
   await batch.getByLabel(`Confirm days for ${e.name}`, { exact: true }).check();
   await batch

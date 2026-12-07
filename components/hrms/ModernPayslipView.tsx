@@ -13,6 +13,7 @@ type PayslipData = {
   pan: string;
   uanNumber: string;
   pfNumber: string;
+  showPfDetails?: boolean;
   bankAccountNumber: string;
   workLocation: string;
   paidDays: number;
@@ -69,10 +70,10 @@ export default function ModernPayslipView({ data, onDownload }: { data: PayslipD
           <p className="text-slate-500 mb-1">PAN Number</p>
           <p className="font-semibold text-slate-200">{data.pan || "-"}</p>
         </div>
-        <div>
+        {data.showPfDetails !== false && <div>
           <p className="text-slate-500 mb-1">PF Number / UAN</p>
           <p className="font-semibold text-slate-200">{data.pfNumber || "-"} / {data.uanNumber || "-"}</p>
-        </div>
+        </div>}
         <div>
           <p className="text-slate-500 mb-1">Bank Account</p>
           <p className="font-semibold text-slate-200">{data.bankAccountNumber || "-"}</p>
