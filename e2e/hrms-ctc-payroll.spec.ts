@@ -94,9 +94,69 @@ test("custom salary drafts can be previewed, saved and printed without employee 
       name: "Approve and save salary",
       exact: true,
     }),
-  ).toHaveCount(0);
+  ).toBeDisabled();
   await page.screenshot({
     path: `test-results/hrms-simple-draft-${info.project.name}.png`,
+    fullPage: true,
+  });
+  await page.goto(`/hrms/employees/${e.id}?tab=salary&salaryMonth=2026-11`);
+  const generate = page.getByRole("button", {
+    name: "Generate payslip",
+    exact: true,
+  });
+  await expect(generate).toBeEnabled();
+  await generate.click();
+  const review = page.getByRole("region", {
+    name: "Review saved salary",
+    exact: true,
+  });
+  await expect(review.getByLabel("Amount (₹)", { exact: true })).toHaveValue(
+    "15000",
+  );
+  await expect(
+    review.getByRole("combobox", { name: "Amount means", exact: true }),
+  ).toHaveValue("monthly_net");
+  await expect(
+    review.getByLabel("PF contributions enabled for this salary", {
+      exact: true,
+    }),
+  ).not.toBeChecked();
+  await expect(
+    review.getByLabel("Effective month", { exact: true }),
+  ).toHaveValue("2026-11");
+  await expect(
+    review.getByRole("button", {
+      name: "Approve and save salary",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    review.getByRole("button", {
+      name: "Approve and save salary",
+      exact: true,
+    }),
+  ).toBeDisabled();
+  await expect(generate).toBeEnabled();
+  await generate.click();
+  await review
+    .getByRole("button", { name: "Preview salary breakup", exact: true })
+    .click();
+  await expect(
+    review.getByRole("button", {
+      name: "Approve and save salary",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    review.getByRole("button", {
+      name: "Approve and save salary",
+      exact: true,
+    }),
+  ).toBeDisabled();
+  const slips = await page.request.get(`/api/payslips/${e.id}`);
+  expect((await slips.json()).payslips).toHaveLength(0);
+  await page.screenshot({
+    path: `test-results/hrms-generate-visible-${info.project.name}.png`,
     fullPage: true,
   });
 });
@@ -353,7 +413,7 @@ test("an older automatic setup opens a prefilled draft review instead of a faili
   ).toContainText("Indicative salary preview");
   await review.getByRole("button", { name: "Cancel", exact: true }).click();
   await page
-    .getByRole("button", { name: "Review salary to generate", exact: true })
+    .getByRole("button", { name: "Generate payslip", exact: true })
     .click();
   await expect(review).toBeVisible();
   await expect(review.getByLabel("Amount (₹)", { exact: true })).toHaveValue(

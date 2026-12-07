@@ -121,6 +121,7 @@ export default function Employee360SalaryTab({
   const [actualNetPaid, setActualNetPaid] = React.useState("");
   const setupRef = React.useRef<HTMLDetailsElement>(null);
   const generatorRef = React.useRef<HTMLElement>(null);
+  const reviewRef = React.useRef<HTMLDivElement>(null);
 
   const [employeeCode, setEmployeeCode] = React.useState("");
   const [department, setDepartment] = React.useState("");
@@ -402,9 +403,15 @@ export default function Employee360SalaryTab({
 
   async function generatePayslip(preview = false) {
     setPayslipError("");
-    if (needsSalaryReview) {
+    if (reviewPackage || needsSalaryReview || missingSetup) {
       setReviewPreview(preview);
       setReviewPackage(true);
+      window.requestAnimationFrame(() =>
+        reviewRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        }),
+      );
       return;
     }
     if (employeeId <= 0)
@@ -537,8 +544,9 @@ export default function Employee360SalaryTab({
         </p>
         {missingSetup ? (
           <p className="mt-3 text-sm">
-            <strong>Not saved.</strong> Save a salary setup for this month
-            before previewing or generating a payslip.
+            <strong>No approved salary setup.</strong> Select Generate payslip
+            to review and approve a salary for this month. A saved draft is not
+            an approved setup.
           </p>
         ) : monthStructureSwr.error ? (
           <p role="alert" className="mt-3 text-sm">
@@ -754,12 +762,10 @@ export default function Employee360SalaryTab({
             className={UI.secondaryButton}
             disabled={
               busy ||
-              reviewPackage ||
-              setupDirty ||
               !salaryMonth ||
               !canManage ||
-              !monthStructure ||
-              !!monthStructureSwr.error
+              monthStructureSwr.isLoading ||
+              (!!monthStructureSwr.error && !missingSetup)
             }
             onClick={() => void generatePayslip(true)}
           >
@@ -770,18 +776,14 @@ export default function Employee360SalaryTab({
             className={UI.primaryButton}
             disabled={
               busy ||
-              reviewPackage ||
-              setupDirty ||
               !salaryMonth ||
               !canManage ||
-              !monthStructure ||
-              !!monthStructureSwr.error
+              monthStructureSwr.isLoading ||
+              (!!monthStructureSwr.error && !missingSetup)
             }
             onClick={() => void generatePayslip()}
           >
-            {needsSalaryReview
-              ? "Review salary to generate"
-              : "Generate payslip"}
+            Generate payslip
           </button>
         </div>
         {canManage && (
@@ -858,7 +860,12 @@ export default function Employee360SalaryTab({
       </section>
 
       {reviewPackage && (
-        <div role="region" aria-label="Review saved salary">
+        <div
+          ref={reviewRef}
+          className="scroll-mt-32"
+          role="region"
+          aria-label="Review saved salary"
+        >
           <p className="mb-3 text-sm">
             Review the saved annual CTC for {selectedEmployee?.full_name}. Draft
             previews below show a full paid month; after approval, confirm this
@@ -870,6 +877,7 @@ export default function Employee360SalaryTab({
             initialAmount={Number(monthStructure?.ctc_annual) || undefined}
             previewOnOpen={reviewPreview}
             initialShowPfDetails={showPfDetails}
+            prefillSavedDraft
             onCancel={() => setReviewPackage(false)}
             onDone={async () => {
               await refreshSavedSetup();

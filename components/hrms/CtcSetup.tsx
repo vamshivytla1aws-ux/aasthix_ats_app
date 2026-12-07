@@ -71,6 +71,7 @@ export default function CtcSetup({
   initialAmount,
   previewOnOpen = false,
   initialShowPfDetails = true,
+  prefillSavedDraft = false,
 }: {
   employeeId?: number;
   initialMonth?: string;
@@ -79,6 +80,7 @@ export default function CtcSetup({
   initialAmount?: number;
   previewOnOpen?: boolean;
   initialShowPfDetails?: boolean;
+  prefillSavedDraft?: boolean;
 }) {
   const [employee, setEmployee] = React.useState(String(fixedEmployee || ""));
   const [showPfDetails, setShowPfDetails] =
@@ -112,6 +114,33 @@ export default function CtcSetup({
   );
   const employeeLoading =
     isLoading || Boolean(data && data.employeeId !== Number(employee || 0));
+  const loadedDraft = React.useRef(false);
+  const [draftOrigin, setDraftOrigin] = React.useState("");
+  React.useEffect(() => {
+    if (
+      !prefillSavedDraft ||
+      loadedDraft.current ||
+      employeeLoading ||
+      !data ||
+      initialAmount ||
+      amount
+    )
+      return;
+    loadedDraft.current = true;
+    const saved = [...data.drafts]
+      .filter((d) => d.input.month <= month)
+      .sort(
+        (a, b) => b.input.month.localeCompare(a.input.month) || b.id - a.id,
+      )[0];
+    if (!saved) return;
+    setBasis(saved.input.basis);
+    setAmount(String(saved.input.amount));
+    setPfChoice(saved.input.pfEnabled);
+    setIdentifiers((saved.input as any).identifiers ?? null);
+    setDraftOrigin(
+      `Loaded draft #${saved.id} from ${saved.input.month}. Review it for ${month}; it is not an approved salary setup.`,
+    );
+  }, [prefillSavedDraft, employeeLoading, data, initialAmount, amount, month]);
   React.useEffect(() => {
     setPreview(null);
     setConfirmed(false);
@@ -368,6 +397,11 @@ export default function CtcSetup({
           agreed take-home amount stays unchanged; gross and CTC are
           recalculated. This is separate from hiding PF/UAN identifiers.
         </p>
+        {draftOrigin && (
+          <p className="mb-3 text-sm" role="status">
+            {draftOrigin}
+          </p>
+        )}
         {employeeLoading && (
           <p role="status">Loading selected employee’s salary details…</p>
         )}
@@ -547,25 +581,45 @@ export default function CtcSetup({
               {a}
             </p>
           ))}
-          {preview.status === "ready" && (
+          {
             <>
               <label className="my-3 flex gap-2">
                 <input
                   type="checkbox"
                   checked={confirmed}
+                  disabled={busy || preview.status !== "ready"}
                   onChange={(e) => setConfirmed(e.target.checked)}
                 />
                 I approve this salary breakup, company cost and effective month.
               </label>
               <button
                 className={UI.primaryButton}
-                disabled={busy || !confirmed}
+                disabled={busy || !confirmed || preview.status !== "ready"}
                 onClick={() => void act("approve")}
               >
                 Approve and save salary
               </button>
+              {preview.status !== "ready" && (
+                <p className="mt-2 text-sm" role="status">
+                  Approval is not ready. Complete the listed payroll checks
+                  above, then preview again. Saving a draft does not approve
+                  salary or issue a payslip.
+                </p>
+              )}
             </>
-          )}
+          }
+        </section>
+      )}
+      {!preview && (
+        <section className={UI.card} aria-label="Salary approval">
+          <h3 className="font-semibold">Approve salary before generation</h3>
+          <p className="my-2 text-sm">
+            Preview the breakup, complete any listed payroll checks and confirm
+            the salary. Saving a draft alone does not enable final issuance.
+          </p>
+          <button type="button" className={UI.primaryButton} disabled>
+            Approve and save salary
+          </button>
         </section>
       )}
       {employee && !employeeLoading && (
