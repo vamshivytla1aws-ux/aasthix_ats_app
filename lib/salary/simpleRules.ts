@@ -157,10 +157,8 @@ export function companyBlockers(f: CompanyFacts | undefined, m: string) {
     pending.push(
       "Government tax rules are not yet published in this application for this financial year.",
     );
-  if (m === "2026-09" && f.pfRegistered)
-    pending.push(
-      "September 2026 PF transition needs a separate reviewed calculation.",
-    );
+  // PF transition readiness is employee-specific and is enforced by loadCtcContext.
+  // Publishing the month must not block employees whose confirmed PF coverage is off.
   return pending;
 }
 export function managedPolicy(

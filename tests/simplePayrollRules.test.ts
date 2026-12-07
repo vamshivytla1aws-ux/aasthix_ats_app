@@ -62,7 +62,8 @@ it("uses maintained Telangana PT and dated PF rules without pretending unknown c
   );
   expect(managedPolicy(facts, "2026-08").pfCeiling).toBe(15000);
   expect(managedPolicy(facts, "2026-12").pfCeiling).toBe(25000);
-  expect(companyBlockers(facts, "2026-09").join(" ")).toMatch(/September/);
+  expect(companyBlockers(facts, "2026-09")).toEqual([]);
+  expect(managedPolicy(facts, "2026-09").transitionApproved).toBe(false);
   const p = managedPolicy(facts, "2026-12"),
     e = managedProfile(facts, "2026-12");
   expect(

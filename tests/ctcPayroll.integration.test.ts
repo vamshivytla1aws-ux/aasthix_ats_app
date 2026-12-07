@@ -60,6 +60,7 @@ import { GET as revisions } from "@/app/api/payslips/[id]/revisions/route";
 import { unlockPayrollRun } from "@/lib/hrms/payroll";
 import { GET as readMonthStructure } from "@/app/api/salary-structures/[employeeId]/route";
 import { salarySetupProposal } from "@/lib/salary/setupProposal";
+import { managedPolicy } from "@/lib/salary/simpleRules";
 import {
   POST as simplePayroll,
   GET as simpleRead,
@@ -1161,6 +1162,138 @@ it("retains a recorded old-regime choice and declarations in an indicative previ
   expect(p.quote.selected).toEqual(p.quote.comparison.old_regime);
   expect(p.quote.selected.annualGross).toBe(290000);
   expect(p.assumptions.join(" ")).toMatch(/recorded employee/);
+});
+it("reuses an August package in September for confirmed PF-excluded staff without changing August PDFs", async () => {
+  await simplePayroll(
+    request({ action: "company", facts: simpleCompany(), confirmed: true }),
+  );
+  await simplePayroll(
+    request({
+      action: "employee",
+      employeeId: 2,
+      month: "2026-08",
+      confirmed: true,
+      facts: {
+        resident: true,
+        ageBand: "under60",
+        pfMember: false,
+        earlierPayrollComplete: true,
+      },
+    }),
+  );
+  const input = {
+    employeeId: 2,
+    month: "2026-08",
+    basis: "monthly_gross",
+    amount: 15150,
+    pfEnabled: false,
+  };
+  const p = await (
+    await simplePayroll(request({ action: "preview", input }))
+  ).json();
+  expect(p.status).toBe("ready");
+  const saved = await simplePayroll(
+    request({
+      action: "approve",
+      input,
+      previewHash: p.previewHash,
+      confirmed: true,
+    }),
+  );
+  expect(saved.status, await saved.clone().text()).toBe(200);
+  for (const month of [8, 9]) {
+    const d = { ...days(), month, paidDays: month === 8 ? 31 : 30 };
+    const preview = await generateCtcPayslip({ ...d, preview: true }, actor());
+    expect(preview.status, await preview.clone().text()).toBe(200);
+    const quote = await preview.json();
+    expect(quote.calculation.netMonthlySalary).toBe(15000);
+    const issued = await generateCtcPayslip(
+      { ...d, previewHash: quote.previewHash },
+      actor(),
+    );
+    expect(issued.status, await issued.clone().text()).toBe(200);
+  }
+  const original = (
+    await state.db.query("SELECT pdf_blob FROM payslips WHERE month=8")
+  ).rows[0].pdf_blob;
+  const again = await generateCtcPayslip(
+    { ...days(), month: 9, paidDays: 30, preview: true },
+    actor(),
+  );
+  expect(again.status).toBe(200);
+  expect(
+    (await state.db.query("SELECT pdf_blob FROM payslips WHERE month=8"))
+      .rows[0].pdf_blob,
+  ).toEqual(original);
+  await simplePayroll(
+    request({
+      action: "employee",
+      employeeId: 2,
+      month: "2026-09",
+      confirmed: true,
+      facts: {
+        resident: true,
+        ageBand: "under60",
+        pfMember: true,
+        earlierPayrollComplete: true,
+      },
+    }),
+  );
+  const policy = (
+    await state.db.query(
+      "SELECT id FROM hrms_payroll_policy_versions WHERE effective_from='2026-09-01'",
+    )
+  ).rows[0];
+  await expect(loadCtcContext(2, Number(policy.id), "2026-09")).rejects.toThrow(
+    /PF transition/,
+  );
+});
+it("restores missing September managed policies idempotently without changing existing versions", async () => {
+  const facts = { ...simpleCompany(), salaryWorkflowVersion: 2 };
+  const company = (
+    await state.db.query(
+      "INSERT INTO hrms_payroll_company_facts(facts,recorded_by) VALUES($1::jsonb,1) RETURNING id",
+      [JSON.stringify(facts)],
+    )
+  ).rows[0];
+  const rules = managedPolicy(facts as any, "2026-10");
+  await state.db.query(
+    "INSERT INTO hrms_payroll_policy_versions(name,state_code,wage_category,effective_from,effective_to,rules,source_references,approved_by,setup_facts_id) VALUES('Existing October','TG','Company salary setup','2026-10-01','2026-10-31',$1::jsonb,'Existing reviewed facts',1,$2)",
+    [JSON.stringify(rules), company.id],
+  );
+  const before = (
+    await state.db.query(
+      "SELECT * FROM hrms_payroll_policy_versions ORDER BY id",
+    )
+  ).rows;
+  const migration = await readFile(
+    "migrations/0117_september_managed_payroll_policy.sql",
+    "utf8",
+  );
+  await state.db.exec(migration);
+  await state.db.exec(migration);
+  const september = (
+    await state.db.query(
+      "SELECT * FROM hrms_payroll_policy_versions WHERE setup_facts_id=$1 AND effective_from='2026-09-01'",
+      [company.id],
+    )
+  ).rows;
+  expect(september).toHaveLength(1);
+  expect(september[0].rules).toEqual({ ...rules, transitionApproved: false });
+  expect(
+    (
+      await state.db.query(
+        "SELECT * FROM hrms_payroll_policy_versions WHERE effective_from<>'2026-09-01' ORDER BY id",
+      )
+    ).rows,
+  ).toEqual(before);
+  expect(
+    (
+      await state.db.query(
+        "SELECT * FROM app_audit_events WHERE action='hrms.payroll.september_policy_restored'",
+      )
+    ).rows,
+  ).toHaveLength(1);
 });
 it("uses short company/employee facts to approve a package and generates consistent later-month payslips", async () => {
   const company = await simplePayroll(
