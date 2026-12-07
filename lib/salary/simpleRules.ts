@@ -48,6 +48,61 @@ export const companyFactsSchema = z
     "Check the wage-floor dates.",
   );
 export type CompanyFacts = z.infer<typeof companyFactsSchema>;
+export type MinimumWageField =
+  | "minimumWage"
+  | "wageCategory"
+  | "minimumFrom"
+  | "minimumThrough"
+  | "minimumReference";
+export function minimumWageIssues(f: CompanyFacts, salaryMonth: string) {
+  const issues: { field: MinimumWageField; message: string }[] = [];
+  if (!f.wageCategory)
+    issues.push({
+      field: "wageCategory",
+      message:
+        "Staff wage category: enter the job classification from the minimum wage schedule.",
+    });
+  else if (!/[\p{L}]/u.test(f.wageCategory))
+    issues.push({
+      field: "wageCategory",
+      message: `Staff wage category: “${f.wageCategory}” is an amount or code. Enter the job classification from the minimum wage schedule.`,
+    });
+  if (!f.minimumWage)
+    issues.push({
+      field: "minimumWage",
+      message:
+        "Applicable minimum monthly wage: enter the verified minimum wage amount, not the employee’s agreed salary.",
+    });
+  if (!f.minimumFrom)
+    issues.push({
+      field: "minimumFrom",
+      message:
+        "Wage floor applicable from: enter the first month covered by the minimum wage source.",
+    });
+  else if (salaryMonth < f.minimumFrom)
+    issues.push({
+      field: "minimumFrom",
+      message: `Wage floor applicable from: ${f.minimumFrom} is after salary month ${salaryMonth}. Use a verified minimum wage rate covering ${salaryMonth}.`,
+    });
+  if (!f.minimumThrough)
+    issues.push({
+      field: "minimumThrough",
+      message:
+        "Wage floor valid through: enter the last month covered by the minimum wage source.",
+    });
+  else if (salaryMonth > f.minimumThrough)
+    issues.push({
+      field: "minimumThrough",
+      message: `Wage floor valid through: ${f.minimumThrough} is before salary month ${salaryMonth}. Use a verified minimum wage rate covering ${salaryMonth}.`,
+    });
+  if (!f.minimumReference)
+    issues.push({
+      field: "minimumReference",
+      message:
+        "Notification / verification reference: add the source used to confirm the minimum wage and its dates.",
+    });
+  return issues;
+}
 export const simpleInputSchema = z
   .object({
     employeeId: z.number().int().positive(),
@@ -143,18 +198,7 @@ export function companyBlockers(f: CompanyFacts | undefined, m: string) {
     pending.push(
       "Statutory bonus provision needs a reviewed amount for this establishment.",
     );
-  if (
-    !f.minimumWage ||
-    !f.wageCategory ||
-    !f.minimumReference ||
-    !f.minimumFrom ||
-    !f.minimumThrough ||
-    m < f.minimumFrom ||
-    m > f.minimumThrough
-  )
-    pending.push(
-      "Confirm the applicable minimum wage for the staff category and selected month.",
-    );
+  pending.push(...minimumWageIssues(f, m).map((issue) => issue.message));
   if (!["FY 2025-26", "FY 2026-27"].includes(fiscalYear(m)))
     pending.push(
       "Government tax rules are not yet published in this application for this financial year.",

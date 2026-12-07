@@ -8,7 +8,7 @@ import {
   employerCostLabels,
   type PackageBasis,
 } from "@/lib/salary/ctcTypes";
-import type { CompanyFacts } from "@/lib/salary/simpleRules";
+import { companyBlockers, type CompanyFacts } from "@/lib/salary/simpleRules";
 import type { previewSimpleSalary } from "@/lib/salary/simpleService";
 import PayrollEmployeePicker from "./PayrollEmployeePicker";
 import {
@@ -259,6 +259,13 @@ export default function CtcSetup({
   const profile = employeeLoading
     ? undefined
     : data.profiles.find((p) => p.financial_year === fiscalYear(month));
+  const companyChecksPending = companyBlockers(data.company?.facts, month);
+  const employeeFactsConfirmed = Boolean(
+    profile &&
+    data.company &&
+    Number(profile.setup_facts_id) === Number(data.company.id) &&
+    (pfChoice === undefined || profile.details?.pfCovered === pfChoice),
+  );
   const history = employeeLoading ? [] : data.history;
   return (
     <div className="space-y-5">
@@ -553,6 +560,11 @@ export default function CtcSetup({
               <h4 className="font-semibold">
                 Complete these before approving payroll
               </h4>
+              <p className="my-2 text-sm">
+                1. Save company settings for {month}. 2. Confirm this employee’s
+                details. 3. Preview again, approve and save the salary. Then use
+                Generate payslip in the employee’s Salary &amp; Payslips tab.
+              </p>
               <ul className="list-disc pl-5">
                 {preview.pending.map((p) => (
                   <li key={p}>{p}</li>
@@ -685,6 +697,11 @@ export default function CtcSetup({
             <summary className="cursor-pointer font-semibold">
               Employee payroll details — confirm once per tax year
             </summary>
+            <p className="my-3 text-sm">
+              {employeeFactsConfirmed
+                ? `Employee details confirmed for ${fiscalYear(month)}. Confirm again only if these facts change.`
+                : `Employee details need confirmation for ${fiscalYear(month)} and the current company settings.`}
+            </p>
             <EmployeeFactsForm
               key={
                 employee +
@@ -700,6 +717,7 @@ export default function CtcSetup({
               existing={profile}
               pfRegistered={data.company?.facts.pfRegistered ?? true}
               proposedPfMember={pfChoice}
+              companyChecksPending={companyChecksPending.length > 0}
               saved={async () => {
                 setPreview(null);
                 setMessage("Employee details saved. Preview the salary again.");
@@ -717,6 +735,11 @@ export default function CtcSetup({
           Government PF, Telangana professional tax and salary-tax formulas are
           maintained by the application. Confirm your company facts once.
           Unfinished settings can be saved without approving payroll.
+        </p>
+        <p className="my-3 text-sm font-medium">
+          {companyChecksPending.length
+            ? `Company settings need attention for salary month ${month}. Saving incomplete facts keeps approval pending.`
+            : `Company settings complete for salary month ${month}.`}
         </p>
         {data.canApproveCompany ? (
           <CompanyFactsForm

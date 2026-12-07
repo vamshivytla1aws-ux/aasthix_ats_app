@@ -575,6 +575,65 @@ const simpleInput = () => ({
   basis: "monthly_gross",
   amount: 15000,
 });
+it("keeps incorrectly dated company facts draft-only and returns the exact corrections through the API", async () => {
+  const company = await simplePayroll(
+    request({
+      action: "company",
+      facts: {
+        ...simpleCompany(),
+        wageCategory: "10000",
+        minimumFrom: "2026-06",
+        minimumReference: "",
+      },
+      confirmed: true,
+    }),
+  );
+  expect(company.status).toBe(200);
+  const input = {
+    ...simpleInput(),
+    employeeId: 3,
+    month: "2026-05",
+    pfEnabled: false,
+    amount: 15150,
+  };
+  const preview = await (
+    await simplePayroll(request({ action: "preview", input }))
+  ).json();
+  expect(preview.status).toBe("indicative");
+  expect(preview.pending.join(" ")).toMatch(/10000.*amount or code/);
+  expect(preview.pending.join(" ")).toMatch(
+    /2026-06.*after salary month 2026-05/,
+  );
+  expect(preview.pending.join(" ")).toMatch(
+    /Notification \/ verification reference/,
+  );
+  expect(preview.quote.selected.net).toBe(15000);
+  expect(
+    (await simplePayroll(request({ action: "draft", input }))).status,
+  ).toBe(200);
+  expect(
+    (
+      await simplePayroll(
+        request({
+          action: "approve",
+          input,
+          confirmed: true,
+          previewHash: "fake",
+        }),
+      )
+    ).status,
+  ).toBe(400);
+  expect(
+    (await state.db.query("SELECT * FROM salary_structures")).rows,
+  ).toHaveLength(0);
+  expect(
+    (
+      await state.db.query(
+        "SELECT * FROM hrms_payroll_policy_versions WHERE setup_facts_id IS NOT NULL",
+      )
+    ).rows,
+  ).toHaveLength(0);
+});
 it("previews and prints a PF-disabled 15000 take-home with full designation and requested left-hand fields", async () => {
   await state.db.query(
     "UPDATE users SET designation='Talent Acquisition/IT Recruiter',department='Human Resources',work_location='Hyderabad' WHERE id=3",

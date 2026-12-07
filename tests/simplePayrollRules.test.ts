@@ -4,6 +4,7 @@ import {
   companyFactsSchema,
   managedPolicy,
   managedProfile,
+  minimumWageIssues,
   simpleInputSchema,
 } from "@/lib/salary/simpleRules";
 import { quoteCtc } from "@/lib/salary/ctcCalculator";
@@ -21,6 +22,37 @@ const facts = {
   minimumThrough: "2027-03",
   minimumReference: "Synthetic test fixture; not a statutory wage rate",
 };
+it("names the incorrect wage fields for May without rejecting saved draft facts", () => {
+  const saved = companyFactsSchema.parse({
+    ...facts,
+    minimumWage: 15000,
+    wageCategory: "10000",
+    minimumFrom: "2026-06",
+    minimumReference: "",
+  });
+  const issues = minimumWageIssues(saved, "2026-05");
+  expect(issues.map((issue) => issue.field)).toEqual([
+    "wageCategory",
+    "minimumFrom",
+    "minimumReference",
+  ]);
+  expect(issues[0].message).toMatch(/10000.*amount or code/);
+  expect(issues[1].message).toMatch(/2026-06.*after salary month 2026-05/);
+  expect(companyBlockers(saved, "2026-05")).toEqual(
+    issues.map((issue) => issue.message),
+  );
+  // Correcting one field must leave the other prerequisites visible.
+  expect(
+    minimumWageIssues(
+      { ...saved, wageCategory: "Synthetic role" },
+      "2026-05",
+    ).map((issue) => issue.field),
+  ).toEqual(["minimumFrom", "minimumReference"]);
+  expect(minimumWageIssues(facts, "2026-12")).toEqual([]);
+  expect(minimumWageIssues(facts, "2027-04")[0]).toMatchObject({
+    field: "minimumThrough",
+  });
+});
 it("uses maintained Telangana PT and dated PF rules without pretending unknown company facts are confirmed", () => {
   expect(companyBlockers(undefined, "2026-12")).toHaveLength(1);
   expect(
