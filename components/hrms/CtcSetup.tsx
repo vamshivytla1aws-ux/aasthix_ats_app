@@ -744,7 +744,6 @@ export default function CtcSetup({
         {data.canApproveCompany ? (
           <CompanyFactsForm
             key={data.company?.id || "new"}
-            month={month}
             existing={data.company?.facts}
             saved={async () => {
               setPreview(null);

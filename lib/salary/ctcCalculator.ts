@@ -147,17 +147,25 @@ export function monthCosts(
   paid: number,
   checkMinimum = true,
 ) {
+  const minimumWage =
+    policy.minimumWageCheck === "not_performed"
+      ? null
+      : policy.minimumMonthlyWage;
+  if (checkMinimum && minimumWage !== null && !profile.minimumWageConfirmed)
+    throw new Error(
+      "Confirm the minimum wage for the configured company policy.",
+    );
   const ratio = paid / days,
     basic = round(
-      policy.adjustBasicForMinimumWage
+      policy.adjustBasicForMinimumWage && minimumWage !== null
         ? Math.max(
             (gross * policy.basicPercent) / 100,
-            Math.min(gross, policy.minimumMonthlyWage),
+            Math.min(gross, minimumWage),
           )
         : (gross * policy.basicPercent) / 100,
     ),
     hra = round(
-      policy.adjustBasicForMinimumWage
+      policy.adjustBasicForMinimumWage && minimumWage !== null
         ? Math.min((basic * policy.hraPercentOfBasic) / 100, gross - basic)
         : (basic * policy.hraPercentOfBasic) / 100,
     ),
@@ -166,7 +174,7 @@ export function monthCosts(
     throw new Error(
       "Basic and HRA exceed cash gross. Review the company split.",
     );
-  if (checkMinimum && gross < policy.minimumMonthlyWage)
+  if (checkMinimum && minimumWage !== null && gross < minimumWage)
     throw new Error(
       `Cash gross must meet the verified monthly minimum wage of ₹${policy.minimumMonthlyWage}.`,
     );
@@ -201,7 +209,7 @@ export function monthCosts(
       : policy.minimumWageBasis === "statutory"
         ? wages
         : gross;
-  if (checkMinimum && round(minimumBase) < policy.minimumMonthlyWage)
+  if (checkMinimum && minimumWage !== null && round(minimumBase) < minimumWage)
     throw new Error(
       `Salary must meet the verified monthly minimum wage of ₹${policy.minimumMonthlyWage} on the ${policy.minimumWageBasis} basis.`,
     );
@@ -482,15 +490,19 @@ export function quoteCtc(
         ? c.statutoryWages
         : g;
   };
-  let minimumGross = policy.minimumMonthlyWage;
-  if (minimumBase(minimumGross) < policy.minimumMonthlyWage) {
+  const minimumWage =
+    policy.minimumWageCheck === "not_performed"
+      ? null
+      : policy.minimumMonthlyWage;
+  let minimumGross = minimumWage ?? 0.01;
+  if (minimumWage !== null && minimumBase(minimumGross) < minimumWage) {
     let lo = minimumGross,
       hi = MAX_CTC / 12;
-    if (minimumBase(hi) < policy.minimumMonthlyWage)
+    if (minimumBase(hi) < minimumWage)
       throw new Error("This package cannot meet the verified minimum wage.");
     for (let i = 0; i < 50; i++) {
       const mid = (lo + hi) / 2;
-      if (minimumBase(mid) < policy.minimumMonthlyWage) lo = mid;
+      if (minimumBase(mid) < minimumWage) lo = mid;
       else hi = mid;
     }
     minimumGross = Math.ceil(hi * 100) / 100;
@@ -575,6 +587,11 @@ export function quoteCtc(
     takeHomeDifference:
       basis === "monthly_net" ? round(result.selected.net - amount) : null,
     assumptions: [
+      ...(policy.minimumWageCheck === "not_performed"
+        ? [
+            "Minimum-wage verification is not performed in this salary workflow.",
+          ]
+        : []),
       ...(policy.adjustBasicForMinimumWage &&
       (result.cost.basic > (gross * policy.basicPercent) / 100 + 0.01 ||
         result.cost.hra <

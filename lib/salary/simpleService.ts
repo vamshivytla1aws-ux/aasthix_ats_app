@@ -41,8 +41,39 @@ async function publishTaxRules(db: PoolClient) {
     ],
   );
 }
+async function publishManagedPolicy(
+  db: PoolClient,
+  company: { id: number; facts: CompanyFacts },
+  m: string,
+  actor: number,
+) {
+  if (companyBlockers(company.facts, m).length) return;
+  const existing = (
+    await db.query(
+      "SELECT id FROM hrms_payroll_policy_versions WHERE setup_facts_id=$1 AND effective_from=$2::date AND rules->>'minimumWageCheck'='not_performed' ORDER BY id DESC LIMIT 1",
+      [company.id, m + "-01"],
+    )
+  ).rows[0];
+  if (existing) return;
+  await db.query(
+    `INSERT INTO hrms_payroll_policy_versions(name,state_code,wage_category,effective_from,effective_to,rules,source_references,approved_by,setup_facts_id)
+     VALUES($1,'TG',$2,$3::date,$4::date,$5::jsonb,$6,$7,$8)`,
+    [
+      `Managed Telangana rules ${m}`,
+      "Company salary setup",
+      m + "-01",
+      monthLast(m),
+      JSON.stringify(managedPolicy(company.facts, m)),
+      `${SIMPLE_RULE_VERSION}; Company payroll facts confirmed by owner. Minimum-wage verification is not performed in this salary workflow. ${RULE_SOURCES.join(" ")}`,
+      actor,
+      company.id,
+    ],
+  );
+}
 export async function recordCompanyFacts(value: unknown, actor: number) {
   const facts = companyFactsSchema.parse(value);
+  // A new immutable company version keeps earlier managed policies attached to their original facts.
+  facts.salaryWorkflowVersion = 2;
   return payrollTransaction(async (db) => {
     await db.query("SELECT pg_advisory_xact_lock(127934525,1)");
     const current = (
@@ -51,39 +82,23 @@ export async function recordCompanyFacts(value: unknown, actor: number) {
         [JSON.stringify(facts)],
       )
     ).rows[0];
-    if (current?.unchanged) return current;
-    const row = (
-      await db.query(
-        "INSERT INTO hrms_payroll_company_facts(facts,recorded_by)VALUES($1::jsonb,$2)RETURNING *",
-        [JSON.stringify(facts), actor],
-      )
-    ).rows[0];
-    await publishTaxRules(db);
-    if (facts.minimumFrom && facts.minimumThrough) {
-      let m = facts.minimumFrom;
-      let count = 0;
-      while (m <= facts.minimumThrough) {
-        if (++count > 24)
-          throw new Error("Keep a wage-floor version within 24 months.");
-        if (!companyBlockers(facts, m).length) {
+    const row = current?.unchanged
+      ? current
+      : (
           await db.query(
-            `INSERT INTO hrms_payroll_policy_versions(name,state_code,wage_category,effective_from,effective_to,rules,source_references,approved_by,setup_facts_id)
-            VALUES($1,'TG',$2,$3::date,$4::date,$5::jsonb,$6,$7,$8)`,
-            [
-              `Managed Telangana rules ${m}`,
-              facts.wageCategory,
-              m + "-01",
-              monthLast(m),
-              JSON.stringify(managedPolicy(facts, m)),
-              `${SIMPLE_RULE_VERSION}; Company facts confirmed by owner; minimum wage: ${facts.minimumReference}; ${RULE_SOURCES.join(" ")}`,
-              actor,
-              row.id,
-            ],
-          );
-        }
-        const d = new Date(m + "-01T00:00:00Z");
-        d.setUTCMonth(d.getUTCMonth() + 1);
-        m = d.toISOString().slice(0, 7);
+            "INSERT INTO hrms_payroll_company_facts(facts,recorded_by)VALUES($1::jsonb,$2)RETURNING *",
+            [JSON.stringify(facts), actor],
+          )
+        ).rows[0];
+    await publishTaxRules(db);
+    // Publish only supported tax-year months, independently of retired wage-form fields.
+    // The advisory lock and lookup keep repeated saves idempotent.
+    for (const start of [2025, 2026]) {
+      for (let offset = 0; offset < 12; offset++) {
+        const m = new Date(Date.UTC(start, 3 + offset, 1))
+          .toISOString()
+          .slice(0, 7);
+        await publishManagedPolicy(db, { id: row.id, facts }, m, actor);
       }
     }
     await db.query(
@@ -124,6 +139,7 @@ export async function recordEmployeeFacts(
     const f = companyFactsSchema.parse(company.facts);
     const pending = companyBlockers(f, m);
     if (pending.length) throw new Error(pending.join(" "));
+    await publishManagedPolicy(db, { id: company.id, facts: f }, m, actor);
     if (e.pfMember && !f.pfRegistered)
       throw new Error("PF membership requires company PF registration review.");
     const prior = (
@@ -144,7 +160,7 @@ export async function recordEmployeeFacts(
       esiCovered: f.esiRegistered,
       gratuityCovered:
         prior?.details?.gratuityCovered || defaults.gratuityCovered,
-      minimumWageConfirmed: true,
+      minimumWageConfirmed: false,
       priorCompanyPayrollReviewed: true,
     });
     const row = (
@@ -196,7 +212,7 @@ export async function previewSimpleSalary(value: unknown) {
   const policy = company
     ? (
         await query(
-          "SELECT id FROM hrms_payroll_policy_versions WHERE setup_facts_id=$1 AND effective_from=$2::date",
+          "SELECT id FROM hrms_payroll_policy_versions WHERE setup_facts_id=$1 AND effective_from=$2::date AND rules->>'minimumWageCheck'='not_performed' ORDER BY id DESC LIMIT 1",
           [company.id, input.month + "-01"],
         )
       ).rows[0]
@@ -234,11 +250,14 @@ export async function previewSimpleSalary(value: unknown) {
     }
   }
   if (!policy && !pending.length)
-    pending.push("Company payroll settings do not cover this salary month.");
+    pending.push(
+      "Save company payroll settings once to enable this salary month.",
+    );
   const assumptions = [
     "Indicative only: the proposed split is Basic 50%, HRA 40% of Basic, and remaining allowance. Statutory wages may differ from Basic.",
+    "Minimum-wage verification is not performed in this salary workflow.",
     "PF uses the proposed statutory wage calculation and dated ceiling. Company registration and employee membership must be confirmed.",
-    "ESI, minimum wages and employer provisions remain subject to the outstanding setup checks. An indicative take-home is not approved pay.",
+    "ESI and employer provisions remain subject to the outstanding setup checks. An indicative take-home is not approved pay.",
     profile
       ? "Draft tax comparison uses the recorded employee choice and declarations. Earlier issued company payroll is reconciled in the approval calculation, not this indicative projection."
       : "Draft tax comparison assumes resident status, age below 60 and salary-only income. Earlier issued company payroll and reported declarations are reconciled on approval.",
@@ -254,7 +273,7 @@ export async function previewSimpleSalary(value: unknown) {
     quote = quoteCtc(
       input.basis,
       input.amount,
-      managedPolicy(facts, input.month, true),
+      managedPolicy(facts, input.month),
       {
         ...(profile
           ? taxProfileSchema.parse(profile.details)

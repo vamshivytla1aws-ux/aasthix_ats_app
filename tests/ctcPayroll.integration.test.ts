@@ -48,7 +48,7 @@ vi.mock("bullmq", () => ({
   },
 }));
 import { POST as setup, GET as readSetup } from "@/app/api/hrms/ctc/route";
-import { estimateCtc, saveCtc } from "@/lib/salary/ctcService";
+import { estimateCtc, saveCtc, loadCtcContext } from "@/lib/salary/ctcService";
 import { generateCtcPayslip } from "@/lib/salary/ctcPayslip";
 import {
   POST as batches,
@@ -575,20 +575,35 @@ const simpleInput = () => ({
   basis: "monthly_gross",
   amount: 15000,
 });
-it("keeps incorrectly dated company facts draft-only and returns the exact corrections through the API", async () => {
-  const company = await simplePayroll(
-    request({
-      action: "company",
-      facts: {
+it("approves and issues May payroll without the retired wage form while recording that the check was not performed", async () => {
+  // Existing company facts from before this release: no new policy has been published yet.
+  await state.db.query(
+    "INSERT INTO hrms_payroll_company_facts(facts,recorded_by) VALUES($1::jsonb,1)",
+    [
+      JSON.stringify({
         ...simpleCompany(),
         wageCategory: "10000",
         minimumFrom: "2026-06",
         minimumReference: "",
-      },
-      confirmed: true,
-    }),
+      }),
+    ],
   );
-  expect(company.status).toBe(200);
+  expect(
+    (
+      await simplePayroll(
+        request({
+          action: "company",
+          confirmed: true,
+          facts: {
+            ...simpleCompany(),
+            wageCategory: "10000",
+            minimumFrom: "2026-06",
+            minimumReference: "",
+          },
+        }),
+      )
+    ).status,
+  ).toBe(200);
   const input = {
     ...simpleInput(),
     employeeId: 3,
@@ -596,21 +611,11 @@ it("keeps incorrectly dated company facts draft-only and returns the exact corre
     pfEnabled: false,
     amount: 15150,
   };
-  const preview = await (
+  const pending = await (
     await simplePayroll(request({ action: "preview", input }))
   ).json();
-  expect(preview.status).toBe("indicative");
-  expect(preview.pending.join(" ")).toMatch(/10000.*amount or code/);
-  expect(preview.pending.join(" ")).toMatch(
-    /2026-06.*after salary month 2026-05/,
-  );
-  expect(preview.pending.join(" ")).toMatch(
-    /Notification \/ verification reference/,
-  );
-  expect(preview.quote.selected.net).toBe(15000);
-  expect(
-    (await simplePayroll(request({ action: "draft", input }))).status,
-  ).toBe(200);
+  expect(pending.pending.join(" ")).toMatch(/employee/);
+  expect(pending.pending.join(" ")).not.toMatch(/wage|reference|category/i);
   expect(
     (
       await simplePayroll(
@@ -624,15 +629,132 @@ it("keeps incorrectly dated company facts draft-only and returns the exact corre
     ).status,
   ).toBe(400);
   expect(
-    (await state.db.query("SELECT * FROM salary_structures")).rows,
-  ).toHaveLength(0);
+    (
+      await simplePayroll(
+        request({
+          action: "employee",
+          employeeId: 3,
+          month: "2026-05",
+          confirmed: true,
+          facts: {
+            resident: true,
+            ageBand: "under60",
+            pfMember: false,
+            earlierPayrollComplete: true,
+          },
+        }),
+      )
+    ).status,
+  ).toBe(200);
+  const preview = await (
+    await simplePayroll(request({ action: "preview", input }))
+  ).json();
+  expect(preview.status).toBe("ready");
+  expect(preview.quote.selected.net).toBe(15000);
+  const policy = (
+    await state.db.query(
+      "SELECT rules FROM hrms_payroll_policy_versions WHERE id=$1",
+      [preview.approvalInput.policyId],
+    )
+  ).rows[0];
+  expect(policy.rules).toMatchObject({
+    minimumWageCheck: "not_performed",
+    minimumMonthlyWage: null,
+  });
+  const tax = (
+    await state.db.query(
+      "SELECT details FROM hrms_employee_tax_versions WHERE employee_id=3 ORDER BY id DESC LIMIT 1",
+    )
+  ).rows[0];
+  expect(tax.details.minimumWageConfirmed).toBe(false);
   expect(
     (
-      await state.db.query(
-        "SELECT * FROM hrms_payroll_policy_versions WHERE setup_facts_id IS NOT NULL",
+      await simplePayroll(
+        request({
+          action: "approve",
+          input,
+          confirmed: true,
+          previewHash: preview.previewHash,
+        }),
       )
-    ).rows,
-  ).toHaveLength(0);
+    ).status,
+  ).toBe(200);
+  const dayInput = { ...days(), employeeId: 3, month: 5, paidDays: 31 };
+  const slip = await (
+    await generateCtcPayslip({ ...dayInput, preview: true }, actor())
+  ).json();
+  expect(slip.calculation.netMonthlySalary).toBe(15000);
+  expect(
+    (
+      await generateCtcPayslip(
+        { ...dayInput, previewHash: slip.previewHash },
+        actor(),
+      )
+    ).status,
+  ).toBe(200);
+  // A later company-facts save must preserve the already-issued PDF bytes.
+  const original = (
+    await state.db.query("SELECT pdf_blob FROM payslips WHERE employee_id=3")
+  ).rows[0].pdf_blob;
+  await simplePayroll(
+    request({ action: "company", confirmed: true, facts: simpleCompany() }),
+  );
+  expect(
+    (await generateCtcPayslip({ ...dayInput, preview: true }, actor())).status,
+  ).toBe(409);
+  expect(
+    (await state.db.query("SELECT pdf_blob FROM payslips WHERE employee_id=3"))
+      .rows[0].pdf_blob,
+  ).toEqual(original);
+});
+it("keeps legacy and simplified policy modes separate when resolving a later salary month", async () => {
+  const company = (
+    await state.db.query(
+      "INSERT INTO hrms_payroll_company_facts(facts,recorded_by)VALUES($1::jsonb,1)RETURNING id",
+      [JSON.stringify(simpleCompany())],
+    )
+  ).rows[0];
+  const legacy: Record<string, any> = { ...policy };
+  delete legacy.minimumWageCheck;
+  const ids: number[] = [];
+  for (const m of ["2026-10", "2026-11"]) {
+    ids.push(
+      Number(
+        (
+          await state.db.query(
+            "INSERT INTO hrms_payroll_policy_versions(name,state_code,wage_category,effective_from,effective_to,rules,source_references,approved_by,setup_facts_id) VALUES('Legacy monthly test','TG','Synthetic category',$1::date,$2::date,$3::jsonb,'Synthetic preserved policy',1,$4) RETURNING id",
+            [
+              m + "-01",
+              m + (m.endsWith("10") ? "-31" : "-30"),
+              JSON.stringify(legacy),
+              company.id,
+            ],
+          )
+        ).rows[0].id,
+      ),
+    );
+  }
+  const response = await simplePayroll(
+    request({ action: "company", facts: simpleCompany(), confirmed: true }),
+  );
+  const currentCompany = await response.json();
+  expect(currentCompany.id).not.toBe(company.id);
+  const oldContext = await loadCtcContext(2, ids[0], "2026-11");
+  expect(Number(oldContext.policyRow.id)).toBe(ids[1]);
+  expect(oldContext.policy.minimumWageCheck).toBe("configured");
+  const currentOctober = (
+    await state.db.query(
+      "SELECT id FROM hrms_payroll_policy_versions WHERE setup_facts_id=$1 AND effective_from='2026-10-01' AND rules->>'minimumWageCheck'='not_performed'",
+      [currentCompany.id],
+    )
+  ).rows[0];
+  const currentContext = await loadCtcContext(
+    2,
+    Number(currentOctober.id),
+    "2026-11",
+  );
+  expect(currentContext.policy.minimumWageCheck).toBe("not_performed");
+  expect(currentContext.policy.minimumMonthlyWage).toBeNull();
 });
 it("previews and prints a PF-disabled 15000 take-home with full designation and requested left-hand fields", async () => {
   await state.db.query(
@@ -740,7 +862,7 @@ it("requires the PF proposal to match confirmed employee membership, then issues
   expect(row.employee_snapshot.showPfDetails).toBe(false);
   expect(Number(row.net_salary)).toBe(15000);
 });
-it("publishes only maintained tax versions and keeps an insufficient salary as a draft", async () => {
+it("publishes only maintained tax versions without applying retired wage fields to the salary", async () => {
   await state.db.exec("TRUNCATE hrms_payroll_tax_rules RESTART IDENTITY");
   await state.db.exec(
     await readFile("migrations/0114_hrms_ctc_payroll.sql", "utf8"),
@@ -786,8 +908,8 @@ it("publishes only maintained tax versions and keeps an insufficient salary as a
   const p = await (
     await simplePayroll(request({ action: "preview", input: simpleInput() }))
   ).json();
-  expect(p.status).toBe("indicative");
-  expect(p.pending.join(" ")).toMatch(/minimum wage/);
+  expect(p.status).toBe("ready");
+  expect(p.pending).toEqual([]);
   expect(
     (
       await simplePayroll(
@@ -799,7 +921,7 @@ it("publishes only maintained tax versions and keeps an insufficient salary as a
         }),
       )
     ).status,
-  ).toBe(400);
+  ).toBe(200);
 });
 it("previews and saves a draft without company setup, while preventing it from becoming approved payroll", async () => {
   const preview = await (

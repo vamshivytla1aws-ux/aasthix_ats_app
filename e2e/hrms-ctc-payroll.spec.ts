@@ -49,11 +49,11 @@ async function choose(page: any, e: any) {
   ).toHaveText(e.name);
   return form;
 }
-test("salary approval names each incorrect company field and keeps the next step visible", async ({
+test("salary approval and May generation work without the removed minimum-wage form", async ({
   page,
 }, info) => {
   const e = await employee(page);
-  const companySave = await page.request.post("/api/hrms/payroll/simple", {
+  const saved = await page.request.post("/api/hrms/payroll/simple", {
     data: {
       action: "company",
       confirmed: true,
@@ -65,7 +65,7 @@ test("salary approval names each incorrect company field and keeps the next step
         pfRegistered: true,
         esiRegistered: false,
         ordinaryOffice: true,
-        minimumWage: 1000,
+        minimumWage: 15000,
         wageCategory: "10000",
         minimumFrom: "2026-06",
         minimumThrough: "2027-03",
@@ -73,7 +73,7 @@ test("salary approval names each incorrect company field and keeps the next step
       },
     },
   });
-  expect(companySave.ok(), await companySave.text()).toBe(true);
+  expect(saved.ok(), await saved.text()).toBe(true);
   await page.goto("/hrms/ctc");
   const form = await choose(page, e);
   await form.getByLabel("Effective month", { exact: true }).fill("2026-05");
@@ -85,9 +85,19 @@ test("salary approval names each incorrect company field and keeps the next step
     .getByRole("button", { name: "Preview salary breakup", exact: true })
     .click();
   const checks = page.getByLabel("Remaining payroll checks", { exact: true });
-  await expect(checks).toContainText("10000");
-  await expect(checks).toContainText("2026-06 is after salary month 2026-05");
-  await expect(checks).toContainText("Notification / verification reference");
+  await expect(checks).not.toContainText("wage category");
+  await checks
+    .getByRole("button", { name: "Company payroll settings", exact: true })
+    .click();
+  await expect(
+    page.getByText("Minimum-wage check for your staff", { exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByLabel("Staff wage category", { exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByLabel("Notification / verification reference", { exact: true }),
+  ).toHaveCount(0);
   await checks
     .getByRole("button", { name: "Employee payroll details", exact: true })
     .click();
@@ -95,50 +105,6 @@ test("salary approval names each incorrect company field and keeps the next step
     name: "Employee payroll facts",
     exact: true,
   });
-  await expect(
-    ef.getByRole("button", { name: "Confirm employee details", exact: true }),
-  ).toBeDisabled();
-  await expect(ef).toContainText(
-    "First save company payroll settings that cover 2026-05",
-  );
-  await checks
-    .getByRole("button", { name: "Company payroll settings", exact: true })
-    .click();
-  const company = page.getByRole("form", {
-    name: "Company payroll facts",
-    exact: true,
-  });
-  const category = company.getByLabel("Staff wage category", { exact: true });
-  await expect(category).toBeVisible();
-  await expect(category).toHaveAttribute("aria-invalid", "true");
-  await expect(
-    company.getByLabel("Wage floor applicable from", { exact: true }),
-  ).toHaveAttribute("aria-invalid", "true");
-  await category.fill("Synthetic test category");
-  await expect(category).toHaveAttribute("aria-invalid", "false");
-  await expect(company).toContainText("2 minimum-wage fields need attention");
-  await company.getByRole("checkbox").check();
-  await company
-    .getByRole("button", { name: "Save company facts", exact: true })
-    .click();
-  await expect(form.getByRole("status")).toContainText("Company facts saved");
-  await expect(
-    ef.getByRole("button", { name: "Confirm employee details", exact: true }),
-  ).toBeDisabled();
-  await company
-    .getByLabel("Wage floor applicable from", { exact: true })
-    .fill("2026-05");
-  await company
-    .getByLabel("Wage floor valid through", { exact: true })
-    .fill("2026-05");
-  await company
-    .getByLabel("Notification / verification reference", { exact: true })
-    .fill("Synthetic QA fixture only; not a real wage rate");
-  await company.getByRole("checkbox").check();
-  await company
-    .getByRole("button", { name: "Save company facts", exact: true })
-    .click();
-  await expect(form.getByRole("status")).toContainText("Company facts saved");
   await expect(
     ef.getByRole("button", { name: "Confirm employee details", exact: true }),
   ).toBeEnabled();
@@ -149,12 +115,6 @@ test("salary approval names each incorrect company field and keeps the next step
   await expect(form.getByRole("status")).toContainText(
     "Employee details saved",
   );
-  await expect(
-    page.getByText(
-      "Employee details confirmed for FY 2026-27. Confirm again only if these facts change.",
-      { exact: true },
-    ),
-  ).toBeVisible();
   await form
     .getByRole("button", { name: "Preview salary breakup", exact: true })
     .click();
@@ -163,17 +123,38 @@ test("salary approval names each incorrect company field and keeps the next step
     exact: true,
   });
   await expect(checks).toHaveCount(0);
+  await expect(preview).toContainText(
+    "Minimum-wage verification is not performed",
+  );
   await preview.getByRole("checkbox").last().check();
-  await expect(
-    preview.getByRole("button", {
-      name: "Approve and save salary",
-      exact: true,
-    }),
-  ).toBeEnabled();
   await page.screenshot({
-    path: `test-results/hrms-approval-fields-${info.project.name}.png`,
+    path: `test-results/hrms-no-wage-form-${info.project.name}.png`,
     fullPage: true,
   });
+  await preview
+    .getByRole("button", { name: "Approve and save salary", exact: true })
+    .click();
+  await page
+    .getByRole("region", { name: "Saved salary history", exact: true })
+    .getByRole("link", { name: "Generate payslip", exact: true })
+    .click();
+  await page
+    .getByLabel(
+      "I confirm these eligible and absent days. Missing attendance has not been treated as absence.",
+    )
+    .check();
+  await page
+    .getByRole("button", { name: "Preview payslip", exact: true })
+    .click();
+  await expect(
+    page.getByRole("region", { name: "Payslip preview", exact: true }),
+  ).toContainText("15,000");
+  await page
+    .getByRole("button", { name: "Generate payslip", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Download PDF", exact: true }),
+  ).toBeVisible();
 });
 
 test("custom salary drafts can be previewed, saved and printed without employee approval", async ({
@@ -312,28 +293,6 @@ test("CEO confirms short facts, approves custom CTC, and generates individual an
       exact: true,
     })
     .selectOption("true");
-  if (
-    (await company.locator("details").first().getAttribute("open")) === null
-  ) {
-    await company
-      .getByText("Minimum-wage check for your staff", { exact: true })
-      .click();
-  }
-  await company
-    .getByLabel("Staff wage category", { exact: true })
-    .fill("Synthetic test category");
-  await company
-    .getByLabel("Applicable minimum monthly wage (₹)", { exact: true })
-    .fill("1000");
-  await company
-    .getByLabel("Wage floor applicable from", { exact: true })
-    .fill("2026-10");
-  await company
-    .getByLabel("Wage floor valid through", { exact: true })
-    .fill("2027-03");
-  await company
-    .getByLabel("Notification / verification reference", { exact: true })
-    .fill("Isolated QA fixture only; not a real minimum wage");
   await company.getByRole("checkbox").check();
   await company
     .getByRole("button", { name: "Save company facts", exact: true })

@@ -9,8 +9,11 @@ import { AI_MATCH_QUEUE_NAME, getAiMatchQueue } from "@/lib/queue/queue";
 import { aiMatchingConfig } from "@/lib/config/aiMatching";
 import { runSkillProfileExtractCore } from "@/lib/matchJobs/runSkillProfileExtractCore";
 import { query } from "@/lib/db";
-import {startPayrollWorker} from '@/lib/salary/payrollQueue';
-startPayrollWorker();
+import { startPayrollWorker } from "@/lib/salary/payrollQueue";
+const payrollWorker = startPayrollWorker();
+payrollWorker?.on("ready", () => {
+  console.log("[payroll] Worker ready; concurrency=2");
+});
 
 const failureTimestamps: number[] = [];
 

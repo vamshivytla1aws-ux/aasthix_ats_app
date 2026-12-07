@@ -11,7 +11,10 @@ const money = z
 const percentage = z.number().finite().min(0).max(100);
 export const policySchema = z
   .object({
-    minimumMonthlyWage: money.refine((n) => n > 0),
+    minimumWageCheck: z
+      .enum(["configured", "not_performed"])
+      .default("configured"),
+    minimumMonthlyWage: money.refine((n) => n > 0).nullable(),
     minimumWageBasis: z.enum(["cash_gross", "statutory", "basic_da"]),
     basicPercent: percentage.default(50),
     adjustBasicForMinimumWage: z.boolean().default(false),
@@ -40,7 +43,28 @@ export const policySchema = z
       .min(1),
     transitionApproved: z.boolean().default(false),
   })
-  .strict();
+  .strict()
+  .superRefine((value, ctx) => {
+    if (
+      value.minimumWageCheck === "configured" &&
+      value.minimumMonthlyWage === null
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["minimumMonthlyWage"],
+        message: "Enter the configured minimum wage.",
+      });
+    if (
+      value.minimumWageCheck === "not_performed" &&
+      (value.minimumMonthlyWage !== null || value.adjustBasicForMinimumWage)
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["minimumMonthlyWage"],
+        message:
+          "An unperformed wage check must not claim a wage floor or adjust salary against one.",
+      });
+  });
 export const taxProfileSchema = z
   .object({
     regime: z.enum(["new_regime", "old_regime"]),
@@ -54,7 +78,7 @@ export const taxProfileSchema = z
       .nullable(),
     gratuityCovered: z.boolean(),
     bonusCovered: z.boolean(),
-    minimumWageConfirmed: z.literal(true),
+    minimumWageConfirmed: z.boolean(),
     old80C: money.refine((n) => n <= 150000),
     old80DSelf: money,
     old80DParents: money,

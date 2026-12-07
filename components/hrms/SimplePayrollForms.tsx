@@ -2,11 +2,7 @@
 import React from "react";
 import { UI } from "@/lib/ui";
 import { apiFetchJson } from "@/lib/apiClient";
-import {
-  minimumWageIssues,
-  type CompanyFacts,
-  type MinimumWageField,
-} from "@/lib/salary/simpleRules";
+import type { CompanyFacts } from "@/lib/salary/simpleRules";
 export async function simplePost<T = any>(body: unknown) {
   return apiFetchJson<T>("/api/hrms/payroll/simple", {
     method: "POST",
@@ -15,11 +11,9 @@ export async function simplePost<T = any>(body: unknown) {
   });
 }
 export function CompanyFactsForm({
-  month,
   existing,
   saved,
 }: {
-  month: string;
   existing?: CompanyFacts;
   saved: () => Promise<void>;
 }) {
@@ -27,6 +21,7 @@ export function CompanyFactsForm({
     [busy, setBusy] = React.useState(false);
   const [f, setF] = React.useState<CompanyFacts>(
     existing || {
+      salaryWorkflowVersion: 2,
       state: "TG",
       city: "",
       headcount: 6,
@@ -43,30 +38,6 @@ export function CompanyFactsForm({
   );
   function set(key: keyof CompanyFacts, value: any) {
     setF((old) => ({ ...old, [key]: value }));
-  }
-  const wageIssues = minimumWageIssues(f, month);
-  const wageDetails = React.useRef<HTMLDetailsElement>(null);
-  React.useEffect(() => {
-    if (wageIssues.length && wageDetails.current)
-      wageDetails.current.open = true;
-  }, [wageIssues.length]);
-  const fieldPrefix = React.useId();
-  function fieldProps(field: MinimumWageField) {
-    return {
-      "aria-invalid": wageIssues.some((issue) => issue.field === field),
-      "aria-describedby": `${fieldPrefix}-${field}`,
-    };
-  }
-  function fieldNote(field: MinimumWageField, help: string) {
-    const issue = wageIssues.find((issue) => issue.field === field);
-    return (
-      <p
-        id={`${fieldPrefix}-${field}`}
-        className={"mt-1 text-sm " + (issue ? "text-amber-800" : "")}
-      >
-        {issue?.message ?? help}
-      </p>
-    );
   }
   return (
     <form
@@ -157,125 +128,6 @@ export function CompanyFactsForm({
             </select>
           </label>
         </div>
-        <details className="my-3" ref={wageDetails}>
-          <summary className="cursor-pointer font-medium">
-            Minimum-wage check for your staff
-          </summary>
-          <p className="my-2 text-sm">
-            Checking salary month: <strong>{month}</strong>. City, job category
-            and effective dates determine the wage floor. Leave unknown details
-            blank to save a draft; payroll approval requires a confirmed
-            applicable rate. These are facts about your staff, not tax formulas
-            or a CA certificate.
-          </p>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <label className={UI.label}>
-                Staff wage category
-                <input
-                  className={UI.input}
-                  placeholder="Job classification from the wage schedule"
-                  {...fieldProps("wageCategory")}
-                  value={f.wageCategory}
-                  onChange={(e) => set("wageCategory", e.target.value)}
-                />
-              </label>
-              {fieldNote(
-                "wageCategory",
-                "Enter a job classification, such as Computer Operator, only if it matches the employee’s duties. Do not enter a salary amount here.",
-              )}
-            </div>
-            <div>
-              <label className={UI.label}>
-                Applicable minimum monthly wage (₹)
-                <input
-                  className={UI.input}
-                  type="number"
-                  min="0.01"
-                  step="0.01"
-                  {...fieldProps("minimumWage")}
-                  value={f.minimumWage ?? ""}
-                  onChange={(e) =>
-                    set(
-                      "minimumWage",
-                      e.target.value === "" ? null : Number(e.target.value),
-                    )
-                  }
-                />
-              </label>
-              {fieldNote(
-                "minimumWage",
-                "Use the verified wage floor for this category, location and period. The employee’s agreed salary is entered in the salary form.",
-              )}
-            </div>
-            <div>
-              <label className={UI.label}>
-                Wage floor applicable from
-                <input
-                  className={UI.input}
-                  type="month"
-                  {...fieldProps("minimumFrom")}
-                  value={f.minimumFrom ?? ""}
-                  onChange={(e) => set("minimumFrom", e.target.value || null)}
-                />
-              </label>
-              {fieldNote(
-                "minimumFrom",
-                "First month covered by the source. A June rate cannot be used for a May payslip.",
-              )}
-            </div>
-            <div>
-              <label className={UI.label}>
-                Wage floor valid through
-                <input
-                  className={UI.input}
-                  type="month"
-                  {...fieldProps("minimumThrough")}
-                  value={f.minimumThrough ?? ""}
-                  onChange={(e) =>
-                    set("minimumThrough", e.target.value || null)
-                  }
-                />
-              </label>
-              {fieldNote(
-                "minimumThrough",
-                "Last month covered by the source. Do not assume that a rate is valid until financial-year end.",
-              )}
-            </div>
-            <div>
-              <label className={UI.label}>
-                Notification / verification reference
-                <input
-                  className={UI.input}
-                  placeholder="Source link or notification number and date"
-                  {...fieldProps("minimumReference")}
-                  value={f.minimumReference}
-                  onChange={(e) => set("minimumReference", e.target.value)}
-                />
-              </label>
-              {fieldNote(
-                "minimumReference",
-                "Keep the notification or verification source so the rate and dates can be checked later.",
-              )}
-              <a
-                className="text-sm underline"
-                href="https://labour.telangana.gov.in/MinRatesWages.do"
-                target="_blank"
-                rel="noreferrer"
-              >
-                Telangana Labour Department wage schedules
-              </a>
-            </div>
-          </div>
-          {wageIssues.length > 0 && (
-            <p className="my-3 text-sm" aria-live="polite">
-              {wageIssues.length} minimum-wage field
-              {wageIssues.length === 1 ? " needs" : "s need"} attention for{" "}
-              {month}. You can save these as draft company facts; salary
-              approval stays pending.
-            </p>
-          )}
-        </details>
         <label className="my-3 flex gap-2">
           <input type="checkbox" required />I confirm the entered company facts;
           blank items are still unknown.

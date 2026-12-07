@@ -113,7 +113,9 @@ export async function generateCtcPayslip(
         if (
           current &&
           Number(current.id) !== Number(context.policyRow.setup_facts_id) &&
-          (!current.facts.minimumFrom || month >= current.facts.minimumFrom)
+          (context.policy.minimumWageCheck === "not_performed" ||
+            !current.facts.minimumFrom ||
+            month >= current.facts.minimumFrom)
         )
           throw new Error(
             "Company payroll facts changed. Review the employee details and approve a current package before generating another payslip.",

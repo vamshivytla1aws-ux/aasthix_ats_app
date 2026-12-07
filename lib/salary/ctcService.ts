@@ -90,8 +90,12 @@ export async function loadCtcContext(
   ) {
     policyRow = (
       await sql(
-        "SELECT *,effective_from::text,effective_to::text FROM hrms_payroll_policy_versions WHERE setup_facts_id=$1 AND effective_from=$2::date",
-        [policyRow.setup_facts_id, first],
+        "SELECT *,effective_from::text,effective_to::text FROM hrms_payroll_policy_versions WHERE setup_facts_id=$1 AND effective_from=$2::date AND COALESCE(rules->>'minimumWageCheck','configured')=$3 ORDER BY id DESC LIMIT 1",
+        [
+          policyRow.setup_facts_id,
+          first,
+          policyRow.rules.minimumWageCheck ?? "configured",
+        ],
       )
     ).rows[0];
   }

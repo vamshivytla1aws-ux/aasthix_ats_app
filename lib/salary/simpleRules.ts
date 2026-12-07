@@ -5,7 +5,7 @@ import {
   fiscalYear,
   type TaxProfile,
 } from "./ctcTypes";
-export const SIMPLE_RULE_VERSION = "india-salary-2026-simple-v1";
+export const SIMPLE_RULE_VERSION = "india-salary-2026-simple-v2";
 export const RULE_SOURCES = [
   "https://www.labour.gov.in/static/uploads/2026/11/da640b1558a315e81e22ce5ac12f463f.pdf",
   "https://www.pib.gov.in/PressReleasePage.aspx?PRID=2310973",
@@ -24,6 +24,7 @@ const money = z
 const month = z.string().regex(/^20\d\d-(0[1-9]|1[0-2])$/);
 export const companyFactsSchema = z
   .object({
+    salaryWorkflowVersion: z.union([z.literal(1), z.literal(2)]).default(1),
     state: z.literal("TG"),
     city: z.string().trim().max(120).default(""),
     headcount: z.number().int().min(1).max(100000),
@@ -31,10 +32,13 @@ export const companyFactsSchema = z
     pfRegistered: z.boolean(),
     esiRegistered: z.boolean(),
     ordinaryOffice: z.boolean().nullable(),
-    minimumWage: money.refine((n) => n > 0).nullable(),
+    minimumWage: money
+      .refine((n) => n > 0)
+      .nullable()
+      .default(null),
     wageCategory: z.string().trim().max(200).default(""),
-    minimumFrom: month.nullable(),
-    minimumThrough: month.nullable(),
+    minimumFrom: month.nullable().default(null),
+    minimumThrough: month.nullable().default(null),
     minimumReference: z.string().trim().max(2000).default(""),
   })
   .strict()
@@ -48,61 +52,6 @@ export const companyFactsSchema = z
     "Check the wage-floor dates.",
   );
 export type CompanyFacts = z.infer<typeof companyFactsSchema>;
-export type MinimumWageField =
-  | "minimumWage"
-  | "wageCategory"
-  | "minimumFrom"
-  | "minimumThrough"
-  | "minimumReference";
-export function minimumWageIssues(f: CompanyFacts, salaryMonth: string) {
-  const issues: { field: MinimumWageField; message: string }[] = [];
-  if (!f.wageCategory)
-    issues.push({
-      field: "wageCategory",
-      message:
-        "Staff wage category: enter the job classification from the minimum wage schedule.",
-    });
-  else if (!/[\p{L}]/u.test(f.wageCategory))
-    issues.push({
-      field: "wageCategory",
-      message: `Staff wage category: “${f.wageCategory}” is an amount or code. Enter the job classification from the minimum wage schedule.`,
-    });
-  if (!f.minimumWage)
-    issues.push({
-      field: "minimumWage",
-      message:
-        "Applicable minimum monthly wage: enter the verified minimum wage amount, not the employee’s agreed salary.",
-    });
-  if (!f.minimumFrom)
-    issues.push({
-      field: "minimumFrom",
-      message:
-        "Wage floor applicable from: enter the first month covered by the minimum wage source.",
-    });
-  else if (salaryMonth < f.minimumFrom)
-    issues.push({
-      field: "minimumFrom",
-      message: `Wage floor applicable from: ${f.minimumFrom} is after salary month ${salaryMonth}. Use a verified minimum wage rate covering ${salaryMonth}.`,
-    });
-  if (!f.minimumThrough)
-    issues.push({
-      field: "minimumThrough",
-      message:
-        "Wage floor valid through: enter the last month covered by the minimum wage source.",
-    });
-  else if (salaryMonth > f.minimumThrough)
-    issues.push({
-      field: "minimumThrough",
-      message: `Wage floor valid through: ${f.minimumThrough} is before salary month ${salaryMonth}. Use a verified minimum wage rate covering ${salaryMonth}.`,
-    });
-  if (!f.minimumReference)
-    issues.push({
-      field: "minimumReference",
-      message:
-        "Notification / verification reference: add the source used to confirm the minimum wage and its dates.",
-    });
-  return issues;
-}
 export const simpleInputSchema = z
   .object({
     employeeId: z.number().int().positive(),
@@ -182,6 +131,10 @@ export type EmployeeFacts = z.infer<typeof employeeFactsSchema>;
 export function companyBlockers(f: CompanyFacts | undefined, m: string) {
   if (!f) return ["Save the short company payroll settings."];
   const pending: string[] = [];
+  if (f.salaryWorkflowVersion !== 2)
+    pending.push(
+      "Save company payroll settings once to use the simplified salary workflow.",
+    );
   if (!f.city) pending.push("Enter the staff work city/district.");
   if (f.highestHeadcount == null)
     pending.push(
@@ -198,7 +151,6 @@ export function companyBlockers(f: CompanyFacts | undefined, m: string) {
     pending.push(
       "Statutory bonus provision needs a reviewed amount for this establishment.",
     );
-  pending.push(...minimumWageIssues(f, m).map((issue) => issue.message));
   if (!["FY 2025-26", "FY 2026-27"].includes(fiscalYear(m)))
     pending.push(
       "Government tax rules are not yet published in this application for this financial year.",
@@ -212,13 +164,14 @@ export function companyBlockers(f: CompanyFacts | undefined, m: string) {
 export function managedPolicy(
   f: CompanyFacts | undefined,
   m: string,
-  indicative = false,
+  _indicative?: boolean,
 ) {
   return policySchema.parse({
-    minimumMonthlyWage: indicative ? 0.01 : f?.minimumWage,
-    minimumWageBasis: indicative ? "cash_gross" : "statutory",
+    minimumWageCheck: "not_performed",
+    minimumMonthlyWage: null,
+    minimumWageBasis: "statutory",
     basicPercent: 50,
-    adjustBasicForMinimumWage: !indicative,
+    adjustBasicForMinimumWage: false,
     hraPercentOfBasic: 40,
     wageFloorPercent: 50,
     includeEmployerPfInWages: true,
@@ -262,7 +215,7 @@ export function managedProfile(
     esiContinueUntil: null,
     gratuityCovered: peak >= 10,
     bonusCovered: false,
-    minimumWageConfirmed: true,
+    minimumWageConfirmed: false,
     old80C: 0,
     old80DSelf: 0,
     old80DParents: 0,
