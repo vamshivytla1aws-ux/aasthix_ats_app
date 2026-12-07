@@ -184,6 +184,19 @@ export default function Employee360SalaryTab({
     monthStructureSwr.error instanceof ApiError &&
     monthStructureSwr.error.status === 404;
 
+  const nextSavedMonth = missingSetup
+    ? (
+        monthStructureSwr.error.payload as
+          { nextEffectiveMonth?: string } | undefined
+      )?.nextEffectiveMonth
+    : undefined;
+  const monthLabel = (m: string) =>
+    new Date(m.slice(0, 7) + "-01T00:00:00Z").toLocaleString("en-IN", {
+      month: "long",
+      year: "numeric",
+      timeZone: "Asia/Kolkata",
+    });
+
   const selectedEmployee = employee;
 
   function reviewSuppliedOffer() {
@@ -265,6 +278,10 @@ export default function Employee360SalaryTab({
     const value = month ? `${month}-01` : "";
     const days = String(getMonthDaysFromDateString(value));
     setSalaryMonth(value);
+    const url = new URL(window.location.href);
+    if (month) url.searchParams.set("salaryMonth", month);
+    else url.searchParams.delete("salaryMonth");
+    window.history.replaceState(window.history.state, "", url);
     setDefinedWorkDays(days);
     setTotalPaidDays(days);
     setLopDays("0");
@@ -404,7 +421,8 @@ export default function Employee360SalaryTab({
   async function generatePayslip(preview = false) {
     setPayslipError("");
     if (reviewPackage || needsSalaryReview || missingSetup) {
-      setReviewPreview(preview);
+      void monthStructureSwr.mutate().catch(() => {});
+      setReviewPreview(true);
       setReviewPackage(true);
       window.requestAnimationFrame(() =>
         reviewRef.current?.scrollIntoView({
@@ -544,9 +562,10 @@ export default function Employee360SalaryTab({
         </p>
         {missingSetup ? (
           <p className="mt-3 text-sm">
-            <strong>No approved salary setup.</strong> Select Generate payslip
-            to review and approve a salary for this month. A saved draft is not
-            an approved setup.
+            <strong>No salary is saved from {monthLabel(salaryMonth)}.</strong>{" "}
+            {nextSavedMonth
+              ? `The saved salary starts in ${monthLabel(nextSavedMonth)}. Review that package once and save a version starting in ${monthLabel(salaryMonth)}.`
+              : "Select Generate payslip to set the salary for this month."}
           </p>
         ) : monthStructureSwr.error ? (
           <p role="alert" className="mt-3 text-sm">
@@ -629,15 +648,23 @@ export default function Employee360SalaryTab({
           <button
             type="button"
             className={UI.secondaryButton + " mt-3"}
-            disabled={busy || reviewPackage}
+            disabled={busy}
             onClick={() => {
-              setReviewPreview(false);
+              setReviewPreview(true);
               setReviewPackage(true);
+              window.requestAnimationFrame(() =>
+                reviewRef.current?.scrollIntoView({
+                  behavior: "smooth",
+                  block: "start",
+                }),
+              );
             }}
           >
             {monthStructure?.package_review
               ? "Edit reviewed package"
-              : "Review annual package"}
+              : monthStructure
+                ? "Edit saved salary"
+                : "Set salary for this month"}
           </button>
         )}
         {setupDirty && (
@@ -867,14 +894,19 @@ export default function Employee360SalaryTab({
           aria-label="Review saved salary"
         >
           <p className="mb-3 text-sm">
-            Review the saved annual CTC for {selectedEmployee?.full_name}. Draft
-            previews below show a full paid month; after approval, confirm this
-            month&apos;s eligible and absent days above before issuing.
+            Set salary from {monthLabel(salaryMonth)} for{" "}
+            {selectedEmployee?.full_name}. Review and save once; later payslip
+            months reuse that salary until the next saved change.
           </p>
           <CtcSetup
+            key={`${employeeId}-${salaryMonth}`}
             employeeId={employeeId}
             initialMonth={salaryMonth.slice(0, 7)}
-            initialAmount={Number(monthStructure?.ctc_annual) || undefined}
+            initialAmount={
+              monthStructure?.payroll_package
+                ? undefined
+                : Number(monthStructure?.ctc_annual) || undefined
+            }
             previewOnOpen={reviewPreview}
             initialShowPfDetails={showPfDetails}
             prefillSavedDraft

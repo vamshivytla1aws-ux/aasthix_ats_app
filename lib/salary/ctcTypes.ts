@@ -120,6 +120,7 @@ export type StoredCtcPackage = {
   templateId: number | null;
   quote: unknown;
   approvedBy: number;
+  pfEnabled?: boolean;
 };
 export const round = (v: number) =>
   Math.round((v + Number.EPSILON) * 100) / 100;

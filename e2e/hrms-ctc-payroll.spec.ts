@@ -1,5 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { SignJWT } from "jose";
+import { createRequire } from "node:module";
+import { readFile } from "node:fs/promises";
 test.skip(
   !process.env.HRMS_STAGING_SECRET || !process.env.HRMS_STAGING_USER_ID,
   "Needs an isolated HRMS staging restore.",
@@ -76,7 +78,7 @@ test("salary approval and May generation work without the removed minimum-wage f
   expect(saved.ok(), await saved.text()).toBe(true);
   await page.goto("/hrms/ctc");
   const form = await choose(page, e);
-  await form.getByLabel("Effective month", { exact: true }).fill("2026-05");
+  await form.getByLabel("Salary starts from", { exact: true }).fill("2026-05");
   await form.getByLabel("Amount (₹)", { exact: true }).fill("15150");
   await form
     .getByLabel("PF contributions enabled for this salary", { exact: true })
@@ -86,9 +88,12 @@ test("salary approval and May generation work without the removed minimum-wage f
     .click();
   const checks = page.getByLabel("Remaining payroll checks", { exact: true });
   await expect(checks).not.toContainText("wage category");
-  await checks
-    .getByRole("button", { name: "Company payroll settings", exact: true })
-    .click();
+  await expect(
+    checks.getByRole("button", {
+      name: "Company payroll settings",
+      exact: true,
+    }),
+  ).toHaveCount(0);
   await expect(
     page.getByText("Minimum-wage check for your staff", { exact: true }),
   ).toHaveCount(0);
@@ -115,18 +120,15 @@ test("salary approval and May generation work without the removed minimum-wage f
   await expect(form.getByRole("status")).toContainText(
     "Employee details saved",
   );
-  await form
-    .getByRole("button", { name: "Preview salary breakup", exact: true })
-    .click();
   const preview = page.getByRole("region", {
     name: "Salary preview",
     exact: true,
   });
   await expect(checks).toHaveCount(0);
+  await preview.getByText("Calculation details", { exact: true }).click();
   await expect(preview).toContainText(
     "Minimum-wage verification is not performed",
   );
-  await preview.getByRole("checkbox").last().check();
   await page.screenshot({
     path: `test-results/hrms-no-wage-form-${info.project.name}.png`,
     fullPage: true,
@@ -157,13 +159,176 @@ test("salary approval and May generation work without the removed minimum-wage f
   ).toBeVisible();
 });
 
+test("an earlier payslip month reviews the approved package once and carries PAN/bank into later payslips", async ({
+  page,
+}, info) => {
+  test.setTimeout(120000);
+  const e = await employee(page);
+  const post = async (data: any) => {
+    const r = await page.request.post("/api/hrms/payroll/simple", { data });
+    expect(r.ok(), await r.text()).toBe(true);
+    return r.json();
+  };
+  await post({
+    action: "company",
+    confirmed: true,
+    facts: {
+      state: "TG",
+      city: "Synthetic staging city",
+      headcount: 6,
+      highestHeadcount: 6,
+      pfRegistered: true,
+      esiRegistered: false,
+      ordinaryOffice: true,
+    },
+  });
+  await post({
+    action: "employee",
+    employeeId: Number(e.id),
+    month: "2026-12",
+    confirmed: true,
+    facts: {
+      resident: true,
+      ageBand: "under60",
+      pfMember: false,
+      earlierPayrollComplete: true,
+    },
+  });
+  const input = {
+    employeeId: Number(e.id),
+    month: "2026-12",
+    basis: "monthly_gross",
+    amount: 15150,
+    pfEnabled: false,
+    identifiers: { pan: "ABCDE1234F", bankAccountNumber: "001234567890" },
+  };
+  await post({
+    action: "draft",
+    input: { ...input, month: "2026-05", amount: 15000 },
+  });
+  await page.goto(`/hrms/employees/${e.id}?tab=salary&salaryMonth=2026-05`);
+  await page
+    .getByRole("button", { name: "Generate payslip", exact: true })
+    .click();
+  await expect(
+    page
+      .getByRole("region", { name: "Review saved salary", exact: true })
+      .getByLabel("Amount (₹)", { exact: true }),
+  ).toHaveValue("15000");
+  await page
+    .getByRole("region", { name: "Review saved salary", exact: true })
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
+  // This mimics approval in another tab: the open page still has the older draft cached.
+  const estimate = await post({ action: "preview", input });
+  await post({
+    action: "approve",
+    input,
+    previewHash: estimate.previewHash,
+    confirmed: true,
+  });
+  await page
+    .getByRole("button", { name: "Generate payslip", exact: true })
+    .click();
+  await expect(
+    page.getByText(/The saved salary starts in December 2026/),
+  ).toBeVisible();
+  const review = page.getByRole("region", {
+    name: "Review saved salary",
+    exact: true,
+  });
+  await expect(review.getByLabel("Amount (₹)", { exact: true })).toHaveValue(
+    "15150",
+  );
+  await expect(
+    review.getByLabel("Salary starts from", { exact: true }),
+  ).toHaveValue("2026-05");
+  await expect(review.getByLabel("PAN", { exact: true })).toHaveValue(
+    "ABCDE1234F",
+  );
+  await expect(
+    review.getByLabel("Bank account number", { exact: true }),
+  ).toHaveValue("001234567890");
+  await expect(
+    review.getByRole("button", {
+      name: "Approve and save salary",
+      exact: true,
+    }),
+  ).toBeEnabled();
+  await review.getByLabel("PAN", { exact: true }).fill("BCDEF2345G");
+  await review
+    .getByLabel("Bank account number", { exact: true })
+    .fill("00000111222333");
+  await review
+    .getByRole("button", { name: "Preview salary breakup", exact: true })
+    .click();
+  const preview = review.getByRole("region", {
+    name: "Salary preview",
+    exact: true,
+  });
+  await expect(
+    preview.getByRole("button", {
+      name: "Approve and save salary",
+      exact: true,
+    }),
+  ).toBeEnabled();
+  const download = page.waitForEvent("download");
+  await preview
+    .getByRole("button", {
+      name: "Download draft payslip preview",
+      exact: true,
+    })
+    .click();
+  const path = `test-results/hrms-bank-pan-draft-${info.project.name}.pdf`;
+  await (await download).saveAs(path);
+  const parse = createRequire(process.cwd() + "/package.json")(
+    "pdf-parse/lib/pdf-parse.js",
+  );
+  const draftText = (await parse(await readFile(path))).text;
+  expect(draftText).toContain("BCDEF2345G");
+  expect(draftText).toContain("00000111222333");
+  await preview
+    .getByRole("button", { name: "Approve and save salary", exact: true })
+    .click();
+  await expect(review).toHaveCount(0);
+  await page.getByLabel("Salary month", { exact: true }).fill("2026-06");
+  await expect(page).toHaveURL(/salaryMonth=2026-06/);
+  await expect(
+    page.getByRole("region", { name: "Review saved salary", exact: true }),
+  ).toHaveCount(0);
+  await page
+    .getByLabel(
+      "I confirm these eligible and absent days. Missing attendance has not been treated as absence.",
+    )
+    .check();
+  await page
+    .getByRole("button", { name: "Preview payslip", exact: true })
+    .click();
+  const slip = page.getByRole("region", {
+    name: "Payslip preview",
+    exact: true,
+  });
+  await expect(slip).toContainText("BCDEF2345G");
+  await expect(slip).toContainText("00000111222333");
+  await page
+    .getByRole("button", { name: "Generate payslip", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Download PDF", exact: true }),
+  ).toBeVisible();
+  await page.screenshot({
+    path: `test-results/hrms-one-approval-${info.project.name}.png`,
+    fullPage: true,
+  });
+});
+
 test("custom salary drafts can be previewed, saved and printed without employee approval", async ({
   page,
 }, info) => {
   const e = await employee(page);
   await page.goto("/hrms/ctc");
   const form = await choose(page, e);
-  await form.getByLabel("Effective month", { exact: true }).fill("2026-10");
+  await form.getByLabel("Salary starts from", { exact: true }).fill("2026-10");
   await form
     .getByRole("combobox", { name: "Amount means", exact: true })
     .selectOption("monthly_net");
@@ -230,7 +395,7 @@ test("custom salary drafts can be previewed, saved and printed without employee 
     }),
   ).not.toBeChecked();
   await expect(
-    review.getByLabel("Effective month", { exact: true }),
+    review.getByLabel("Salary starts from", { exact: true }),
   ).toHaveValue("2026-11");
   await expect(
     review.getByRole("button", {
@@ -275,7 +440,7 @@ test("CEO confirms short facts, approves custom CTC, and generates individual an
   const e = await employee(page);
   await page.goto("/hrms/ctc");
   const form = await choose(page, e);
-  await form.getByLabel("Effective month", { exact: true }).fill("2026-10");
+  await form.getByLabel("Salary starts from", { exact: true }).fill("2026-10");
   await page.getByText("Company payroll settings", { exact: true }).click();
   const company = page.getByRole("form", {
     name: "Company payroll facts",
@@ -330,27 +495,18 @@ test("CEO confirms short facts, approves custom CTC, and generates individual an
   await expect(
     preview.getByText("Salary breakup ready for approval", { exact: true }),
   ).toBeVisible();
-  await preview
-    .getByRole("checkbox", {
-      name: "I approve this salary breakup, company cost and effective month.",
+  await expect(
+    preview.getByRole("button", {
+      name: "Approve and save salary",
       exact: true,
-    })
-    .check();
-  await form
-    .getByRole("button", { name: "Preview salary breakup", exact: true })
-    .click();
+    }),
+  ).toBeEnabled();
   await expect(
     preview.getByRole("checkbox", {
       name: "I approve this salary breakup, company cost and effective month.",
       exact: true,
     }),
-  ).not.toBeChecked();
-  await preview
-    .getByRole("checkbox", {
-      name: "I approve this salary breakup, company cost and effective month.",
-      exact: true,
-    })
-    .check();
+  ).toHaveCount(0);
   await preview
     .getByRole("button", { name: "Approve and save salary", exact: true })
     .click();
@@ -521,7 +677,7 @@ test("an older automatic setup opens a prefilled draft review instead of a faili
     .getByRole("button", { name: "Preview payslip", exact: true })
     .click();
   await expect(
-    review.getByLabel("Effective month", { exact: true }),
+    review.getByLabel("Salary starts from", { exact: true }),
   ).toHaveValue("2026-11");
 });
 test("employees cannot read drafts, approve pay or change company facts", async ({

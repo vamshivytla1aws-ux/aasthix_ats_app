@@ -68,6 +68,8 @@ export const simpleInputSchema = z
       .object({
         pan: z
           .string()
+          .trim()
+          .toUpperCase()
           .max(10)
           .refine(
             (v) => !v || /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(v),
@@ -80,7 +82,7 @@ export const simpleInputSchema = z
           .refine((v) => !v || /^\d+$/.test(v), "UAN must contain digits.")
           .optional(),
         pfNumber: z.string().max(80).optional(),
-        bankAccountNumber: z.string().max(80).optional(),
+        bankAccountNumber: z.string().trim().max(80).optional(),
       })
       .strict()
       .optional(),

@@ -33,7 +33,7 @@ export async function GET(request: Request) {
   const [employees, templates, policies, taxRules, profiles, history] =
     await Promise.all([
       query(
-        "SELECT id,full_name,employee_code FROM users WHERE COALESCE(is_active,true)=true AND COALESCE(employment_status,'active') NOT IN ('inactive','resigned')" +
+        "SELECT id,full_name,employee_code,joining_date::text FROM users WHERE COALESCE(is_active,true)=true AND COALESCE(employment_status,'active') NOT IN ('inactive','resigned')" +
           (isReportingManager(auth.access)
             ? " AND reporting_manager_user_id=$1"
             : "") +

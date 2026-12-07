@@ -387,6 +387,7 @@ export async function saveCtc(request: CtcRequest, actor: number) {
       quote,
       previewHash: estimate.previewHash,
       approvedBy: actor,
+      pfEnabled: context.profile.pfCovered,
       employeeName: context.employee.full_name,
       employeeCode: context.employee.employee_code,
     };

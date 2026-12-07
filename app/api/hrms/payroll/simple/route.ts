@@ -101,7 +101,29 @@ export async function POST(request: Request) {
         );
         const identity = await loadEmployeeSnapshot(
           id,
-          {},
+          {
+            ...((
+              await query(
+                "SELECT pan,uan_number,pf_number,bank_account_number FROM salary_structures WHERE employee_id=$1 ORDER BY effective_from DESC,id DESC LIMIT 1",
+                [id],
+              )
+            ).rows[0] ?? {}),
+            ...(preview.input.identifiers?.pan === undefined
+              ? {}
+              : { pan: preview.input.identifiers.pan }),
+            ...(preview.input.identifiers?.bankAccountNumber === undefined
+              ? {}
+              : {
+                  bank_account_number:
+                    preview.input.identifiers.bankAccountNumber,
+                }),
+            ...(preview.input.identifiers?.uanNumber === undefined
+              ? {}
+              : { uan_number: preview.input.identifiers.uanNumber }),
+            ...(preview.input.identifiers?.pfNumber === undefined
+              ? {}
+              : { pf_number: preview.input.identifiers.pfNumber }),
+          },
           preview.quote.cost.employeePf === 0 ? false : body.showPfDetails,
         );
         const [year, m] = preview.input.month.split("-").map(Number);

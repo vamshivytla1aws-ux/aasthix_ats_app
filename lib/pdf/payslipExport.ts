@@ -218,8 +218,8 @@ function wrapPersonalText(value: string, font: PDFFont, width: number, size: num
 function personalDetailsLayout(payload: PayslipPdfPayload, s: ScaleBand, font: PDFFont, bold: PDFFont) {
   const leftRows = [
     ["Employee Name", payload.employeeName], ["Designation", payload.designation],
-    ["DOJ", formatDoj(payload.dateOfJoining)], ["Bank A/c", payload.bankAccountNumber],
-    ["PAN", payload.pan], ["UAN", payload.showPfDetails === false ? "" : payload.uanNumber],
+    ["DOJ", formatDoj(payload.dateOfJoining)], ["Bank Account No.", payload.bankAccountNumber || "-"],
+    ["PAN", payload.pan || "-"], ["UAN", payload.showPfDetails === false ? "" : payload.uanNumber],
     ["PF No.", payload.showPfDetails === false ? "" : payload.pfNumber],
     ["Net Pay", inr(payload.netSalary)], ["Salary Month", payload.monthLabel],
     ["Gross Earnings", inr(payload.grossSalary)],

@@ -58,6 +58,8 @@ import { processPayrollItem } from "@/lib/salary/payrollQueue";
 import { GET as statement } from "@/app/api/hrms/ctc/[employeeId]/breakup/route";
 import { GET as revisions } from "@/app/api/payslips/[id]/revisions/route";
 import { unlockPayrollRun } from "@/lib/hrms/payroll";
+import { GET as readMonthStructure } from "@/app/api/salary-structures/[employeeId]/route";
+import { salarySetupProposal } from "@/lib/salary/setupProposal";
 import {
   POST as simplePayroll,
   GET as simpleRead,
@@ -755,6 +757,178 @@ it("keeps legacy and simplified policy modes separate when resolving a later sal
   );
   expect(currentContext.policy.minimumWageCheck).toBe("not_performed");
   expect(currentContext.policy.minimumMonthlyWage).toBeNull();
+});
+it("reviews an earlier month from the approved package and prints PAN/bank in draft and issued PDFs without changing history", async () => {
+  await simplePayroll(
+    request({ action: "company", facts: simpleCompany(), confirmed: true }),
+  );
+  await simplePayroll(
+    request({
+      action: "employee",
+      employeeId: 3,
+      month: "2026-12",
+      confirmed: true,
+      facts: {
+        resident: true,
+        ageBand: "under60",
+        pfMember: false,
+        earlierPayrollComplete: true,
+      },
+    }),
+  );
+  const december = {
+    employeeId: 3,
+    month: "2026-12",
+    basis: "monthly_gross",
+    amount: 15150,
+    pfEnabled: false,
+    identifiers: { pan: "ABCDE1234F", bankAccountNumber: "001234567890" },
+  };
+  const d = await (
+    await simplePayroll(request({ action: "preview", input: december }))
+  ).json();
+  expect(
+    (
+      await simplePayroll(
+        request({
+          action: "approve",
+          input: december,
+          previewHash: d.previewHash,
+          confirmed: true,
+        }),
+      )
+    ).status,
+  ).toBe(200);
+  const decemberDays = { ...days(), employeeId: 3, month: 12, paidDays: 31 };
+  await simplePayroll(
+    request({
+      action: "draft",
+      input: { ...december, month: "2026-05", amount: 15000 },
+    }),
+  );
+  const missing = await readMonthStructure(
+    new Request("http://localhost/api/salary-structures/3?month=2026-05"),
+    { params: { employeeId: "3" } },
+  );
+  expect(missing.status).toBe(404);
+  expect((await missing.json()).nextEffectiveMonth).toBe("2026-12");
+  const saved = await (
+    await simpleRead(
+      new Request("http://localhost/api/hrms/payroll/simple?employeeId=3"),
+    )
+  ).json();
+  const proposal = salarySetupProposal(
+    saved.history,
+    saved.drafts,
+    "2026-05",
+    false,
+  )!;
+  expect(proposal.source).toBe("approved");
+  expect(proposal.input.amount).toBe(15150);
+  const input = {
+    ...proposal.input,
+    employeeId: 3,
+    month: "2026-05",
+    identifiers: { pan: " BCDEF2345G ", bankAccountNumber: " 00000111222333 " },
+  };
+  const parse = createRequire(import.meta.url)("pdf-parse/lib/pdf-parse.js");
+  const draft = await simplePayroll(request({ action: "pdf", input }));
+  expect(draft.status).toBe(200);
+  const text = (await parse(Buffer.from(await draft.arrayBuffer()))).text;
+  expect(text).toContain("BCDEF2345G");
+  expect(text).toContain("00000111222333");
+  const p = await (
+    await simplePayroll(request({ action: "preview", input }))
+  ).json();
+  expect(p.status).toBe("ready");
+  expect(p.quote.selected.net).toBe(15000);
+  expect(
+    (
+      await simplePayroll(
+        request({
+          action: "approve",
+          input,
+          previewHash: p.previewHash,
+          confirmed: true,
+        }),
+      )
+    ).status,
+  ).toBe(200);
+  const mayDays = { ...days(), employeeId: 3, month: 5, paidDays: 31 };
+  const mayPreview = await generateCtcPayslip(
+    { ...mayDays, preview: true },
+    actor(),
+  );
+  expect(mayPreview.status, await mayPreview.clone().text()).toBe(200);
+  const mp = await mayPreview.json();
+  const mayIssued = await generateCtcPayslip(
+    { ...mayDays, previewHash: mp.previewHash },
+    actor(),
+  );
+  expect(mayIssued.status, await mayIssued.clone().text()).toBe(200);
+  const issued = (
+    await state.db.query(
+      "SELECT employee_snapshot,pdf_blob FROM payslips WHERE employee_id=3 AND month=5",
+    )
+  ).rows[0];
+  expect(issued.employee_snapshot).toMatchObject({
+    pan: "BCDEF2345G",
+    bankAccountNumber: "00000111222333",
+  });
+  const issuedText = (await parse(Buffer.from(issued.pdf_blob))).text;
+  expect(issuedText).toContain("BCDEF2345G");
+  expect(issuedText).toContain("00000111222333");
+  if (process.env.HRMS_IDENTITY_QA_PATH)
+    await writeFile(
+      process.env.HRMS_IDENTITY_QA_PATH,
+      Buffer.from(issued.pdf_blob),
+    );
+  const june = await generateCtcPayslip(
+    { ...mayDays, month: 6, paidDays: 30, preview: true },
+    actor(),
+  );
+  expect(june.status).toBe(200);
+  expect((await june.json()).calculation.netMonthlySalary).toBe(15000);
+  expect(
+    (
+      await state.db.query(
+        "SELECT id FROM salary_structures WHERE employee_id=3",
+      )
+    ).rows,
+  ).toHaveLength(2);
+  expect(
+    (
+      await state.db.query(
+        "SELECT id FROM hrms_employee_tax_versions WHERE employee_id=3",
+      )
+    ).rows,
+  ).toHaveLength(1);
+  const dp = await (
+    await generateCtcPayslip({ ...decemberDays, preview: true }, actor())
+  ).json();
+  expect(
+    (
+      await generateCtcPayslip(
+        { ...decemberDays, previewHash: dp.previewHash },
+        actor(),
+      )
+    ).status,
+  ).toBe(200);
+  const original = (
+    await state.db.query(
+      "SELECT pdf_blob FROM payslips WHERE employee_id=3 AND month=12",
+    )
+  ).rows[0].pdf_blob;
+  await simplePayroll(
+    request({ action: "draft", input: { ...input, amount: 18000 } }),
+  );
+  expect(
+    (
+      await state.db.query(
+        "SELECT pdf_blob FROM payslips WHERE employee_id=3 AND month=12",
+      )
+    ).rows[0].pdf_blob,
+  ).toEqual(original);
 });
 it("previews and prints a PF-disabled 15000 take-home with full designation and requested left-hand fields", async () => {
   await state.db.query(

@@ -11,6 +11,7 @@ import {
 import { companyBlockers, type CompanyFacts } from "@/lib/salary/simpleRules";
 import type { previewSimpleSalary } from "@/lib/salary/simpleService";
 import PayrollEmployeePicker from "./PayrollEmployeePicker";
+import { salarySetupProposal } from "@/lib/salary/setupProposal";
 import {
   CompanyFactsForm,
   EmployeeFactsForm,
@@ -25,7 +26,7 @@ type Data = {
     amount: number;
   }[];
   employeeId: number;
-  employees: { id: number; full_name: string }[];
+  employees: { id: number; full_name: string; joining_date?: string | null }[];
   company: { id: number; facts: CompanyFacts } | null;
   canApproveCompany: boolean;
   profiles: any[];
@@ -98,8 +99,7 @@ export default function CtcSetup({
     );
   const [preview, setPreview] = React.useState<Preview | null>(null),
     [busy, setBusy] = React.useState(false),
-    [message, setMessage] = React.useState(""),
-    [confirmed, setConfirmed] = React.useState(false);
+    [message, setMessage] = React.useState("");
   const [identifiers, setIdentifiers] = React.useState<Record<
     string,
     string
@@ -107,13 +107,41 @@ export default function CtcSetup({
   React.useEffect(() => setIdentifiers(null), [employee]);
   const companyRef = React.useRef<HTMLDetailsElement>(null),
     employeeRef = React.useRef<HTMLDetailsElement>(null);
-  const { data, error, isLoading, mutate } = useSWR<Data>(
+  const [freshData, setFreshData] = React.useState<Data | null>(null);
+  const { data, error, isLoading, isValidating, mutate } = useSWR<Data>(
     endpoint + "?employeeId=" + Number(employee || 0),
     dashboardFetcher,
-    { keepPreviousData: true, revalidateOnFocus: false },
+    {
+      keepPreviousData: true,
+      revalidateOnFocus: false,
+      revalidateOnMount: true,
+      dedupingInterval: 0,
+      onSuccess: setFreshData,
+    },
   );
   const employeeLoading =
     isLoading || Boolean(data && data.employeeId !== Number(employee || 0));
+  const monthEdited = React.useRef(Boolean(initialMonth));
+  React.useEffect(() => {
+    if (
+      initialMonth ||
+      monthEdited.current ||
+      employeeLoading ||
+      isValidating ||
+      !freshData ||
+      freshData.employeeId !== Number(employee || 0) ||
+      freshData.history.length
+    )
+      return;
+    const joined = freshData.employees
+      .find((e) => e.id === Number(employee))
+      ?.joining_date?.slice(0, 7);
+    if (
+      joined &&
+      fiscalYear(joined) === fiscalYear(new Date().toISOString().slice(0, 7))
+    )
+      setMonth(joined);
+  }, [initialMonth, employeeLoading, isValidating, freshData, employee]);
   const loadedDraft = React.useRef(false);
   const [draftOrigin, setDraftOrigin] = React.useState("");
   React.useEffect(() => {
@@ -121,29 +149,43 @@ export default function CtcSetup({
       !prefillSavedDraft ||
       loadedDraft.current ||
       employeeLoading ||
-      !data ||
+      isValidating ||
+      !freshData ||
+      freshData.employeeId !== Number(employee || 0) ||
       initialAmount ||
       amount
     )
       return;
     loadedDraft.current = true;
-    const saved = [...data.drafts]
-      .filter((d) => d.input.month <= month)
-      .sort(
-        (a, b) => b.input.month.localeCompare(a.input.month) || b.id - a.id,
-      )[0];
+    const saved = salarySetupProposal(
+      freshData.history,
+      freshData.drafts,
+      month,
+      freshData.profiles.find((p) => p.financial_year === fiscalYear(month))
+        ?.details?.pfCovered,
+    );
     if (!saved) return;
     setBasis(saved.input.basis);
     setAmount(String(saved.input.amount));
     setPfChoice(saved.input.pfEnabled);
-    setIdentifiers((saved.input as any).identifiers ?? null);
+    setIdentifiers(saved.input.identifiers ?? null);
     setDraftOrigin(
-      `Loaded draft #${saved.id} from ${saved.input.month}. Review it for ${month}; it is not an approved salary setup.`,
+      saved.source === "approved"
+        ? `Using the approved package saved from ${saved.sourceMonth}. Review and save it from ${month}; later months reuse the salary until the next saved change.`
+        : `Loaded draft #${saved.id} from ${saved.sourceMonth}. Review it for ${month}.`,
     );
-  }, [prefillSavedDraft, employeeLoading, data, initialAmount, amount, month]);
+  }, [
+    prefillSavedDraft,
+    employee,
+    employeeLoading,
+    isValidating,
+    freshData,
+    initialAmount,
+    amount,
+    month,
+  ]);
   React.useEffect(() => {
     setPreview(null);
-    setConfirmed(false);
     setMessage("");
   }, [employee, month, basis, amount, identifiers, pfChoice]);
   function open(ref: React.RefObject<HTMLDetailsElement>) {
@@ -161,22 +203,34 @@ export default function CtcSetup({
     ...(identifiers ? { identifiers } : {}),
   };
   const openedPreview = React.useRef(false);
+  const autoPreview = React.useRef(act);
+  autoPreview.current = act;
   React.useEffect(() => {
     if (
       !previewOnOpen ||
       openedPreview.current ||
       employeeLoading ||
+      isValidating ||
       error ||
       !Number(employee) ||
-      !Number(amount)
+      !Number(amount) ||
+      (!initialAmount && !draftOrigin)
     )
       return;
     openedPreview.current = true;
-    void act("preview");
-  }, [previewOnOpen, employeeLoading, error, employee, amount]); // eslint-disable-line react-hooks/exhaustive-deps
+    void autoPreview.current("preview");
+  }, [
+    previewOnOpen,
+    employeeLoading,
+    isValidating,
+    error,
+    employee,
+    amount,
+    initialAmount,
+    draftOrigin,
+  ]);
   async function act(action: "preview" | "draft" | "approve") {
     if (action !== "approve") {
-      setConfirmed(false);
       setPreview(null);
     }
     setBusy(true);
@@ -199,7 +253,7 @@ export default function CtcSetup({
         await mutate();
       }
       if (action === "approve") {
-        if (!confirmed || preview?.status !== "ready")
+        if (preview?.status !== "ready")
           throw new Error(
             "Complete the remaining checks and confirm the breakup.",
           );
@@ -309,15 +363,22 @@ export default function CtcSetup({
             />
           </label>
           <label className={UI.label}>
-            Effective month
+            Salary starts from
             <input
               className={UI.input}
               type="month"
               value={month}
-              onChange={(e) => setMonth(e.target.value)}
+              onChange={(e) => {
+                monthEdited.current = true;
+                setMonth(e.target.value);
+              }}
             />
           </label>
         </div>
+        <p className="mt-2 text-sm">
+          This salary applies from the start month until the next saved salary
+          change. Select individual payslip months above.
+        </p>
         <p className="my-3 text-sm">
           {basis === "monthly_gross"
             ? "Employee deductions come out of this monthly amount. Employer costs are shown separately."
@@ -346,15 +407,11 @@ export default function CtcSetup({
           </div>
         </details>
         {employee && !employeeLoading && (
-          <details className="my-3">
-            <summary className="cursor-pointer">
-              Optional payroll identifiers
-            </summary>
-            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <fieldset className="my-3">
+            <legend className="font-medium">Payslip details</legend>
+            <div className="mt-2 grid gap-3 sm:grid-cols-2">
               {Object.entries({
                 pan: ["PAN", history[0]?.pan],
-                uanNumber: ["UAN", history[0]?.uan_number],
-                pfNumber: ["PF number", history[0]?.pf_number],
                 bankAccountNumber: [
                   "Bank account number",
                   history[0]?.bank_account_number,
@@ -365,6 +422,7 @@ export default function CtcSetup({
                   <input
                     className={UI.input}
                     value={identifiers?.[key] ?? prior ?? ""}
+                    placeholder="Not saved"
                     onChange={(e) =>
                       setIdentifiers((old) => ({
                         ...old,
@@ -379,11 +437,35 @@ export default function CtcSetup({
               ))}
             </div>
             <p className="mt-2 text-sm">
-              Clear an optional field explicitly to remove it in the next
-              approved salary revision. Existing documents keep their saved
-              details.
+              These details appear on the preview and generated payslip. Leave
+              blank if unavailable.
             </p>
-          </details>
+            <details className="mt-2">
+              <summary className="cursor-pointer">
+                PF identifiers (optional)
+              </summary>
+              <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                {Object.entries({
+                  uanNumber: ["UAN", history[0]?.uan_number],
+                  pfNumber: ["PF number", history[0]?.pf_number],
+                }).map(([key, [label, prior]]) => (
+                  <label className={UI.label} key={key}>
+                    {label}
+                    <input
+                      className={UI.input}
+                      value={identifiers?.[key] ?? prior ?? ""}
+                      onChange={(e) =>
+                        setIdentifiers((old) => ({
+                          ...old,
+                          [key]: e.target.value,
+                        }))
+                      }
+                    />
+                  </label>
+                ))}
+              </div>
+            </details>
+          </fieldset>
         )}
         <label className="my-3 flex items-center gap-2 text-sm">
           <input
@@ -391,7 +473,7 @@ export default function CtcSetup({
             disabled={busy || employeeLoading}
             checked={
               pfChoice ??
-              data?.profiles?.[0]?.details?.pfCovered ??
+              profile?.details?.pfCovered ??
               data?.company?.facts.pfRegistered ??
               true
             }
@@ -561,9 +643,8 @@ export default function CtcSetup({
                 Complete these before approving payroll
               </h4>
               <p className="my-2 text-sm">
-                1. Save company settings for {month}. 2. Confirm this employee’s
-                details. 3. Preview again, approve and save the salary. Then use
-                Generate payslip in the employee’s Salary &amp; Payslips tab.
+                Only the items below are still needed. Completed settings are
+                kept when you change the payslip month.
               </p>
               <ul className="list-disc pl-5">
                 {preview.pending.map((p) => (
@@ -571,14 +652,18 @@ export default function CtcSetup({
                 ))}
               </ul>
               <div className="my-3 flex flex-wrap gap-3">
-                {data.canApproveCompany && (
-                  <button
-                    className={UI.secondaryButton}
-                    onClick={() => open(companyRef)}
-                  >
-                    Company payroll settings
-                  </button>
-                )}
+                {data.canApproveCompany &&
+                  (companyChecksPending.length > 0 ||
+                    preview.pending.some((p) =>
+                      p.toLowerCase().includes("company payroll settings"),
+                    )) && (
+                    <button
+                      className={UI.secondaryButton}
+                      onClick={() => open(companyRef)}
+                    >
+                      Company payroll settings
+                    </button>
+                  )}
                 <button
                   className={UI.secondaryButton}
                   onClick={() => open(employeeRef)}
@@ -588,38 +673,33 @@ export default function CtcSetup({
               </div>
             </div>
           )}
-          {preview.assumptions.map((a) => (
-            <p key={a} className="mt-2 text-sm">
-              {a}
+          <details className="mt-3">
+            <summary className="cursor-pointer text-sm">
+              Calculation details
+            </summary>
+            {preview.assumptions.map((a) => (
+              <p key={a} className="mt-2 text-sm">
+                {a}
+              </p>
+            ))}
+          </details>
+          <p className="my-3 text-sm">
+            Approving saves this salary from {month}. Following months use it
+            until the next saved salary change.
+          </p>
+          <button
+            className={UI.primaryButton}
+            disabled={busy || preview.status !== "ready"}
+            onClick={() => void act("approve")}
+          >
+            {busy ? "Saving…" : "Approve and save salary"}
+          </button>
+          {preview.status !== "ready" && (
+            <p className="mt-2 text-sm">
+              Complete the listed item, then the salary preview updates for
+              approval.
             </p>
-          ))}
-          {
-            <>
-              <label className="my-3 flex gap-2">
-                <input
-                  type="checkbox"
-                  checked={confirmed}
-                  disabled={busy || preview.status !== "ready"}
-                  onChange={(e) => setConfirmed(e.target.checked)}
-                />
-                I approve this salary breakup, company cost and effective month.
-              </label>
-              <button
-                className={UI.primaryButton}
-                disabled={busy || !confirmed || preview.status !== "ready"}
-                onClick={() => void act("approve")}
-              >
-                Approve and save salary
-              </button>
-              {preview.status !== "ready" && (
-                <p className="mt-2 text-sm" role="status">
-                  Approval is not ready. Complete the listed payroll checks
-                  above, then preview again. Saving a draft does not approve
-                  salary or issue a payslip.
-                </p>
-              )}
-            </>
-          }
+          )}
         </section>
       )}
       {!preview && (
@@ -629,8 +709,13 @@ export default function CtcSetup({
             Preview the breakup, complete any listed payroll checks and confirm
             the salary. Saving a draft alone does not enable final issuance.
           </p>
-          <button type="button" className={UI.primaryButton} disabled>
-            Approve and save salary
+          <button
+            type="button"
+            className={UI.primaryButton}
+            disabled={busy || employeeLoading || !employee || !Number(amount)}
+            onClick={() => void act("preview")}
+          >
+            Preview salary to approve
           </button>
         </section>
       )}
@@ -722,6 +807,12 @@ export default function CtcSetup({
                 setPreview(null);
                 setMessage("Employee details saved. Preview the salary again.");
                 await mutate();
+                if (Number(amount) > 0) {
+                  await act("preview");
+                  setMessage(
+                    "Employee details saved. Review the updated salary and select Approve and save salary.",
+                  );
+                }
               }}
             />
           </details>
