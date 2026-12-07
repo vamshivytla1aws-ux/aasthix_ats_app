@@ -81,6 +81,10 @@ describe("core HRMS with PostgreSQL storage and numbered migrations", () => {
 
   it("generates the agreed payments and keeps historical employee details and PDF bytes after later edits", async () => {
     await salary();
+    const draft = await generate(request({employeeId:state.employeeId,year:2026,month:5,paidDays:14,lopDays:1,actualNetPaid:60598,preview:true}));
+    expect(draft.status).toBe(200);
+    expect((await draft.json()).calculation).toMatchObject({payable_days:13,netMonthlySalary:60598});
+    expect((await state.db.query("SELECT * FROM payslips WHERE employee_id=$1",[state.employeeId])).rows).toHaveLength(0);
     let originalId = 0;
     for (const [month, paidDays, lopDays, actualNetPaid, expected] of [[5, 14, 1, 60598, 60598], [6, 30, 0, undefined, 134183], [7, 31, 1, undefined, 129854], [8, 31, 0, undefined, 134183], [10, 31, 0, undefined, 134183], [11, 30, 0, undefined, 134183]]) {
       const response = await generate(request({ employeeId: state.employeeId, year: 2026, month, paidDays, lopDays, actualNetPaid }));

@@ -57,7 +57,7 @@ export async function GET(request: Request) {
         : Promise.resolve({ rows: [] }),
       employeeId
         ? query(
-            "SELECT id,effective_from::text,ctc_annual,payroll_package,pan,uan_number,pf_number,bank_account_number FROM salary_structures WHERE employee_id=$1 ORDER BY effective_from DESC,id DESC",
+            "SELECT id,effective_from::text,ctc_annual,payroll_package,agreed_breakup,package_review,pan,uan_number,pf_number,bank_account_number FROM salary_structures WHERE employee_id=$1 ORDER BY effective_from DESC,id DESC",
             [employeeId],
           )
         : Promise.resolve({ rows: [] }),

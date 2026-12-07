@@ -196,28 +196,33 @@ test("CEO confirms short facts, approves custom CTC, and generates individual an
   await expect(page.getByLabel("Salary month", { exact: true })).toHaveValue(
     "2026-10",
   );
-  const input = {
-    employeeId: e.id,
-    year: 2026,
-    month: 10,
-    paidDays: 31,
-    lopDays: 0,
-    daysConfirmed: true,
-  };
-  const calc = await (
-    await page.request.post("/api/payslips/generate", {
-      data: { ...input, preview: true },
-    })
-  ).json();
-  expect(
-    net
-      ? calc.calculation.netMonthlySalary
-      : calc.calculation.summary.ctcAnnual,
-  ).toBe(amount);
-  const generated = await page.request.post("/api/payslips/generate", {
-    data: { ...input, previewHash: calc.previewHash },
+  await page
+    .getByRole("button", { name: "Preview payslip", exact: true })
+    .click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Confirm the eligible" }),
+  ).toContainText("Confirm the eligible");
+  await page
+    .getByLabel(
+      "I confirm these eligible and absent days. Missing attendance has not been treated as absence.",
+    )
+    .check();
+  await page
+    .getByRole("button", { name: "Preview payslip", exact: true })
+    .click();
+  const slipPreview = page.getByRole("region", {
+    name: "Payslip preview",
+    exact: true,
   });
-  expect(generated.ok(), await generated.text()).toBe(true);
+  await expect(slipPreview).toBeVisible();
+  await expect(slipPreview).toContainText(e.name);
+  await page
+    .getByRole("button", { name: "Generate payslip", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Download PDF", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: /Close$/ }).click();
   await page.goto("/hrms/payroll");
   const batch = page.getByRole("region", {
     name: "Review and generate selected payslips",
@@ -247,6 +252,63 @@ test("CEO confirms short facts, approves custom CTC, and generates individual an
       () => document.documentElement.scrollWidth <= window.innerWidth + 1,
     ),
   ).toBe(true);
+});
+
+test("an older automatic setup opens a prefilled draft review instead of a failing generate action", async ({
+  page,
+}) => {
+  const e = await employee(page);
+  // Simulate the shape of an existing pre-review salary row; no legacy payroll is posted.
+  await page.route(
+    `**/api/salary-structures/${e.id}?month=*`,
+    async (route) => {
+      await route.fulfill({
+        json: {
+          structure: {
+            id: 987654,
+            employee_id: e.id,
+            ctc_annual: "180000",
+            effective_from: "2026-10-01",
+            tax_regime: "new_regime",
+            pf_enabled: true,
+            employee_pf_enabled: true,
+            employer_pf_included_in_ctc: true,
+            agreed_breakup: null,
+            package_review: null,
+            payroll_package: null,
+          },
+        },
+      });
+    },
+  );
+  await page.goto(`/hrms/employees/${e.id}?tab=salary&salaryMonth=2026-10`);
+  await expect(
+    page.getByText(
+      "This older automatic setup has not been reviewed for payroll.",
+      { exact: false },
+    ),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Preview payslip", exact: true })
+    .click();
+  const review = page.getByRole("region", {
+    name: "Review saved salary",
+    exact: true,
+  });
+  await expect(review.getByLabel("Amount (₹)", { exact: true })).toHaveValue(
+    "180000",
+  );
+  await expect(
+    review.getByRole("region", { name: "Salary preview", exact: true }),
+  ).toContainText("Indicative salary preview");
+  await review.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Review salary to generate", exact: true })
+    .click();
+  await expect(review).toBeVisible();
+  await expect(review.getByLabel("Amount (₹)", { exact: true })).toHaveValue(
+    "180000",
+  );
 });
 test("employees cannot read drafts, approve pay or change company facts", async ({
   page,

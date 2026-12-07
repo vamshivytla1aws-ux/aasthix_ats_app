@@ -34,6 +34,8 @@ type Data = {
     effective_from: string;
     ctc_annual: string;
     payroll_package: any;
+    agreed_breakup?: unknown;
+    package_review?: unknown;
     pan?: string;
     uan_number?: string;
     pf_number?: string;
@@ -61,18 +63,26 @@ export default function CtcSetup({
   initialMonth,
   onDone,
   onCancel,
+  initialAmount,
+  previewOnOpen = false,
 }: {
   employeeId?: number;
   initialMonth?: string;
   onDone?: () => void;
   onCancel?: () => void;
+  initialAmount?: number;
+  previewOnOpen?: boolean;
 }) {
   const [employee, setEmployee] = React.useState(String(fixedEmployee || ""));
   const [month, setMonth] = React.useState(
     initialMonth || new Date().toISOString().slice(0, 7),
   );
-  const [basis, setBasis] = React.useState<PackageBasis>("monthly_gross"),
-    [amount, setAmount] = React.useState("");
+  const [basis, setBasis] = React.useState<PackageBasis>(
+      initialAmount ? "annual_ctc" : "monthly_gross",
+    ),
+    [amount, setAmount] = React.useState(
+      initialAmount ? String(initialAmount) : "",
+    );
   const [preview, setPreview] = React.useState<Preview | null>(null),
     [busy, setBusy] = React.useState(false),
     [message, setMessage] = React.useState(""),
@@ -109,6 +119,20 @@ export default function CtcSetup({
     amount: Number(amount),
     ...(identifiers ? { identifiers } : {}),
   };
+  const openedPreview = React.useRef(false);
+  React.useEffect(() => {
+    if (
+      !previewOnOpen ||
+      openedPreview.current ||
+      employeeLoading ||
+      error ||
+      !Number(employee) ||
+      !Number(amount)
+    )
+      return;
+    openedPreview.current = true;
+    void act("preview");
+  }, [previewOnOpen, employeeLoading, error, employee, amount]); // eslint-disable-line react-hooks/exhaustive-deps
   async function act(action: "preview" | "draft" | "approve") {
     if (action !== "approve") {
       setConfirmed(false);
@@ -504,7 +528,7 @@ export default function CtcSetup({
       {employee && !employeeLoading && (
         <>
           <section className={UI.card} aria-label="Saved salary history">
-            <h3 className="font-semibold">Approved salary packages</h3>
+            <h3 className="font-semibold">Saved salary packages</h3>
             {!history.length && (
               <p>No salary package saved yet. You can save a draft above.</p>
             )}
@@ -513,6 +537,10 @@ export default function CtcSetup({
                 <span>
                   {h.effective_from}: {currency(Number(h.ctc_annual))} annual
                   CTC
+                  {!h.payroll_package &&
+                    !h.agreed_breakup &&
+                    !h.package_review &&
+                    " · Needs review before issue"}
                 </span>
                 {h.payroll_package && (
                   <a
@@ -526,7 +554,9 @@ export default function CtcSetup({
                   className="underline"
                   href={`/hrms/employees/${employee}?tab=salary&salaryMonth=${h.effective_from.slice(0, 7)}`}
                 >
-                  Generate payslip
+                  {h.payroll_package || h.agreed_breakup || h.package_review
+                    ? "Generate payslip"
+                    : "Review salary & payslips"}
                 </a>
               </div>
             ))}

@@ -189,7 +189,7 @@ export async function generatePayslipForAccess(
       );
 
     const payrollRun = await getPayrollRunByMonthYear(month, year);
-    if ((payrollRun?.status === "locked" || payrollRun?.status === "approved")) {
+    if (payrollRun?.status === "locked" || payrollRun?.status === "approved") {
       return NextResponse.json(
         {
           operation_status: "blocked",
@@ -365,6 +365,7 @@ export async function generatePayslipForAccess(
           totalMonthlyDeductions: totalDeductionsWithLop,
           netMonthlySalary: netWithLop,
           netSalaryInWords: netSalaryWords,
+          payable_days: paidDaysResolved - totalLopDays,
         },
       });
 
