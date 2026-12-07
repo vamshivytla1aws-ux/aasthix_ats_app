@@ -309,6 +309,20 @@ test("an older automatic setup opens a prefilled draft review instead of a faili
   await expect(review.getByLabel("Amount (₹)", { exact: true })).toHaveValue(
     "180000",
   );
+  const salaryMonth = page.getByLabel("Salary month", { exact: true });
+  await expect(salaryMonth).toBeEnabled();
+  await salaryMonth.fill("2026-11");
+  await expect(salaryMonth).toHaveValue("2026-11");
+  await expect(review).toHaveCount(0);
+  await expect(
+    page.getByLabel("Eligible days before absence", { exact: true }),
+  ).toHaveValue("30");
+  await page
+    .getByRole("button", { name: "Preview payslip", exact: true })
+    .click();
+  await expect(
+    review.getByLabel("Effective month", { exact: true }),
+  ).toHaveValue("2026-11");
 });
 test("employees cannot read drafts, approve pay or change company facts", async ({
   page,

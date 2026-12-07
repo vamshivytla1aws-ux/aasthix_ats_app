@@ -258,6 +258,8 @@ export default function Employee360SalaryTab({
   }
 
   function selectMonth(month: string) {
+    setReviewPackage(false);
+    setReviewPreview(false);
     const value = month ? `${month}-01` : "";
     const days = String(getMonthDaysFromDateString(value));
     setSalaryMonth(value);
@@ -639,7 +641,7 @@ export default function Employee360SalaryTab({
             <input
               type="month"
               className={UI.input}
-              disabled={busy || reviewPackage}
+              disabled={busy}
               value={salaryMonth.slice(0, 7)}
               onChange={(e) => selectMonth(e.target.value)}
             />
