@@ -19,10 +19,19 @@ export async function navigateAfterAuthSession(): Promise<void> {
       permissions?: Record<string, boolean>;
     };
     const role = (me.user?.role || "user").toLowerCase();
-    // Employee sessions always start in their self-service home.
-    if (role === "employee") { window.location.assign("/hrms"); return; }
-    if (next && next.startsWith("/") && !next.startsWith("//") && !next.includes("\\")) {
-      window.location.assign(next); return;
+    const isSafeNext = Boolean(next && next.startsWith("/") && !next.startsWith("//") && !next.includes("\\"));
+    // Employee sessions always start in their self-service home, except when signing into the standalone chat app.
+    if (role === "employee") {
+      if (isSafeNext && next!.startsWith("/chat-app")) {
+        window.location.assign(next!);
+        return;
+      }
+      window.location.assign("/hrms");
+      return;
+    }
+    if (isSafeNext) {
+      window.location.assign(next!);
+      return;
     }
     const path = resolveDefaultLandingPath(role, me.permissions || {});
     window.location.assign(path);

@@ -11,7 +11,7 @@ const WINDOW_STATE_KEY = "window-state";
 const SETTINGS_KEY = "desktop-settings";
 const HEALTH_PATH = "/api/desktop/health";
 const UPDATE_CHECK_INTERVAL_MS = 1000 * 60 * 30;
-const IN_APP_PATH_PREFIXES = ["/chat-app", "/login", "/signup", "/invite/accept", "/api", "/_next", "/uploads", "/favicon.ico"];
+const IN_APP_PATH_PREFIXES = ["/chat-app", "/login", "/employee/login", "/signup", "/invite/accept", "/api", "/_next", "/uploads", "/favicon.ico"];
 
 function isAllowedInAppUrl(url) {
   try {
@@ -90,12 +90,10 @@ function iconPath() {
   return icoPath;
 }
 
-function createTray() {
-  const icon = nativeImage.createFromPath(iconPath());
-  tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon);
-  tray.setToolTip(APP_NAME);
+function refreshTrayMenu() {
+  if (!tray) return;
   const contextMenu = Menu.buildFromTemplate([
-    { label: "Open ATS", click: () => showMainWindow() },
+    { label: "Open Aasthix Chat", click: () => showMainWindow() },
     { type: "separator" },
     {
       label: "Launch at login",
@@ -105,6 +103,7 @@ function createTray() {
         const settings = getSettings();
         safeStore().set(SETTINGS_KEY, { ...settings, launchAtLogin: item.checked });
         applyLaunchAtLogin();
+        refreshTrayMenu();
       },
     },
     {
@@ -114,12 +113,20 @@ function createTray() {
       click: (item) => {
         const settings = getSettings();
         safeStore().set(SETTINGS_KEY, { ...settings, minimizeToTray: item.checked });
+        refreshTrayMenu();
       },
     },
     { type: "separator" },
     { label: "Quit", click: () => quitApp() },
   ]);
   tray.setContextMenu(contextMenu);
+}
+
+function createTray() {
+  const icon = nativeImage.createFromPath(iconPath());
+  tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon);
+  tray.setToolTip(APP_NAME);
+  refreshTrayMenu();
   tray.on("double-click", () => showMainWindow());
 }
 
@@ -216,7 +223,14 @@ function createMainWindow() {
     title: APP_NAME,
     icon,
     show: false,
-    backgroundColor: "#0f172a",
+    autoHideMenuBar: true,
+    titleBarStyle: "hidden",
+    titleBarOverlay: {
+      color: "#0f141c",
+      symbolColor: "#94a3b8",
+      height: 44,
+    },
+    backgroundColor: "#0f141c",
     webPreferences: {
       preload,
       contextIsolation: true,
@@ -281,9 +295,9 @@ function quitApp() {
 function createAppMenu() {
   const template = [
     {
-      label: "ATS",
+      label: "Aasthix Chat",
       submenu: [
-        { label: "Open ATS", click: () => showMainWindow() },
+        { label: "Open Aasthix Chat", click: () => showMainWindow() },
         { label: "Reload", click: () => mainWindow && mainWindow.webContents.reload() },
         {
           label: "Check for updates",
@@ -321,12 +335,58 @@ ipcMain.handle("desktop:setLaunchAtLogin", (_evt, enabled) => {
   const settings = getSettings();
   safeStore().set(SETTINGS_KEY, { ...settings, launchAtLogin: !!enabled });
   applyLaunchAtLogin();
+  refreshTrayMenu();
+  return { ok: true };
+});
+
+ipcMain.handle("desktop:setMinimizeToTray", (_evt, enabled) => {
+  const settings = getSettings();
+  safeStore().set(SETTINGS_KEY, { ...settings, minimizeToTray: !!enabled });
+  refreshTrayMenu();
+  return { ok: true };
+});
+
+ipcMain.handle("desktop:setUnreadCount", (_evt, rawCount) => {
+  const count = Math.max(0, Number(rawCount) || 0);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setTitle(count > 0 ? `(${count}) ${APP_NAME}` : APP_NAME);
+  }
+  if (tray) {
+    tray.setToolTip(count > 0 ? `${APP_NAME} (${count} unread)` : APP_NAME);
+  }
+  try {
+    if (typeof app.setBadgeCount === "function") {
+      app.setBadgeCount(count);
+    }
+  } catch {}
+  return { ok: true };
+});
+
+ipcMain.handle("desktop:setTheme", (_evt, theme) => {
+  const isDark = theme !== "light";
+  if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setTitleBarOverlay === "function") {
+    try {
+      mainWindow.setTitleBarOverlay({
+        color: isDark ? "#0f141c" : "#f4f3ee",
+        symbolColor: isDark ? "#94a3b8" : "#475569",
+        height: 44,
+      });
+    } catch {}
+  }
   return { ok: true };
 });
 
 ipcMain.handle("desktop:notify", (_evt, payload) => {
   if (!payload || !payload.title) return { ok: false };
-  new Notification({ title: payload.title, body: payload.body || "" }).show();
+  const notification = new Notification({ title: payload.title, body: payload.body || "" });
+  notification.on("click", () => {
+    showMainWindow();
+    const conversationId = Number(payload.conversationId || 0);
+    if (conversationId > 0 && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("desktop:openConversation", conversationId);
+    }
+  });
+  notification.show();
   return { ok: true };
 });
 

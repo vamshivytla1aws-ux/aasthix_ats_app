@@ -10,6 +10,13 @@ import Toast, { type ToastTone } from "@/components/Toast";
 import { apiFetchJson, ApiError } from "@/lib/apiClient";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { callStateReducer, type CallUiState } from "@/lib/chat/callStateReducer";
+import DesktopTitlebar from "@/components/chat/DesktopTitlebar";
+import ChatAppRail from "@/components/chat/ChatAppRail";
+import {
+  getDesktopBridge,
+  isDesktopAppEnvironment,
+  sendChatDesktopNotification,
+} from "@/lib/chat/desktopBridge";
 import { DateTimePicker } from "@/components/ui/DateTimeFields";
 import { CHAT_UI_V2_ENABLED } from "@/lib/featureFlags";
 import styles from "./chat-v2.module.css";
@@ -621,7 +628,9 @@ export default function ChatPage() {
   const [showTempChatModal, setShowTempChatModal] = useState(false);
   const [toast, setToast] = useState<{ message: string; tone: ToastTone } | null>(null);
   const [desktopFullscreenFit, setDesktopFullscreenFit] = useState(false);
+  const [chatTheme, setChatTheme] = useState<"dark" | "light">("dark");
   const [ringVolume, setRingVolume] = useState(0.85);
+  const sidebarSearchRef = useRef<HTMLInputElement | null>(null);
   const globalUnreadSnapshotRef = useRef<Map<number, { unread: number; lastMessageId: number }>>(new Map());
   const lastGlobalDesktopNotifiedRef = useRef<number>(0);
   const pendingConversationRefreshRef = useRef<number | null>(null);
@@ -637,6 +646,37 @@ export default function ChatPage() {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    const savedTheme = window.localStorage.getItem("ats_chat_theme");
+    const initialTheme: "dark" | "light" = savedTheme === "light" ? "light" : "dark";
+    setChatTheme(initialTheme);
+    void getDesktopBridge()?.setTheme?.(initialTheme);
+  }, []);
+
+  const toggleChatTheme = useCallback(() => {
+    setChatTheme((prev) => {
+      const next: "dark" | "light" = prev === "dark" ? "light" : "dark";
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem("ats_chat_theme", next);
+      }
+      void getDesktopBridge()?.setTheme?.(next);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        sidebarSearchRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
     const raw = window.localStorage.getItem("ats_chat_ring_volume");
     if (!raw) return;
     const parsed = Number(raw);
@@ -648,7 +688,7 @@ export default function ChatPage() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
-      const parsed = JSON.parse(window.localStorage.getItem("ats_chat_ui_preferences") || "{}");
+      const parsed = JSON.parse(window.location ? window.localStorage.getItem("ats_chat_ui_preferences") || "{}" : "{}");
       setFavoriteConversationIds(Array.isArray(parsed.favoriteConversationIds) ? parsed.favoriteConversationIds.filter(Number.isFinite) : []);
       setFavoritesCollapsed(Boolean(parsed.favoritesCollapsed));
       setRecentCollapsed(Boolean(parsed.recentCollapsed));
@@ -664,7 +704,7 @@ export default function ChatPage() {
   }, [favoriteConversationIds, favoritesCollapsed, recentCollapsed]);
 
   useEffect(() => {
-    setDesktopFullscreenFit(typeof window !== "undefined" && Boolean((window as any).atsDesktop));
+    setDesktopFullscreenFit(isDesktopAppEnvironment());
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
       const conv = Number(params.get("conversation") || "0");
@@ -672,6 +712,13 @@ export default function ChatPage() {
       setQueryConversationId(Number.isFinite(conv) && conv > 0 ? conv : null);
       setQueryRoomId(Number.isFinite(room) && room > 0 ? room : null);
     }
+    const bridge = getDesktopBridge();
+    if (!bridge?.onOpenConversation) return;
+    return bridge.onOpenConversation((conversationId) => {
+      if (Number.isFinite(conversationId) && conversationId > 0) {
+        setActiveConvId(conversationId);
+      }
+    });
   }, []);
 
   const { data: convData, mutate: mutateConvs } = useSWR<{ conversations: Conversation[] }>(
@@ -828,6 +875,16 @@ export default function ChatPage() {
   const unreadTotal = useMemo(() => conversations.reduce((sum, conv) => sum + (conv.unread_count ?? 0), 0), [conversations]);
 
   useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (bridge?.setUnreadCount) {
+      void bridge.setUnreadCount(unreadTotal).catch(() => {});
+    }
+    if (desktopFullscreenFit && typeof document !== "undefined") {
+      document.title = unreadTotal > 0 ? `(${unreadTotal}) Aasthix chat` : "Aasthix chat";
+    }
+  }, [unreadTotal, desktopFullscreenFit]);
+
+  useEffect(() => {
     const next = new Map<number, { unread: number; lastMessageId: number }>();
     let notificationCandidate: Conversation | null = null;
     for (const conv of conversations) {
@@ -856,31 +913,16 @@ export default function ChatPage() {
       if (
         (globalPrefData?.user?.desktop_toast ?? true) &&
         latestMessageId > 0 &&
-        latestMessageId !== lastGlobalDesktopNotifiedRef.current &&
-        typeof window !== "undefined" &&
-        "Notification" in window
+        latestMessageId !== lastGlobalDesktopNotifiedRef.current
       ) {
-        const notify = () => {
-          try {
-            return new Notification(convLabel(notificationCandidate as Conversation, currentUserId), {
-              body: notificationCandidate?.last_message?.content?.slice(0, 140) || "New message",
-              tag: `chat-sidebar-msg-${notificationCandidate?.id}-${latestMessageId}`,
-            });
-          } catch {
-            return null;
-          }
-        };
-        if (Notification.permission === "granted") {
-          notify();
-          lastGlobalDesktopNotifiedRef.current = latestMessageId;
-        } else if (Notification.permission === "default") {
-          void Notification.requestPermission().then((permission) => {
-            if (permission === "granted") {
-              notify();
-              lastGlobalDesktopNotifiedRef.current = latestMessageId;
-            }
-          });
-        }
+        lastGlobalDesktopNotifiedRef.current = latestMessageId;
+        void sendChatDesktopNotification({
+          title: convLabel(notificationCandidate, currentUserId),
+          body: notificationCandidate.last_message?.content?.slice(0, 140) || "New message",
+          tag: `chat-sidebar-msg-${notificationCandidate.id}-${latestMessageId}`,
+          conversationId: notificationCandidate.id,
+          onSelectConversation: setActiveConvId,
+        });
       }
     }
 
@@ -890,8 +932,26 @@ export default function ChatPage() {
   return (
     <ChatPageBoundary>
       <AccessGate permissionKey="chat.view">
-      <div className={CHAT_UI_V2_ENABLED ? styles.page : undefined}>
-      <div className={[CHAT_UI_V2_ENABLED ? styles.shell : "font-['Sora','Manrope','Inter','Segoe_UI',sans-serif] flex overflow-hidden bg-[#0a0f1f]", desktopFullscreenFit ? "h-[calc(100vh-2px)] rounded-none border-0 shadow-none" : "h-[calc(100vh-7rem)]"].join(" ")}>
+      <div className={CHAT_UI_V2_ENABLED ? styles.page : undefined} data-chat-theme={chatTheme}>
+      {desktopFullscreenFit ? (
+        <DesktopTitlebar
+          theme={chatTheme}
+          onToggleTheme={toggleChatTheme}
+          onFocusSearch={() => sidebarSearchRef.current?.focus()}
+          unreadTotal={unreadTotal}
+        />
+      ) : null}
+      <div className={[CHAT_UI_V2_ENABLED ? styles.shell : "font-['Sora','Manrope','Inter','Segoe_UI',sans-serif] flex overflow-hidden bg-[#0a0f1f]", desktopFullscreenFit ? "h-[calc(100vh-44px)] rounded-none border-0 shadow-none" : "h-[calc(100vh-7rem)]"].join(" ")}>
+        {desktopFullscreenFit ? (
+          <ChatAppRail
+            activeFilter={conversationFilter}
+            onSelectFilter={setConversationFilter}
+            onOpenCalendar={() => setShowQuickCalendar(true)}
+            unreadTotal={unreadTotal}
+            theme={chatTheme}
+            onToggleTheme={toggleChatTheme}
+          />
+        ) : null}
         <aside
           className={[
             CHAT_UI_V2_ENABLED ? styles.sidebar : "w-80 shrink-0 border-r border-slate-700 bg-[#1f2430] text-slate-100",
@@ -907,7 +967,8 @@ export default function ChatPage() {
               {unreadTotal > 0 ? (
                 <span className="rounded-full bg-[var(--chat-primary)] px-2 py-0.5 text-[11px] font-bold text-white">{unreadTotal}</span>
               ) : null}
-              <div className="relative ml-auto">
+              <div className="ml-auto flex items-center gap-1.5">
+                <div className="relative">
                 <button
                   type="button"
                   onClick={() => setShowComposeMenu((v) => !v)}
@@ -963,11 +1024,13 @@ export default function ChatPage() {
                     </button>
                   </div>
                 ) : null}
+                </div>
               </div>
             </div>
             <div className="relative mt-3">
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--chat-muted)]" />
               <input
+                ref={sidebarSearchRef}
                 value={sidebarSearch}
                 onChange={(e) => setSidebarSearch(e.target.value)}
                 placeholder="Search conversations"
@@ -1544,28 +1607,14 @@ function ChatWorkspace({
     }
     if (previous > 0 && (prefData?.user?.desktop_toast ?? true) && !conversationMuted && isIncoming) {
       const latestMessageId = Number(latestMessage?.id || 0);
-      if (latestMessageId > 0 && latestMessageId !== lastDesktopNotifiedMessageIdRef.current && typeof window !== "undefined" && "Notification" in window) {
-        const notify = () => {
-          try {
-            return new Notification(convLabel(conversation, currentUserId), {
-              body: latestMessage?.content?.slice(0, 140) || "New message",
-              tag: `chat-msg-${conversation.id}-${latestMessageId}`,
-            });
-          } catch {
-            return null;
-          }
-        };
-        if (Notification.permission === "granted") {
-          notify();
-          lastDesktopNotifiedMessageIdRef.current = latestMessageId;
-        } else if (Notification.permission === "default") {
-          void Notification.requestPermission().then((permission) => {
-            if (permission === "granted") {
-              notify();
-              lastDesktopNotifiedMessageIdRef.current = latestMessageId;
-            }
-          });
-        }
+      if (latestMessageId > 0 && latestMessageId !== lastDesktopNotifiedMessageIdRef.current) {
+        lastDesktopNotifiedMessageIdRef.current = latestMessageId;
+        void sendChatDesktopNotification({
+          title: convLabel(conversation, currentUserId),
+          body: latestMessage?.content?.slice(0, 140) || "New message",
+          tag: `chat-msg-${conversation.id}-${latestMessageId}`,
+          conversationId: conversation.id,
+        });
       }
     }
     lastSeenMessageIdRef.current = latestId;
