@@ -382,6 +382,65 @@ it("prevents employees and view-only users from direct mutation or posting", asy
   };
   expect((await api({ action: "entry", ...entry() })).status).toBe(403);
   expect((await api({ action: "settings", note: "test" })).status).toBe(403);
+  expect((await api({ action: "import_original_history" })).status).toBe(403);
+});
+it("imports original history without deduplicating, editing, or posting source rows", async () => {
+  const originals = [101, 102].map((id) => ({
+    id,
+    tx_id: `source-${id}`,
+    kind: "partner_investment",
+    tx_date: "2026-05-01",
+    description: "Repeated entry / keep  spaces",
+    category: "General",
+    currency: "INR",
+    total_minor: 123456,
+    partner_id: 1,
+    payments_json: [{ partnerId: 1, amountMinor: 123456 }],
+    shares_json: [{ partnerId: 1, amountMinor: 123456 }],
+    metadata_json: { originalReference: "00123" },
+  }));
+  for (const row of originals) {
+    await state.db.query(
+      "INSERT INTO finance_source_archive(workspace_id,source_table,source_id,original) VALUES(1,'finance_transactions',$1,$2::jsonb)",
+      [row.id, JSON.stringify(row)],
+    );
+    await state.db.query(
+      "INSERT INTO finance_migration_reviews(workspace_id,source_id,reason,source_hash) VALUES(1,$1,'Review',$2)",
+      [row.id, row.tx_id],
+    );
+  }
+  const action = { action: "import_original_history" };
+  const first = await api(action);
+  expect(first.status).toBe(200);
+  const result = await first.json();
+  expect(result).toMatchObject({
+    rowCount: 2,
+    firstDate: "2026-05-01",
+    lastDate: "2026-05-01",
+  });
+  expect(await (await api(action)).json()).toEqual(result);
+
+  const data = await readBooks(1, period);
+  expect(data.config.settings.originalHistoryImport).toEqual(result);
+  expect(data.unresolved).toBe(2);
+  expect(data.lines).toHaveLength(0);
+  expect(data.legacyTotals?.investedMinor).toBe(246912);
+  const exported = await GET(
+    new Request("http://localhost/test?report=original-history&export=json"),
+  );
+  expect(exported.status).toBe(200);
+  expect(await exported.json()).toEqual(originals);
+  const backup = await exportBookBackup(1);
+  expect(
+    backup.tables.finance_source_archive
+      .filter((row) => row.source_table === "finance_transactions")
+      .map((row) => row.original),
+  ).toEqual(originals);
+  expect(
+    backup.tables.finance_book_audit.filter(
+      (row) => row.action === action.action,
+    ),
+  ).toHaveLength(1);
 });
 it("exports long statements across PDF pages with matching totals and safe CSV cells", async () => {
   for (let i = 0; i < 40; i++)

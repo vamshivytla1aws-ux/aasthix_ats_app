@@ -113,7 +113,12 @@ export async function POST(request: Request) {
     const workspace = (await getWorkspace()).id,
       actor = auth.access.user_id,
       owner = auth.access.role === "workspace_owner";
-    if (["initialize", "settings"].includes(input.action) && !owner)
+    if (
+      ["initialize", "settings", "import_original_history"].includes(
+        input.action,
+      ) &&
+      !owner
+    )
       throw new FinanceError("Workspace owner access is required.", 403);
     if (
       [
@@ -140,7 +145,7 @@ export async function POST(request: Request) {
         await initializeBooks(workspace, actor, input.backupReference),
       );
     const result = await bookTransaction(workspace, async (db) => {
-      await requireBooks(db, workspace);
+      const books = await requireBooks(db, workspace);
       if (input.action === "bank_preview")
         return importStatement(db, workspace, actor, {
           ...input,
@@ -171,6 +176,40 @@ export async function POST(request: Request) {
       }
       let output: unknown;
       switch (input.action) {
+        case "import_original_history": {
+          const previous = books.settings?.originalHistoryImport;
+          if (previous) return previous;
+          const source = (
+            await db.query(
+              `SELECT count(*)::int AS "rowCount", count(r.id)::int AS "reviewCount",
+                      min(a.original->>'tx_date') AS "firstDate", max(a.original->>'tx_date') AS "lastDate"
+               FROM finance_source_archive a LEFT JOIN finance_migration_reviews r
+                 ON r.workspace_id=a.workspace_id AND r.source_id=a.source_id
+               WHERE a.workspace_id=$1 AND a.source_table='finance_transactions'`,
+              [workspace],
+            )
+          ).rows[0];
+          if (!source.rowCount)
+            throw new FinanceError(
+              "There are no archived Finance transactions to import.",
+            );
+          if (source.rowCount !== source.reviewCount)
+            throw new FinanceError(
+              "The archive and review queue do not match. Check the archive before importing.",
+              409,
+            );
+          output = {
+            rowCount: source.rowCount,
+            firstDate: source.firstDate,
+            lastDate: source.lastDate,
+            importedAt: new Date().toISOString(),
+          };
+          await db.query(
+            "UPDATE finance_books SET settings=settings || jsonb_build_object('originalHistoryImport',$2::jsonb) WHERE workspace_id=$1",
+            [workspace, JSON.stringify(output)],
+          );
+          break;
+        }
         case "entry":
           output = await postEntry(db, workspace, actor, input);
           break;
