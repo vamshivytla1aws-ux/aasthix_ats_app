@@ -223,13 +223,7 @@ function createMainWindow() {
     title: APP_NAME,
     icon,
     show: false,
-    autoHideMenuBar: true,
-    titleBarStyle: "hidden",
-    titleBarOverlay: {
-      color: "#0f141c",
-      symbolColor: "#94a3b8",
-      height: 44,
-    },
+    frame: false,
     backgroundColor: "#0f141c",
     webPreferences: {
       preload,

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { MessageSquare, Moon, Search, Sun } from "lucide-react";
+import { MessageSquare, Minus, Moon, Search, Square, Sun, X } from "lucide-react";
 import DesktopSettingsButton from "@/components/chat/DesktopSettingsButton";
 import { getDesktopBridge } from "@/lib/chat/desktopBridge";
 import styles from "@/app/(dashboard)/chat/chat-v2.module.css";
@@ -186,6 +186,37 @@ export default function DesktopTitlebar({
           {theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
         </button>
         <DesktopSettingsButton />
+        {typeof window !== "undefined" && getDesktopBridge() ? (
+          <div className="ml-1 flex items-center gap-0.5 border-l border-[var(--chat-border)] pl-1.5">
+            <button
+              type="button"
+              onClick={() => void getDesktopBridge()?.minimizeWindow()}
+              className="grid h-7 w-8 place-items-center rounded-md text-[var(--chat-muted)] transition hover:bg-[var(--chat-surface)] hover:text-[var(--chat-text)]"
+              title="Minimize"
+              aria-label="Minimize window"
+            >
+              <Minus className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void getDesktopBridge()?.maximizeRestoreWindow()}
+              className="grid h-7 w-8 place-items-center rounded-md text-[var(--chat-muted)] transition hover:bg-[var(--chat-surface)] hover:text-[var(--chat-text)]"
+              title="Maximize / Restore"
+              aria-label="Maximize or restore window"
+            >
+              <Square className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void getDesktopBridge()?.closeWindow()}
+              className="grid h-7 w-8 place-items-center rounded-md text-[var(--chat-muted)] transition hover:bg-rose-500/90 hover:text-white"
+              title="Close"
+              aria-label="Close window"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : null}
       </div>
     </header>
   );
