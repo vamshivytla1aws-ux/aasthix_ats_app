@@ -22,6 +22,19 @@ export type AtsDesktopBridge = {
   minimizeWindow: () => Promise<{ ok: boolean }>;
   maximizeRestoreWindow: () => Promise<{ ok: boolean; maximized?: boolean }>;
   closeWindow: () => Promise<{ ok: boolean }>;
+  runMenuAction?: (
+    action:
+      | "reload"
+      | "hardReload"
+      | "toggleDevTools"
+      | "zoomIn"
+      | "zoomOut"
+      | "resetZoom"
+      | "toggleFullscreen"
+      | "checkForUpdates"
+      | "minimize"
+      | "quit"
+  ) => Promise<{ ok: boolean }>;
 };
 
 export function getDesktopBridge(): AtsDesktopBridge | null {

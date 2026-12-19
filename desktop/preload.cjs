@@ -16,4 +16,5 @@ contextBridge.exposeInMainWorld("atsDesktop", {
   minimizeWindow: () => ipcRenderer.invoke("desktop:window:minimize"),
   maximizeRestoreWindow: () => ipcRenderer.invoke("desktop:window:toggleMaximize"),
   closeWindow: () => ipcRenderer.invoke("desktop:window:close"),
+  runMenuAction: (action) => ipcRenderer.invoke("desktop:menuAction", action),
 });

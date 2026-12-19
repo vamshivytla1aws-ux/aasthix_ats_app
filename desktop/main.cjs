@@ -413,6 +413,45 @@ ipcMain.handle("desktop:window:close", () => {
   return { ok: true };
 });
 
+ipcMain.handle("desktop:menuAction", (_evt, action) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
+  const wc = mainWindow.webContents;
+  switch (action) {
+    case "reload":
+      wc.reload();
+      return { ok: true };
+    case "hardReload":
+      wc.reloadIgnoringCache();
+      return { ok: true };
+    case "toggleDevTools":
+      wc.toggleDevTools();
+      return { ok: true };
+    case "zoomIn":
+      wc.setZoomLevel(Math.min(3, wc.getZoomLevel() + 0.5));
+      return { ok: true };
+    case "zoomOut":
+      wc.setZoomLevel(Math.max(-3, wc.getZoomLevel() - 0.5));
+      return { ok: true };
+    case "resetZoom":
+      wc.setZoomLevel(0);
+      return { ok: true };
+    case "toggleFullscreen":
+      mainWindow.setFullScreen(!mainWindow.isFullScreen());
+      return { ok: true };
+    case "checkForUpdates":
+      autoUpdater.checkForUpdates().catch((err) => console.error(err));
+      return { ok: true };
+    case "minimize":
+      mainWindow.minimize();
+      return { ok: true };
+    case "quit":
+      quitApp();
+      return { ok: true };
+    default:
+      return { ok: false };
+  }
+});
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();

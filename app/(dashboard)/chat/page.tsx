@@ -3663,8 +3663,8 @@ function ChatWorkspace({
                 disabled={callLoading !== null}
                 className={styles.primaryAction}
               >
-                <Phone className="mr-1 inline h-3.5 w-3.5" />
-                {callLoading === "call" ? "Starting…" : "Call"}
+                <Phone className="inline h-3.5 w-3.5 xl:mr-1" />
+                <span className="hidden xl:inline">{callLoading === "call" ? "Starting…" : "Call"}</span>
               </button>
               <button
                 type="button"
@@ -3672,40 +3672,40 @@ function ChatWorkspace({
                 disabled={callLoading !== null}
                 className={styles.primaryAction}
               >
-                <MonitorUp className="mr-1 inline h-3.5 w-3.5" />
-                {callLoading === "screenshare" ? "Starting…" : "Share"}
+                <MonitorUp className="inline h-3.5 w-3.5 xl:mr-1" />
+                <span className="hidden xl:inline">{callLoading === "screenshare" ? "Starting…" : "Share"}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setDrawerView((v) => (v === "calendar" ? null : "calendar"))}
                 className={[styles.secondaryAction, drawerView === "calendar" ? "border-[var(--chat-primary)] bg-[var(--chat-surface-teal)] text-[var(--chat-primary)]" : ""].join(" ")}
               >
-                <CalendarDays className="mr-1 inline h-3.5 w-3.5" />
-                Calendar
+                <CalendarDays className="inline h-3.5 w-3.5 xl:mr-1" />
+                <span className="hidden xl:inline">Calendar</span>
               </button>
               <button
                 type="button"
                 onClick={() => setDrawerView((v) => (v === "details" ? null : "details"))}
                 className={[styles.secondaryAction, drawerView === "details" ? "border-[var(--chat-primary)] bg-[var(--chat-surface-teal)] text-[var(--chat-primary)]" : ""].join(" ")}
               >
-                <Info className="mr-1 inline h-3.5 w-3.5" />
-                Details
+                <Info className="inline h-3.5 w-3.5 xl:mr-1" />
+                <span className="hidden xl:inline">Details</span>
               </button>
               <button
                 type="button"
                 onClick={() => setDrawerView((v) => (v === "pins" ? null : "pins"))}
                 className={[styles.secondaryAction, drawerView === "pins" ? "border-[var(--chat-primary)] bg-[var(--chat-surface-teal)] text-[var(--chat-primary)]" : ""].join(" ")}
               >
-                <Pin className="mr-1 inline h-3.5 w-3.5" />
-                Pins
+                <Pin className="inline h-3.5 w-3.5 xl:mr-1" />
+                <span className="hidden xl:inline">Pins</span>
               </button>
               <button
                 type="button"
                 onClick={() => setDrawerView((v) => (v === "notify" ? null : "notify"))}
                 className={[styles.secondaryAction, drawerView === "notify" ? "border-[var(--chat-primary)] bg-[var(--chat-surface-teal)] text-[var(--chat-primary)]" : ""].join(" ")}
               >
-                <Bell className="mr-1 inline h-3.5 w-3.5" />
-                Notify
+                <Bell className="inline h-3.5 w-3.5 xl:mr-1" />
+                <span className="hidden xl:inline">Notify</span>
               </button>
               <select
                 value={presenceData?.manual_presence || "available"}
