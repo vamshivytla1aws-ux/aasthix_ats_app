@@ -21,7 +21,7 @@ export async function GET() {
 
     const usersRes = await query(
       `SELECT id, full_name, email, role, COALESCE(access_scope, 'own') AS access_scope,
-              COALESCE(is_active, true) AS is_active, deactivated_at
+              COALESCE(is_active, true) AS is_active, deactivated_at, temporary_password_expires_at
        FROM users ORDER BY created_at ASC, id ASC`
     );
     const permsRes = await query(
@@ -41,8 +41,9 @@ export async function GET() {
       usersRes.rows as Array<{ id: number; full_name: string; email: string; role: string }>
     ).map((u) => {
       const explicit = explicitByUser.get(u.id) ?? new Map<string, boolean>();
-      const role = normalizeRole(u.role);
-      const permissions = getEffectivePermissions(u.role, explicit);
+      const role = u.email.trim().toLowerCase() === process.env.WORKSPACE_OWNER_EMAIL?.trim().toLowerCase()
+        ? "workspace_owner" : normalizeRole(u.role);
+      const permissions = getEffectivePermissions(role, explicit);
       const baseline = baselineForRole(role);
       const explicitPermissions = Object.fromEntries(explicit);
       const permissionSources = Object.fromEntries(

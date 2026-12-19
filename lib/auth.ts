@@ -1,6 +1,11 @@
 import { SignJWT, jwtVerify } from "jose";
 
 const TOKEN_COOKIE_NAME = "ats_token";
+const PASSWORD_SETUP_AUDIENCE = "ats-password-setup";
+export const passwordSetupCookieName = "ats_password_setup";
+export const passwordSetupSessionSeconds = 15 * 60;
+
+type SessionClaims = { user_id: number; email: string; token_version?: number };
 
 function getSecret() {
   const secret = process.env.JWT_SECRET;
@@ -12,7 +17,7 @@ export function tokenCookieName() {
   return TOKEN_COOKIE_NAME;
 }
 
-export async function signAuthToken(payload: { user_id: number; email: string; token_version?: number }) {
+export async function signAuthToken(payload: SessionClaims) {
   return await new SignJWT(payload)
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
@@ -21,7 +26,29 @@ export async function signAuthToken(payload: { user_id: number; email: string; t
 }
 
 export async function verifyAuthToken(token: string) {
-  const { payload } = await jwtVerify(token, getSecret());
+  const { payload } = await jwtVerify(token, getSecret(), { algorithms: ["HS256"] });
+  if (payload.aud !== undefined) throw new Error("Invalid session audience");
+  return readSessionClaims(payload);
+}
+
+export function signPasswordSetupToken(payload: SessionClaims) {
+  return new SignJWT(payload)
+    .setProtectedHeader({ alg: "HS256" })
+    .setAudience(PASSWORD_SETUP_AUDIENCE)
+    .setIssuedAt()
+    .setExpirationTime(`${passwordSetupSessionSeconds}s`)
+    .sign(getSecret());
+}
+
+export async function verifyPasswordSetupToken(token: string) {
+  const { payload } = await jwtVerify(token, getSecret(), {
+    algorithms: ["HS256"],
+    audience: PASSWORD_SETUP_AUDIENCE,
+  });
+  return readSessionClaims(payload);
+}
+
+function readSessionClaims(payload: Record<string, unknown>) {
   const user_id = Number(payload.user_id);
   const email = typeof payload.email === "string" ? payload.email : "";
   const token_version = Number(payload.token_version || 1);

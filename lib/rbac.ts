@@ -350,14 +350,15 @@ export async function loadUserAccess(userId:number,tokenVersion?:number) {
 
   const userRes = await query(
     `SELECT id, email, role, COALESCE(is_active, true) AS is_active,
-            COALESCE(access_scope, 'own') AS access_scope, COALESCE(token_version, 1) AS token_version, employment_status
+            COALESCE(access_scope, 'own') AS access_scope, COALESCE(token_version, 1) AS token_version, employment_status,
+            temporary_password_expires_at
      FROM users WHERE id = $1 LIMIT 1`,
     [userId]
   );
   if (userRes.rowCount === 0) return null;
 
-  const row = userRes.rows[0] as { id: number; email: string; role: string | null; is_active: boolean; access_scope: "own" | "team" | "all"; token_version: number; employment_status?: string };
-  if (!row.is_active || (tokenVersion!=null&&tokenVersion!==Number(row.token_version||1))) return null;
+  const row = userRes.rows[0] as { id: number; email: string; role: string | null; is_active: boolean; access_scope: "own" | "team" | "all"; token_version: number; employment_status?: string; temporary_password_expires_at?: Date | null };
+  if (!row.is_active || row.temporary_password_expires_at || (tokenVersion!=null&&tokenVersion!==Number(row.token_version||1))) return null;
   const configuredOwner = process.env.WORKSPACE_OWNER_EMAIL?.trim().toLowerCase();
   const role = configuredOwner && row.email.trim().toLowerCase() === configuredOwner ? "workspace_owner" : normalizeRole(row.role);
   if (role === "employee" && ["inactive", "resigned"].includes(row.employment_status || "")) return null;

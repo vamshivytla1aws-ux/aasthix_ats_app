@@ -18,7 +18,7 @@ export async function validatePat(token: string) {
     `SELECT p.id, p.user_id, p.expires_at, u.role, u.email, u.full_name, u.token_version
      FROM personal_access_tokens p
      JOIN users u ON u.id = p.user_id
-     WHERE p.token_hash = $1
+     WHERE p.token_hash = $1 AND u.temporary_password_expires_at IS NULL
      LIMIT 1`,
     [token_hash]
   );

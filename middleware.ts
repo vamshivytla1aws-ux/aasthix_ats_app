@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { tokenCookieName } from "@/lib/auth";
+import { passwordSetupCookieName, tokenCookieName } from "@/lib/auth";
 
 const PUBLIC_FILE_REGEX = /\.(?:png|jpg|jpeg|gif|webp|svg|ico|css|js|map|txt|xml|woff|woff2|ttf|otf)$/i;
 
@@ -62,6 +62,7 @@ export async function middleware(req: NextRequest) {
     const url = req.nextUrl.clone();
     url.pathname = pathname.startsWith("/hrms") || ["/salary", "/leave", "/attendance", "/timesheet", "/team-calendar"].some(path => pathname === path || pathname.startsWith(`${path}/`)) ? "/employee/login" : "/login";
     url.searchParams.set("next", pathname);
+    if (req.cookies.has(passwordSetupCookieName)) url.searchParams.set("setup", "1");
     return NextResponse.redirect(url);
   }
 

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { promises as fs } from "fs";
 import path from "path";
-import { requireAuthUser } from "@/lib/authServer";
+import { getAuthAccess } from "@/lib/rbac";
 import { query } from "@/lib/db";
 import { contentTypeFromStoredResume } from "@/lib/resumeStorage";
 
@@ -12,7 +12,7 @@ export async function GET(
   { params }: { params: { file: string[] } }
 ) {
   try {
-    const user = await requireAuthUser();
+    const user = await getAuthAccess();
     if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
     const parts = params.file || [];

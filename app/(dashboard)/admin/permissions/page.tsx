@@ -2,13 +2,14 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { Activity, KeyRound, Shield, Mail, ScrollText } from "lucide-react";
+import { Activity, KeyRound, Shield, ScrollText } from "lucide-react";
 import { apiFetchJson } from "@/lib/apiClient";
 import { UI } from "@/lib/ui";
 import { INVITE_ROLES } from "@/lib/rbacConstants";
 import { PERMISSION_CATALOG } from "@/lib/permissionCatalog";
 import EmployeeFeatureControls from "@/components/hrms/EmployeeFeatureControls";
 import { EMPLOYEE_FEATURES } from "@/lib/hrms/employeeFeatures";
+import TemporaryPasswordCard, { type TemporaryCredential } from "@/components/auth/TemporaryPasswordCard";
 
 type UserRow = {
   id: number;
@@ -18,6 +19,7 @@ type UserRow = {
   permissions: Record<string, boolean>;
   access_scope: "own" | "team" | "all";
   is_active: boolean;
+  temporary_password_expires_at: string | null;
   permission_sources?: Record<string, "owner" | "override" | "role_template">;
 };
 type EmailHealth = { configuration: { provider_order: string[]; resend_configured: boolean; smtp_configured: boolean; sender: string | null; sender_domain_valid: boolean }; recent_events: Array<{ provider: string; status: string; error_category?: string; error_detail?: string; created_at: string }> };
@@ -38,19 +40,19 @@ export default function AdminPermissionsPage() {
   const [saving, setSaving] = useState<number | null>(null);
   const [hrmsDiagnostics, setHrmsDiagnostics] = useState<HrmsSchemaDiagnostics | null>(null);
 
-  const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteRole, setInviteRole] = useState<string>(INVITE_ROLES[0] ?? "recruiter");
-  const [inviteScope, setInviteScope] = useState<"own" | "team" | "all">("own");
+  const [userName, setUserName] = useState("");
+  const [workEmail, setWorkEmail] = useState("");
+  const [userRole, setUserRole] = useState("");
   const [userSearch, setUserSearch] = useState("");
   const [advancedUserId, setAdvancedUserId] = useState<number | null>(null);
-  const [inviteBusy, setInviteBusy] = useState(false);
-  const [inviteMessage, setInviteMessage] = useState<string | null>(null);
+  const [addBusy, setAddBusy] = useState(false);
+  const [accountError, setAccountError] = useState("");
+  const [credential, setCredential] = useState<TemporaryCredential | null>(null);
+  const [emailTestMessage, setEmailTestMessage] = useState<string | null>(null);
   const [emailHealth, setEmailHealth] = useState<EmailHealth | null>(null);
   const [emailTestBusy, setEmailTestBusy] = useState(false);
 
   const [pwUser, setPwUser] = useState<UserRow | null>(null);
-  const [pwNew, setPwNew] = useState("");
-  const [pwConfirm, setPwConfirm] = useState("");
   const [pwBusy, setPwBusy] = useState(false);
   const [pwMessage, setPwMessage] = useState<string | null>(null);
 
@@ -82,13 +84,13 @@ export default function AdminPermissionsPage() {
 
   async function sendEmailTest() {
     setEmailTestBusy(true);
-    setInviteMessage(null);
+    setEmailTestMessage(null);
     try {
       const data = await apiFetchJson<{ result: { sent: boolean; provider?: string; detail?: string } }>("/api/admin/email-health", { method: "POST" });
-      setInviteMessage(data.result.sent ? `Test email sent via ${data.result.provider}.` : data.result.detail || "Test email failed.");
+      setEmailTestMessage(data.result.sent ? `Test email sent via ${data.result.provider}.` : data.result.detail || "Test email failed.");
       await load();
     } catch (err) {
-      setInviteMessage(err instanceof Error ? err.message : "Test email failed.");
+      setEmailTestMessage(err instanceof Error ? err.message : "Test email failed.");
     } finally {
       setEmailTestBusy(false);
     }
@@ -119,52 +121,42 @@ export default function AdminPermissionsPage() {
     e.preventDefault();
     if (!pwUser) return;
     setPwMessage(null);
-    setError(null);
-    if (pwNew.length < 8) {
-      setPwMessage("Password must be at least 8 characters.");
-      return;
-    }
-    if (pwNew !== pwConfirm) {
-      setPwMessage("Passwords do not match.");
-      return;
-    }
     setPwBusy(true);
     try {
-      await apiFetchJson("/api/admin/users/password", {
+      const result = await apiFetchJson<TemporaryCredential>("/api/admin/users/password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ user_id: pwUser.id, new_password: pwNew }),
+        body: JSON.stringify({ user_id: pwUser.id }),
       });
-      setPwMessage(`Password updated for ${pwUser.email}.`);
-      setPwNew("");
-      setPwConfirm("");
+      setCredential(result);
       setPwUser(null);
+      setUsers(current => current.map(user => user.id === pwUser.id ? { ...user, temporary_password_expires_at: result.expiresAt } : user));
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to set password";
-      setError(msg);
+      setPwMessage(err instanceof Error ? err.message : "Could not generate a temporary password.");
     } finally {
       setPwBusy(false);
     }
   }
 
-  async function sendInvite(e: React.FormEvent) {
+  async function addUser(e: React.FormEvent) {
     e.preventDefault();
-    setInviteBusy(true);
-    setInviteMessage(null);
-    setError(null);
+    setAddBusy(true);
+    setAccountError("");
     try {
-      const data = await apiFetchJson<{ inviteUrl?: string; delivery?: { sent?: boolean; provider?: string; detail?: string } }>("/api/admin/invites", {
+      const result = await apiFetchJson<TemporaryCredential>("/api/admin/users", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: inviteEmail.trim(), role: inviteRole, access_scope: inviteScope }),
+        body: JSON.stringify({ name: userName, email: workEmail, role: userRole }),
       });
-      setInviteMessage(data.delivery?.sent ? `Invitation email sent via ${data.delivery.provider || "configured provider"}.` : `Invite created, but email delivery needs attention. ${data.delivery?.detail || data.inviteUrl || ""}`);
-      setInviteEmail("");
+      setCredential(result);
+      setUserName("");
+      setWorkEmail("");
+      setUserRole("");
+      await load();
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to create invite";
-      setError(msg);
+      setAccountError(err instanceof Error ? err.message : "Could not add the user.");
     } finally {
-      setInviteBusy(false);
+      setAddBusy(false);
     }
   }
 
@@ -176,7 +168,7 @@ export default function AdminPermissionsPage() {
           Access Control
         </h1>
         <p className="mt-1 text-sm text-slate-600">
-          Role baselines plus per-user overrides. Invite-only onboarding when open signup is off.
+          Add workspace users and manage what each role can access.
         </p>
         <div className="mt-3 flex flex-wrap gap-2">
           <Link href="/admin/disposition-reasons" className={UI.secondaryButton + " py-1.5 text-xs"}>
@@ -212,54 +204,35 @@ export default function AdminPermissionsPage() {
 
       <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
         <h2 className="inline-flex items-center gap-2 text-lg font-semibold text-slate-900">
-          <Mail className="h-4 w-4 text-blue-600" />
-          Invite user
+          Add user
         </h2>
-        <p className="mt-1 text-xs text-slate-600">Creates a 24-hour link. User sets their own password.</p>
-        <form onSubmit={sendInvite} className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
+        <p className="mt-1 text-sm text-slate-600">Create an account and get a temporary password to share privately. It expires in 24 hours.</p>
+        <form onSubmit={addUser} className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
           <div className="flex-1">
-            <label className={UI.label}>Email</label>
-            <input
-              type="email"
-              className={UI.input}
-              value={inviteEmail}
-              onChange={(e) => setInviteEmail(e.target.value)}
-              required
-              placeholder="colleague@company.com"
-            />
+            <label className={UI.label} htmlFor="add-user-name">Full name</label>
+            <input id="add-user-name" className={UI.input} required maxLength={160} value={userName} onChange={event => setUserName(event.target.value)} />
           </div>
-          <div className="w-full sm:w-48">
-            <label className={UI.label}>Role</label>
-            <select
-              className={UI.input}
-              value={inviteRole}
-              onChange={(e) => setInviteRole(e.target.value)}
-            >
-              {INVITE_ROLES.map((r) => (
-                <option key={r} value={r}>
-                  {r}
-                </option>
-              ))}
+          <div className="flex-1">
+            <label className={UI.label} htmlFor="add-user-email">Work email</label>
+            <input id="add-user-email" type="email" className={UI.input} required maxLength={254} value={workEmail} onChange={event => setWorkEmail(event.target.value)} />
+          </div>
+          <div className="sm:w-48">
+            <label className={UI.label} htmlFor="add-user-role">Role</label>
+            <select id="add-user-role" className={UI.select} required value={userRole} onChange={event => setUserRole(event.target.value)}>
+              <option value="" disabled>Select a role</option>
+              {INVITE_ROLES.map(role => <option key={role} value={role}>{role.replace(/_/g, " ").replace(/^./, char => char.toUpperCase())}</option>)}
             </select>
           </div>
-          <div className="w-full sm:w-48">
-            <label className={UI.label}>Data scope</label>
-            <select className={UI.input} value={inviteScope} onChange={(event) => setInviteScope(event.target.value as "own" | "team" | "all")}>
-              <option value="own">Own records</option>
-              <option value="team">Assigned / team</option>
-              <option value="all">All records</option>
-            </select>
-          </div>
-          <button type="submit" disabled={inviteBusy} className={UI.primaryButton}>
-            {inviteBusy ? "Sending…" : "Create invite"}
-          </button>
+          <button type="submit" disabled={addBusy || pwBusy || Boolean(credential)} className={UI.primaryButton}>{addBusy ? "Adding…" : "Add user"}</button>
         </form>
-        {inviteMessage ? <p className="mt-3 break-all text-xs text-slate-700">{inviteMessage}</p> : null}
+        {accountError && <p role="alert" className="mt-3 text-sm text-red-700">{accountError}</p>}
       </div>
+
+      {credential && <TemporaryPasswordCard credential={credential} onDismiss={() => setCredential(null)} />}
 
       <section className={UI.card}>
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div><h2 className="text-lg font-semibold text-[var(--ats-text)]">Email health</h2><p className="text-sm text-[var(--ats-text-muted)]">Transactional invitations use the first healthy configured provider.</p></div>
+          <div><h2 className="text-lg font-semibold text-[var(--ats-text)]">Email health</h2><p className="text-sm text-[var(--ats-text-muted)]">Check delivery for workspace emails.</p></div>
           <button type="button" className={UI.secondaryButton} disabled={emailTestBusy} onClick={sendEmailTest}>{emailTestBusy ? "Sending test..." : "Send test to owner"}</button>
         </div>
         <div className="mt-3 grid gap-3 sm:grid-cols-3">
@@ -267,69 +240,20 @@ export default function AdminPermissionsPage() {
           <div className="rounded-xl border border-[var(--ats-border)] p-3 text-sm"><span className="block text-xs text-[var(--ats-text-muted)]">Resend sender</span>{emailHealth?.configuration.sender || "Not configured"}</div>
           <div className="rounded-xl border border-[var(--ats-border)] p-3 text-sm"><span className="block text-xs text-[var(--ats-text-muted)]">Last delivery</span>{emailHealth?.recent_events[0] ? `${emailHealth.recent_events[0].status} via ${emailHealth.recent_events[0].provider}` : "No delivery history"}</div>
         </div>
+        {emailTestMessage && <p role="status" className="mt-2 text-sm">{emailTestMessage}</p>}
       </section>
 
-      {pwUser ? (
-        <div className="rounded-2xl border border-amber-200/90 bg-amber-50/50 p-5 shadow-sm dark:border-amber-900/40 dark:bg-amber-950/20">
-          <h2 className="inline-flex items-center gap-2 text-lg font-semibold text-slate-900 dark:text-slate-100">
-            <KeyRound className="h-4 w-4 text-amber-700 dark:text-amber-400" />
-            Set login password
-          </h2>
-          <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-            Writes a bcrypt hash to Postgres (<code className="rounded bg-white/60 px-1 dark:bg-slate-900/60">users.password_hash</code>
-            ). User can sign in with this email and password immediately.
-          </p>
-          <form onSubmit={submitPasswordReset} className="mt-4 space-y-3">
-            <div className="text-sm font-medium text-slate-800 dark:text-slate-200">{pwUser.full_name}</div>
-            <div className="text-xs text-slate-500">{pwUser.email}</div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label className={UI.label}>New password</label>
-                <input
-                  type="password"
-                  className={UI.input}
-                  autoComplete="new-password"
-                  value={pwNew}
-                  onChange={(e) => setPwNew(e.target.value)}
-                  required
-                  minLength={8}
-                  placeholder="At least 8 characters"
-                />
-              </div>
-              <div>
-                <label className={UI.label}>Confirm</label>
-                <input
-                  type="password"
-                  className={UI.input}
-                  autoComplete="new-password"
-                  value={pwConfirm}
-                  onChange={(e) => setPwConfirm(e.target.value)}
-                  required
-                  minLength={8}
-                />
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button type="submit" disabled={pwBusy} className={UI.primaryButton}>
-                {pwBusy ? "Saving…" : "Save password"}
-              </button>
-              <button
-                type="button"
-                className={UI.secondaryButton}
-                onClick={() => {
-                  setPwUser(null);
-                  setPwNew("");
-                  setPwConfirm("");
-                  setPwMessage(null);
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-            {pwMessage ? <p className="text-xs text-emerald-700 dark:text-emerald-400">{pwMessage}</p> : null}
+      {pwUser && !credential && (
+        <section className={UI.card}>
+          <h2 className="inline-flex items-center gap-2 text-lg font-semibold"><KeyRound className="h-4 w-4" />Generate temporary password</h2>
+          <p className="mt-2 text-sm">Generate a new password for <strong>{pwUser.email}</strong>. This replaces the previous password and signs the user out.</p>
+          <form onSubmit={submitPasswordReset} className="mt-3 flex flex-wrap gap-2">
+            <button type="submit" disabled={pwBusy || addBusy} className={UI.primaryButton}>{pwBusy ? "Generating…" : "Generate temporary password"}</button>
+            <button type="button" disabled={pwBusy} className={UI.secondaryButton} onClick={() => setPwUser(null)}>Cancel</button>
           </form>
-        </div>
-      ) : null}
+          {pwMessage && <p role="alert" className="mt-2 text-sm text-red-700">{pwMessage}</p>}
+        </section>
+      )}
 
       {error ? <div className="text-sm text-red-600">{error}</div> : null}
 
@@ -337,10 +261,10 @@ export default function AdminPermissionsPage() {
         <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-semibold text-[var(--ats-text)]">Workspace users</h2><p className="text-sm text-[var(--ats-text-muted)]">Assign a role template and data scope. Use advanced access only for exceptions.</p></div><input className={`${UI.input} max-w-sm`} type="search" value={userSearch} onChange={(event) => setUserSearch(event.target.value)} placeholder="Search name or email" /></div>
         {loading ? <div className="py-10 text-center text-sm text-[var(--ats-text-muted)]">Loading users...</div> : <div className="mt-4 space-y-3">{users.filter((user) => `${user.full_name} ${user.email}`.toLowerCase().includes(userSearch.toLowerCase())).map((u) => (
           <article key={u.id} className="rounded-[var(--ats-radius-lg)] border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] p-4">
-            <div className="grid gap-3 lg:grid-cols-[minmax(220px,1fr)_180px_180px_auto] lg:items-center"><div><div className="flex items-center gap-2"><span className="font-semibold text-[var(--ats-text)]">{u.full_name}</span><span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${u.is_active ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"}`}>{u.is_active ? "Active" : "Deactivated"}</span></div><div className="text-xs text-[var(--ats-text-muted)]">{u.email}</div></div>
+            <div className="grid gap-3 lg:grid-cols-[minmax(220px,1fr)_180px_180px_auto] lg:items-center"><div><div className="flex items-center gap-2"><span className="font-semibold text-[var(--ats-text)]">{u.full_name}</span><span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${u.is_active ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"}`}>{u.is_active ? "Active" : "Deactivated"}</span></div><div className="text-xs text-[var(--ats-text-muted)]">{u.email}</div>{u.temporary_password_expires_at && <p className="text-xs text-[var(--ats-text-muted)]">{Date.parse(u.temporary_password_expires_at) <= Date.now() ? "Temporary password expired" : "Waiting for first sign-in"}</p>}</div>
               <div><label className={UI.label}>Role template</label><select className={UI.select} value={u.role} disabled={saving === u.id || u.role === "workspace_owner"} onChange={async (event) => { const role=event.target.value; setUsers((prev)=>prev.map((item)=>item.id===u.id?{...item,role}:item)); await saveUser(u.id,{role}); }}>{roles.filter((role)=>role!=="workspace_owner"||u.role==="workspace_owner").map((role)=><option key={role} value={role}>{role.replace(/_/g," ")}</option>)}</select></div>
               <div><label className={UI.label}>Data scope</label><select className={UI.select} value={u.access_scope || "own"} disabled={saving===u.id || u.role==="workspace_owner"} onChange={async(event)=>{const access_scope=event.target.value as "own"|"team"|"all";setUsers((prev)=>prev.map((item)=>item.id===u.id?{...item,access_scope}:item));await saveUser(u.id,{access_scope});}}><option value="own">Own records</option><option value="team">Assigned / team</option><option value="all">All records</option></select></div>
-              <div className="flex flex-wrap gap-2"><button type="button" className={UI.secondaryButton} onClick={()=>setAdvancedUserId(advancedUserId===u.id?null:u.id)}>Advanced access</button><button type="button" className={UI.secondaryButton} onClick={()=>{setPwUser(u);setPwNew("");setPwConfirm("");}}>Password</button><button type="button" className={UI.secondaryButton} disabled={u.role==="workspace_owner"} onClick={async()=>{await saveUser(u.id,{is_active:!u.is_active});setUsers((prev)=>prev.map((item)=>item.id===u.id?{...item,is_active:!u.is_active}:item));}}>{u.is_active?"Deactivate":"Reactivate"}</button></div>
+              <div className="flex flex-wrap gap-2"><button type="button" className={UI.secondaryButton} onClick={()=>setAdvancedUserId(advancedUserId===u.id?null:u.id)}>Advanced access</button><button type="button" className={UI.secondaryButton} disabled={!u.is_active || u.role==="workspace_owner" || pwBusy || addBusy || Boolean(credential)} onClick={()=>{setPwUser(u);setPwMessage(null);}}>Reset sign-in</button><button type="button" className={UI.secondaryButton} disabled={u.role==="workspace_owner"} onClick={async()=>{await saveUser(u.id,{is_active:!u.is_active});setUsers((prev)=>prev.map((item)=>item.id===u.id?{...item,is_active:!u.is_active}:item));}}>{u.is_active?"Deactivate":"Reactivate"}</button></div>
             </div>
             <div className="mt-3 rounded-lg border border-[var(--ats-border)] bg-[var(--ats-bg-elevated)] px-3 py-2 text-xs text-[var(--ats-text-muted)]"><strong className="text-[var(--ats-text)]">Effective access:</strong> {Object.values(u.permissions || {}).filter(Boolean).length} capabilities · {u.access_scope || "own"} data scope</div>
             {u.role === "employee" && <EmployeeFeatureControls employeeId={u.id} features={EMPLOYEE_FEATURES.map(feature => ({ id: feature.id, label: feature.label, enabled: u.permissions[feature.view] === true }))} canManage onUpdated={load} />}
