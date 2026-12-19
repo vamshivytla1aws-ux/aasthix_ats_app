@@ -309,7 +309,8 @@
 }
 
 @media (max-width: 767px) {
-  .shell { border-radius: 0; border-right: 0; border-left: 0; }
+  .desktopTitlebar, .appRail { display: none; }
+  .shell { height: 100dvh !important; border-radius: 0; border-right: 0; border-left: 0; }
   .sidebar { width: 100%; flex-basis: 100%; border-right: 0; }
   .workspaceHeader { padding: 10px 12px; }
   .timeline { padding: 12px 10px 16px; }

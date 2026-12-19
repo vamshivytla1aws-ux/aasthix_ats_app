@@ -66,6 +66,19 @@ export async function sendChatDesktopNotification(params: {
     }
   }
 
+  const androidBridge =
+    typeof window !== "undefined"
+      ? (window as unknown as { atsAndroid?: { notify?: (t: string, b: string, id: number) => void } }).atsAndroid
+      : undefined;
+  if (androidBridge?.notify) {
+    try {
+      androidBridge.notify(title, body, conversationId || 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   if (typeof window === "undefined" || !("Notification" in window)) {
     return false;
   }
