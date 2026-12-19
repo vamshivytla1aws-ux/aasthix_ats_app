@@ -3646,17 +3646,17 @@ function ChatWorkspace({
             <button type="button" onClick={onBack} className="rounded p-1 hover:bg-slate-100 md:hidden">
               <ChevronLeft className="h-4 w-4 text-slate-600" />
             </button>
-            <div className={`grid h-10 w-10 place-items-center rounded-xl text-xs font-bold text-white shadow-sm ${avatarColor(conversation.id)}`}>
+            <div className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl text-xs font-bold text-white shadow-sm ${avatarColor(conversation.id)}`}>
               {conversation.type === "group" ? <Users className="h-4 w-4" /> : initials(convLabel(conversation, currentUserId))}
             </div>
             <div className="min-w-0 flex-1">
-              <p className={CHAT_UI_V2_ENABLED ? styles.conversationTitle : "truncate text-base font-bold tracking-tight text-slate-100"}>{convLabel(conversation, currentUserId)}</p>
-              <p className="mt-0.5 flex items-center gap-1.5 text-xs text-[var(--chat-muted)]">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                {conversation.type === "group" ? `${safeConversationMembers.length} members` : "Direct message · Available"}
+              <p className={[CHAT_UI_V2_ENABLED ? styles.conversationTitle : "truncate text-base font-bold tracking-tight text-slate-100", "truncate"].join(" ")}>{convLabel(conversation, currentUserId)}</p>
+              <p className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-[var(--chat-muted)]">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+                <span className="truncate">{conversation.type === "group" ? `${safeConversationMembers.length} members` : "Direct message · Available"}</span>
               </p>
             </div>
-            <div className="hidden items-center gap-1 md:flex">
+            <div className="hidden shrink-0 items-center gap-1 whitespace-nowrap md:flex">
               <button
                 type="button"
                 onClick={async () => launchCall("call")}

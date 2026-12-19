@@ -293,6 +293,10 @@ function quitApp() {
 }
 
 function createAppMenu() {
+  if (process.platform !== "darwin") {
+    Menu.setApplicationMenu(null);
+    return;
+  }
   const template = [
     {
       label: "Aasthix Chat",
