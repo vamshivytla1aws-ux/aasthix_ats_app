@@ -37,7 +37,11 @@ export default function LoginForm({ employeePortal = false }: { employeePortal?:
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password, ...(employeePortal ? { portal: "employee" } : {}) }),
+        body: JSON.stringify({
+          email, password, ...(employeePortal ? { portal: "employee" } : {}),
+          // Keep desktop and other landing pages through first sign-in.
+          next: new URLSearchParams(window.location.search).get("next"),
+        }),
       });
 
       if (!res.ok) {
@@ -45,9 +49,14 @@ export default function LoginForm({ employeePortal = false }: { employeePortal?:
         throw new Error(d.error || "Login failed");
       }
 
-      void navigateAfterAuthSession();
+      const data = await res.json();
+      if (data.requiresPasswordChange) {
+        window.location.assign(data.setupPath);
+        return;
+      }
+      await navigateAfterAuthSession();
     } catch (err: any) {
-      setError(err.message || "Something went wrong");
+      setError(err instanceof Error ? err.message : "Something went wrong");
     } finally {
       setSubmitting(false);
     }
@@ -121,11 +130,7 @@ export default function LoginForm({ employeePortal = false }: { employeePortal?:
             </div>
           ) : (
             <div className="text-xs leading-6 text-[var(--ats-text-muted)]">
-              Need access? Ask your administrator for an invite link, then open{" "}
-              <Link href="/invite/accept" className="font-medium text-[var(--ats-primary)] hover:underline">
-                Accept invitation
-              </Link>
-              .
+              Need access? Ask your workspace administrator for a temporary password.
             </div>
           )}
         </div>

@@ -52,12 +52,13 @@ describe("core HRMS with PostgreSQL storage and numbered migrations", () => {
     state.db = new PGlite();
     await state.db.exec(`CREATE TABLE users (id SERIAL PRIMARY KEY, full_name TEXT NOT NULL, email TEXT UNIQUE NOT NULL,
       role TEXT NOT NULL DEFAULT 'employee', password_hash TEXT, is_active BOOLEAN DEFAULT true, token_version INTEGER DEFAULT 1,
-      created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW());
+      first_login_completed_at TIMESTAMPTZ, created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW());
       CREATE TABLE app_audit_events (id SERIAL PRIMARY KEY, actor_user_id INTEGER, action TEXT, metadata JSONB);
       CREATE TABLE user_permissions (user_id INTEGER REFERENCES users(id), permission_key TEXT, allowed BOOLEAN);`);
     for (const name of ["0064_employee_attendance.sql", "0073_salary_module.sql", "0074_hrms_leave_module.sql", "0075_hrms_enterprise_modules.sql",
       "0076_payroll_locked_status.sql", "0077_hrms_doc_compliance_payroll_controls.sql", "0078_payslip_tax_sheet_snapshot.sql", "0086_salary_defined_work_days.sql",
-      "0104_employee_directory_baseline.sql", "0108_agreed_salary_breakup.sql", "0109_payslip_employee_snapshot.sql", "0110_employee_job_details.sql", reviewMigration]) await migration(name);
+      "0104_employee_directory_baseline.sql", "0105_personal_access_tokens.sql", "0108_agreed_salary_breakup.sql", "0109_payslip_employee_snapshot.sql", "0110_employee_job_details.sql",
+      reviewMigration, "0118_temporary_password_onboarding.sql"]) await migration(name);
   }, 30_000);
   afterAll(async () => { await state.db?.close(); });
   beforeEach(async () => {
@@ -67,15 +68,19 @@ describe("core HRMS with PostgreSQL storage and numbered migrations", () => {
     state.employeeId = await createEmployee(employeeInput, 1);
   });
 
-  it("saves designation through the API, reads it in the directory/profile/setup, and sets a joining-date password", async () => {
+  it("saves designation and sets an expiring temporary password through the HRMS profile", async () => {
     const response = await updateProfile(request({ designation: "Technical Lead", department: "Product", phone: "" }), employeeContext());
     expect(response.status).toBe(200);
     expect(await getEmployeeSelfProfile(state.employeeId)).toMatchObject({ designation: "Technical Lead", department: "Product", phone: "" });
     expect((await listEmployees({ actorUserId: 1, role: "workspace_owner" })).find((row: Record<string, unknown>) => row.id === state.employeeId)).toMatchObject({ designation: "Technical Lead", department: "Product" });
     expect((await getEmployeeSetup(state.employeeId, state.access as any))?.items.find(item => item.key === "details")?.status).toBe("complete");
-    expect((await setLogin(request({ joiningDate: "2026-05-13" }), employeeContext())).status).toBe(200);
-    const user = (await state.db.query("SELECT password_hash, token_version FROM users WHERE id=$1", [state.employeeId])).rows[0];
-    expect(await bcrypt.compare("13052026", user.password_hash)).toBe(true);
+    const login = await setLogin(request({}), employeeContext());
+    expect(login.status).toBe(200);
+    const { password, expiresAt } = await login.json();
+    const user = (await state.db.query("SELECT password_hash, token_version, temporary_password_expires_at FROM users WHERE id=$1", [state.employeeId])).rows[0];
+    expect(await bcrypt.compare(password, user.password_hash)).toBe(true);
+    expect(await bcrypt.compare("13052026", user.password_hash)).toBe(false);
+    expect(user.temporary_password_expires_at.toISOString()).toBe(expiresAt);
     expect(user.token_version).toBe(2);
   });
 

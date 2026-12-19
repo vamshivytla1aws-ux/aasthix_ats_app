@@ -1,11 +1,11 @@
 import { NextResponse } from "next/server";
-import { requireAuthUser } from "@/lib/authServer";
+import { getAuthAccess } from "@/lib/rbac";
 import { parseResumeBuffer, sanitizeParsedLocation } from "@/lib/resumeParser";
 
 export const runtime = "nodejs";
 
 export async function POST(request: Request) {
-  const user = await requireAuthUser();
+  const user = await getAuthAccess();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   try {

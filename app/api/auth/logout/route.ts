@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
-import { tokenCookieName } from "@/lib/auth";
+import { passwordSetupCookieName, tokenCookieName } from "@/lib/auth";
 
 function buildExpiredCookieResponse(res: NextResponse) {
   res.cookies.set(tokenCookieName(), "", { httpOnly: true, path: "/", maxAge: 0 });
+  res.cookies.set(passwordSetupCookieName, "", { httpOnly: true, path: "/", maxAge: 0 });
   return res;
 }
 

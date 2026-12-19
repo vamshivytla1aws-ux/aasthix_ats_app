@@ -52,10 +52,13 @@ export async function PATCH(request: Request) {
     }
 
     const newHash = await bcrypt.hash(newPassword, 10);
-    await query(
-      `UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2`,
-      [newHash, access.user_id]
+    const result = await query(
+      `UPDATE users SET password_hash = $1, updated_at = NOW()
+       WHERE id = $2 AND password_hash IS NOT DISTINCT FROM $3 AND temporary_password_expires_at IS NULL
+       RETURNING id`,
+      [newHash, access.user_id, storedHash]
     );
+    if (!result.rows.length) return NextResponse.json({ error: "Your password changed. Sign in again." }, { status: 409 });
 
     return NextResponse.json({ ok: true });
   } catch (error) {

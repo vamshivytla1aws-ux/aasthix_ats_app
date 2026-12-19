@@ -84,10 +84,10 @@ describe("employee setup checklist", () => {
     expect(data.items.find((item: any) => item.key === "documents").status).toBe("needs_attention");
     expect(data.canGeneratePayslip).toBe(false);
   });
-  it("requires a joining date for login only", async () => {
+  it("allows login setup without a joining date", async () => {
     vi.mocked(query).mockImplementation(async (sql: string) => ({ rows: sql.includes("FROM users") ? [{ ...employee, joining_date: null, login_ready: false }] : sql.includes("salary_structures") ? [{ id: 2, ctc_annual: 1800000 }] : [], rowCount: 1 }));
     const data = await (await setup(request(), context)).json();
-    expect(data.canSetLogin).toBe(false); expect(data.canGeneratePayslip).toBe(true);
+    expect(data.canSetLogin).toBe(true); expect(data.canGeneratePayslip).toBe(true);
   });
   it("keeps HR-only setup data out of employee sessions", async () => {
     state.access.role = "employee";

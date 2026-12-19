@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/db", () => ({ query: vi.fn() }));
 vi.mock("bcryptjs", () => ({ default: { compare: vi.fn(async () => true) } }));
-vi.mock("@/lib/auth", () => ({ signAuthToken: vi.fn(async () => "signed-test-token"), tokenCookieName: () => "ats_token" }));
+vi.mock("@/lib/auth", async original => ({ ...await original<typeof import("@/lib/auth")>(), signAuthToken: vi.fn(async () => "signed-test-token") }));
 vi.mock("@/lib/auditLog", () => ({ writeAuditLog: vi.fn() }));
 import { POST } from "@/app/api/auth/login/route";
 import { query } from "@/lib/db";
