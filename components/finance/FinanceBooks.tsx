@@ -488,129 +488,214 @@ export default function FinanceBooks() {
       <div className="space-y-5">
         {tab === "dashboard" && (
           <>
-            {data.provisional && (
-              <Card
-                title={
-                  originalImport
-                    ? "Original Finance totals"
-                    : "Original records awaiting review"
-                }
-              >
-                <p className="mb-3 text-sm">
-                  Original all-history figures are retained below. The
-                  bookkeeping balances use reviewed entries for the selected
-                  period.
-                </p>
-                <p>
-                  Legacy amount labelled invested{" "}
-                  <strong>{rupees(data.legacyTotals.investedMinor)}</strong>
-                </p>
-                <p>
-                  Legacy recorded company balance{" "}
-                  <strong>{rupees(data.legacyTotals.bankMinor)}</strong>
-                </p>
-                {originalImport && (
+            {originalImport ? (
+              <>
+                <Card title={`Original Finance totals · ${data.range.label}`}>
+                  <p className="mb-3 text-sm">
+                    {data.originalSummary.rowCount} imported transactions in
+                    this period.
+                  </p>
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    {(
+                      [
+                        [
+                          "Recorded opening balance",
+                          data.originalSummary.openingMinor,
+                          "company_account",
+                        ],
+                        [
+                          "Recorded company balance",
+                          data.originalSummary.bankAsOf
+                            ? data.originalSummary.closingMinor
+                            : null,
+                          "company_account",
+                        ],
+                        [
+                          "Company account money in",
+                          data.originalSummary.creditsMinor,
+                          "company_account",
+                        ],
+                        [
+                          "Company account money out",
+                          data.originalSummary.debitsMinor,
+                          "company_account",
+                        ],
+                        [
+                          "Original amount labelled invested",
+                          data.originalSummary.investedMinor,
+                          "partner_accounts",
+                        ],
+                      ] as const
+                    ).map(([label, amount, next]) => (
+                      <button
+                        type="button"
+                        key={label}
+                        className="rounded-lg border border-[var(--ats-border)] p-3 text-left"
+                        onClick={() => selectTab(next)}
+                      >
+                        <span className="block text-sm">{label}</span>
+                        <strong className="mt-2 block text-xl">
+                          {amount === null ? "Not recorded" : rupees(amount)}
+                        </strong>
+                        {label === "Recorded company balance" &&
+                          data.originalSummary.bankAsOf && (
+                            <span className="block text-xs text-[var(--ats-text-muted)]">
+                              Last entry{" "}
+                              {displayDate(data.originalSummary.bankAsOf)}
+                            </span>
+                          )}
+                      </button>
+                    ))}
+                  </div>
                   <button
                     type="button"
                     className={UI.secondaryButton + " mt-3"}
                     onClick={() => {
                       setPreset("full");
+                      setSearch("");
                       selectTab("ledger");
                     }}
                   >
                     View all {originalImport.rowCount} original transactions
                   </button>
-                )}
-              </Card>
+                </Card>
+                <Card title="Original amounts by partner">
+                  <Table
+                    headers={[
+                      "Partner",
+                      "Selected period",
+                      "All imported history",
+                      "View",
+                    ]}
+                    rows={data.originalSummary.partners.map((partner) => [
+                      partner.name,
+                      rupees(partner.periodMinor),
+                      rupees(partner.amountMinor),
+                      <button
+                        key={partner.id}
+                        type="button"
+                        className="underline"
+                        onClick={() => {
+                          setSelectedPartner(String(partner.id));
+                          selectTab("partner_accounts");
+                        }}
+                      >
+                        Statement
+                      </button>,
+                    ])}
+                  />
+                </Card>
+              </>
+            ) : (
+              data.provisional && (
+                <Card title="Original records awaiting review">
+                  <p className="mb-3 text-sm">
+                    Original all-history figures from the archive.
+                  </p>
+                  <p>
+                    Legacy amount labelled invested{" "}
+                    <strong>{rupees(data.legacyTotals.investedMinor)}</strong>
+                  </p>
+                  <p>
+                    Legacy recorded company balance{" "}
+                    <strong>{rupees(data.legacyTotals.bankMinor)}</strong>
+                  </p>
+                </Card>
+              )
             )}
-            <Card title={data.range.label}>
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                {(
-                  [
+            <details className={UI.card + " space-y-4"} open={!originalImport}>
+              <summary className="cursor-pointer font-semibold">
+                Posted bookkeeping
+              </summary>
+              <Card title={data.range.label}>
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  {(
                     [
-                      "Opening cash/bank",
-                      data.totals.bankOpeningMinor,
-                      "company_account",
-                    ],
-                    [
-                      "Closing cash/bank",
-                      data.totals.bankClosingMinor,
-                      "company_account",
-                    ],
-                    ["Income", data.totals.incomeMinor, "reports"],
-                    ["Expenses", data.totals.expenseMinor, "reports"],
-                  ] as const
-                ).map(([label, value, next]) => (
-                  <button
-                    className="rounded-lg border border-[var(--ats-border)] p-3 text-left"
-                    key={label}
-                    onClick={() => {
-                      setReport("profit");
-                      selectTab(next);
-                    }}
-                  >
-                    <span className="block text-sm">{label}</span>
-                    <strong className="mt-2 block text-xl">
-                      {rupees(value)}
-                    </strong>
-                  </button>
-                ))}
-              </div>
-            </Card>
-            <Card title="Partner balances">
-              <Table
-                headers={[
-                  "Partner",
-                  "Capital balance",
-                  "Loan balance",
-                  "Reimbursements due",
-                  "Advances",
-                  "View",
-                ]}
-                rows={data.partners.map((p) => [
-                  p.name,
-                  ...["CAPITAL_", "LOAN_", "DUE_", "ADVANCE_"].map((code) =>
-                    rupees(
-                      p.accounts
-                        .filter((a) => a.code.startsWith(code))
-                        .reduce(
-                          (s, a) =>
-                            s +
-                            (code === "ADVANCE_"
-                              ? a.closingMinor
-                              : -a.closingMinor),
-                          0,
-                        ),
+                      [
+                        "Opening cash/bank",
+                        data.totals.bankOpeningMinor,
+                        "company_account",
+                      ],
+                      [
+                        "Closing cash/bank",
+                        data.totals.bankClosingMinor,
+                        "company_account",
+                      ],
+                      ["Income", data.totals.incomeMinor, "reports"],
+                      ["Expenses", data.totals.expenseMinor, "reports"],
+                    ] as const
+                  ).map(([label, value, next]) => (
+                    <button
+                      className="rounded-lg border border-[var(--ats-border)] p-3 text-left"
+                      key={label}
+                      onClick={() => {
+                        setReport("profit");
+                        selectTab(next);
+                      }}
+                    >
+                      <span className="block text-sm">{label}</span>
+                      <strong className="mt-2 block text-xl">
+                        {rupees(value)}
+                      </strong>
+                    </button>
+                  ))}
+                </div>
+              </Card>
+              <Card title="Partner balances">
+                <Table
+                  headers={[
+                    "Partner",
+                    "Capital balance",
+                    "Loan balance",
+                    "Reimbursements due",
+                    "Advances",
+                    "View",
+                  ]}
+                  rows={data.partners.map((p) => [
+                    p.name,
+                    ...["CAPITAL_", "LOAN_", "DUE_", "ADVANCE_"].map((code) =>
+                      rupees(
+                        p.accounts
+                          .filter((a) => a.code.startsWith(code))
+                          .reduce(
+                            (s, a) =>
+                              s +
+                              (code === "ADVANCE_"
+                                ? a.closingMinor
+                                : -a.closingMinor),
+                            0,
+                          ),
+                      ),
                     ),
-                  ),
-                  <button
-                    key={p.id}
-                    className="underline"
-                    onClick={() => {
-                      setSelectedPartner(String(p.id));
-                      selectTab("partner_accounts");
-                    }}
-                  >
-                    Statement
-                  </button>,
-                ])}
-              />
-            </Card>
-            <Card title="Receivables and payables">
-              <Table
-                headers={["Type", "Outstanding"]}
-                rows={["invoice", "bill"].map((kind) => [
-                  kind === "invoice"
-                    ? "Customer receivables"
-                    : "Supplier payables",
-                  rupees(
-                    data.documents
-                      .filter((d) => d.kind === kind)
-                      .reduce((s, d) => s + d.outstandingMinor, 0),
-                  ),
-                ])}
-              />
-            </Card>
+                    <button
+                      key={p.id}
+                      className="underline"
+                      onClick={() => {
+                        setSelectedPartner(String(p.id));
+                        selectTab("partner_accounts");
+                      }}
+                    >
+                      Statement
+                    </button>,
+                  ])}
+                />
+              </Card>
+              <Card title="Receivables and payables">
+                <Table
+                  headers={["Type", "Outstanding"]}
+                  rows={["invoice", "bill"].map((kind) => [
+                    kind === "invoice"
+                      ? "Customer receivables"
+                      : "Supplier payables",
+                    rupees(
+                      data.documents
+                        .filter((d) => d.kind === kind)
+                        .reduce((s, d) => s + d.outstandingMinor, 0),
+                    ),
+                  ])}
+                />
+              </Card>
+            </details>
           </>
         )}
         {tab === "partners" && (
