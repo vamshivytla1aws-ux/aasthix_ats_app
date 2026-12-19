@@ -1400,6 +1400,53 @@ export async function readBooks(workspace: number, params: URLSearchParams) {
           0,
         ),
     };
+    const originalPartnerAmounts = new Map<number, number>();
+    const originalSummary = {
+      rowCount: 0,
+      investedMinor: 0,
+      openingMinor: 0,
+      creditsMinor: 0,
+      debitsMinor: 0,
+      closingMinor: 0,
+      bankAsOf: null as string | null,
+    };
+    for (const { original } of reviews) {
+      const date = String(original.tx_date);
+      if (date > range.to) continue;
+      const inPeriod = date >= range.from;
+      if (inPeriod) {
+        originalSummary.rowCount++;
+        if (
+          original.kind === "partner_investment" ||
+          original.kind === "expense"
+        ) {
+          for (const payment of original.payments_json || []) {
+            const partnerId = Number(payment.partnerId);
+            const amount = Number(payment.amountMinor);
+            originalPartnerAmounts.set(
+              partnerId,
+              (originalPartnerAmounts.get(partnerId) || 0) + amount,
+            );
+          }
+        }
+      }
+      if (original.kind !== "company_account_entry") continue;
+      const credit = original.account_entry_type === "credit";
+      const amount = Number(original.total_minor);
+      if (!inPeriod) originalSummary.openingMinor += credit ? amount : -amount;
+      else if (credit) originalSummary.creditsMinor += amount;
+      else originalSummary.debitsMinor += amount;
+      if (!originalSummary.bankAsOf || date > originalSummary.bankAsOf)
+        originalSummary.bankAsOf = date;
+    }
+    originalSummary.investedMinor = legacyPartners.reduce(
+      (sum, p) => sum + (originalPartnerAmounts.get(p.id) || 0),
+      0,
+    );
+    originalSummary.closingMinor =
+      originalSummary.openingMinor +
+      originalSummary.creditsMinor -
+      originalSummary.debitsMinor;
     const partnersWithLegacy = partnerStatements.map((partner) => {
       const annual = new Map<string, number>();
       for (const row of reviews) {
@@ -1509,6 +1556,13 @@ export async function readBooks(workspace: number, params: URLSearchParams) {
       reviews,
       legacyPartners,
       legacyTotals,
+      originalSummary: {
+        ...originalSummary,
+        partners: legacyPartners.map((partner) => ({
+          ...partner,
+          periodMinor: originalPartnerAmounts.get(partner.id) || 0,
+        })),
+      },
       documents: documents.map((d) => ({
         ...d,
         outstandingMinor: Number(d.amount_minor) - Number(d.settled_minor),

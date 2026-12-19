@@ -425,6 +425,11 @@ it("imports original history without deduplicating, editing, or posting source r
   expect(data.unresolved).toBe(2);
   expect(data.lines).toHaveLength(0);
   expect(data.legacyTotals?.investedMinor).toBe(246912);
+  expect(data.originalSummary).toMatchObject({
+    rowCount: 2,
+    investedMinor: 246912,
+    partners: [{ id: 1, periodMinor: 246912, amountMinor: 246912 }],
+  });
   const exported = await GET(
     new Request("http://localhost/test?report=original-history&export=json"),
   );
@@ -441,6 +446,54 @@ it("imports original history without deduplicating, editing, or posting source r
       (row) => row.action === action.action,
     ),
   ).toHaveLength(1);
+});
+it("counts original company account rows in the selected period without changing posted balances", async () => {
+  const source = [
+    [101, "2026-03-01", "credit", 20000, "company_account_entry"],
+    [102, "2026-05-01", "credit", 10000, "company_account_entry"],
+    [103, "2026-05-01", "credit", 10000, "company_account_entry"],
+    [104, "2026-05-31", "debit", 3000, "company_account_entry"],
+    [105, "2026-06-01", "credit", 500, "company_account_entry"],
+    [106, "2026-05-01", null, 10000, "company_inflow"],
+  ] as const;
+  for (const [id, date, direction, amount, kind] of source) {
+    await state.db.query(
+      "INSERT INTO finance_source_archive(workspace_id,source_table,source_id,original) VALUES(1,'finance_transactions',$1,$2::jsonb)",
+      [
+        id,
+        JSON.stringify({
+          id,
+          tx_date: date,
+          kind,
+          total_minor: amount,
+          account_entry_type: direction,
+        }),
+      ],
+    );
+    await state.db.query(
+      "INSERT INTO finance_migration_reviews(workspace_id,source_id,reason,source_hash) VALUES(1,$1,'Review',$2)",
+      [id, String(id)],
+    );
+  }
+  const monthly = (month: string) =>
+    readBooks(1, new URLSearchParams({ preset: "monthly", month }));
+  const may = await monthly("2026-05");
+  expect(may.originalSummary).toMatchObject({
+    rowCount: 4,
+    openingMinor: 20000,
+    closingMinor: 37000,
+    creditsMinor: 20000,
+    debitsMinor: 3000,
+    bankAsOf: "2026-05-31",
+  });
+  expect(may.lines).toHaveLength(0);
+  expect(may.totals?.bankClosingMinor).toBe(0);
+  expect((await monthly("2026-02")).originalSummary).toMatchObject({
+    rowCount: 0,
+    openingMinor: 0,
+    closingMinor: 0,
+    bankAsOf: null,
+  });
 });
 it("exports long statements across PDF pages with matching totals and safe CSV cells", async () => {
   for (let i = 0; i < 40; i++)
