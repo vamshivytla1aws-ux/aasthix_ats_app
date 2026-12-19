@@ -16,6 +16,22 @@ export async function exportBookReport(
     throw new FinanceError("Initialize bookkeeping first.");
   let rows: Array<Record<string, string | number>> = [];
   const report = params.get("report") || "ledger";
+  if (report === "original-history" && params.get("export") === "json") {
+    if (!data.config.settings?.originalHistoryImport)
+      throw new FinanceError("Import the original history first.", 409);
+    return NextResponse.json(
+      [...data.reviews]
+        .sort((a, b) => Number(a.source_id) - Number(b.source_id))
+        .map((review) => review.original),
+      {
+        headers: {
+          "Content-Disposition":
+            'attachment; filename="finance-original-history.json"',
+          "Cache-Control": "no-store",
+        },
+      },
+    );
+  }
   const partner = data.partners.find(
     (p) => p.id === Number(params.get("partnerId")),
   );

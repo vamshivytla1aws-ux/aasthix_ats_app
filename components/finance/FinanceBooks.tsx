@@ -5,6 +5,7 @@ import { apiFetchJson } from "@/lib/apiClient";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { UI } from "@/lib/ui";
 import ModulePageFrame from "@/components/enterprise/ModulePageFrame";
+import OriginalFinanceHistory from "./OriginalFinanceHistory";
 import {
   Card,
   Table,
@@ -76,6 +77,7 @@ export default function FinanceBooks() {
       Data["partners"][number] | null
     >(null);
   const [message, setMessage] = React.useState("");
+  const [importingOriginal, setImportingOriginal] = React.useState(false);
   const [ledgerAccount, setLedgerAccount] = React.useState("");
   const query = new URLSearchParams({ preset, year, month, from, to });
   const { data, error, mutate } = useSWR<Data>(
@@ -162,6 +164,43 @@ export default function FinanceBooks() {
     )
     .map((a) => ({ value: String(a.id), label: a.name }));
   const partner = data.partners.find((p) => String(p.id) === selectedPartner);
+  const originalImport = data.config?.settings?.originalHistoryImport as
+    { rowCount: number; firstDate: string; lastDate: string } | undefined;
+  const originalsInPeriod = originalImport
+    ? data.reviews.filter(
+        ({ original }) =>
+          original.tx_date >= data.range.from &&
+          original.tx_date <= data.range.to,
+      )
+    : [];
+  const showOriginals = (rows: typeof originalsInPeriod, partnerId?: number) =>
+    originalImport && (
+      <OriginalFinanceHistory
+        rows={rows}
+        partners={data.partners}
+        showAllocation={partnerId}
+        exportUrl={endpoint + "?report=original-history&export=json"}
+      />
+    );
+  async function importOriginalHistory() {
+    setImportingOriginal(true);
+    try {
+      const result = (await send({
+        action: "import_original_history",
+        idempotencyKey: "finance-original-history",
+      })) as { rowCount: number };
+      setPreset("full");
+      setMessage(`Imported ${result.rowCount} original transactions.`);
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "Unable to import original transactions.",
+      );
+    } finally {
+      setImportingOriginal(false);
+    }
+  }
   const periodLines = data.lines.filter(
     (l) =>
       (!ledgerAccount || String(l.account_id) === ledgerAccount) &&
@@ -421,7 +460,10 @@ export default function FinanceBooks() {
       {data.provisional && (
         <p className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
           Reports are provisional. {data.unresolved} original source rows need
-          classification. Archived totals are in Import & Audit.
+          classification for bookkeeping reports.{" "}
+          {originalImport
+            ? "Imported original transactions are available in the Finance tabs."
+            : "Original transactions can be imported from Import & Audit."}
         </p>
       )}
       <nav
@@ -447,7 +489,13 @@ export default function FinanceBooks() {
         {tab === "dashboard" && (
           <>
             {data.provisional && (
-              <Card title="Original records awaiting review">
+              <Card
+                title={
+                  originalImport
+                    ? "Original Finance totals"
+                    : "Original records awaiting review"
+                }
+              >
                 <p className="mb-3 text-sm">
                   Original all-history figures are retained below. The
                   bookkeeping balances use reviewed entries for the selected
@@ -461,6 +509,18 @@ export default function FinanceBooks() {
                   Legacy recorded company balance{" "}
                   <strong>{rupees(data.legacyTotals.bankMinor)}</strong>
                 </p>
+                {originalImport && (
+                  <button
+                    type="button"
+                    className={UI.secondaryButton + " mt-3"}
+                    onClick={() => {
+                      setPreset("full");
+                      selectTab("ledger");
+                    }}
+                  >
+                    View all {originalImport.rowCount} original transactions
+                  </button>
+                )}
               </Card>
             )}
             <Card title={data.range.label}>
@@ -707,7 +767,7 @@ export default function FinanceBooks() {
                     ])}
                   />
                 </Card>
-                <Card title="Original yearly amounts awaiting classification">
+                <Card title="Original yearly investment amounts">
                   <p className="mb-3 text-sm">
                     These archived figures use original dates and the previous
                     investment classification. Reviewed accounting totals are
@@ -724,6 +784,21 @@ export default function FinanceBooks() {
                     ])}
                   />
                 </Card>
+                {showOriginals(
+                  originalsInPeriod.filter(
+                    ({ original }) =>
+                      Number(original.partner_id) === partner.id ||
+                      (original.payments_json || []).some(
+                        (payment: { partnerId: number }) =>
+                          Number(payment.partnerId) === partner.id,
+                      ) ||
+                      (original.shares_json || []).some(
+                        (share: { partnerId: number }) =>
+                          Number(share.partnerId) === partner.id,
+                      ),
+                  ),
+                  partner.id,
+                )}
                 <Card title="Recorded agreements">
                   <Table
                     headers={[
@@ -788,9 +863,39 @@ export default function FinanceBooks() {
             )}
           </>
         )}
-        {["investments", "direct_others"].includes(tab) && entryForm}
+        {tab === "investments" && (
+          <>
+            {showOriginals(
+              originalsInPeriod.filter(
+                ({ original }) => original.kind === "partner_investment",
+              ),
+            )}
+            {entryForm}
+          </>
+        )}
+        {tab === "direct_others" && (
+          <>
+            {showOriginals(
+              originalsInPeriod.filter(({ original }) =>
+                ["expense", "direct_others_account_entry"].includes(
+                  original.kind,
+                ),
+              ),
+            )}
+            {entryForm}
+          </>
+        )}
         {tab === "company_account" && (
           <>
+            {showOriginals(
+              originalsInPeriod.filter(({ original }) =>
+                [
+                  "company_account_entry",
+                  "company_inflow",
+                  "company_expense",
+                ].includes(original.kind),
+              ),
+            )}
             <Card title="Bank and cash accounts">
               <Table
                 headers={[
@@ -823,6 +928,21 @@ export default function FinanceBooks() {
         )}
         {tab === "ledger" && (
           <>
+            {showOriginals(
+              originalsInPeriod.filter(
+                ({ source_id, original }) =>
+                  !search ||
+                  [
+                    source_id,
+                    original.description,
+                    original.tx_id,
+                    original.category,
+                  ]
+                    .join(" ")
+                    .toLowerCase()
+                    .includes(search.toLowerCase()),
+              ),
+            )}
             <label className={UI.label}>
               Account
               <select
@@ -1102,6 +1222,50 @@ export default function FinanceBooks() {
         )}
         {tab === "import_audit" && (
           <>
+            <Card title="Import original Finance history">
+              {originalImport ? (
+                <>
+                  <p className="mb-3 text-sm">
+                    {originalImport.rowCount} source rows imported from{" "}
+                    {displayDate(originalImport.firstDate)} through{" "}
+                    {displayDate(originalImport.lastDate)}.
+                  </p>
+                  <button
+                    type="button"
+                    className={UI.secondaryButton}
+                    onClick={() => {
+                      setPreset("full");
+                      setSearch("");
+                      selectTab("ledger");
+                    }}
+                  >
+                    View imported transactions
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p className="mb-3 text-sm">
+                    Bring {data.reviews.length} archived rows into the Finance
+                    tabs with their original dates, amounts and repeated
+                    entries. Posting a bookkeeping voucher is a separate action.
+                  </p>
+                  <button
+                    type="button"
+                    className={UI.primaryButton}
+                    disabled={
+                      !data.access.owner ||
+                      importingOriginal ||
+                      !data.reviews.length
+                    }
+                    onClick={() => void importOriginalHistory()}
+                  >
+                    {importingOriginal
+                      ? "Importing…"
+                      : "Import original transactions"}
+                  </button>
+                </>
+              )}
+            </Card>
             <Card title="Archived legacy contribution totals">
               <p className="mb-3 text-sm">
                 Compare these original totals with reviewed capital, loan and
