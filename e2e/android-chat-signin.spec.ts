@@ -55,3 +55,27 @@ test("Chat explains a failed session check and supports retry and sign-in", asyn
   await expect(expiredPage.getByRole("heading", { name: "Sign in again" })).toBeVisible();
   await expect(expiredPage.getByRole("link", { name: "Sign in", exact: true })).toHaveAttribute("href", "/login?next=%2Fchat-app");
 });
+
+test("first sign-in requires a new password before opening Chat", async ({ page }) => {
+  await mockChat(page);
+  await page.route("**/api/auth/login", async (route) => {
+    expect(route.request().postDataJSON()).toMatchObject({ next: "/chat-app" });
+    await route.fulfill({
+      json: { requiresPasswordChange: true, setupPath: "/login?setup=1&next=%2Fchat-app" },
+    });
+  });
+  await page.route("**/api/auth/complete-password-setup", async (route) => {
+    expect(route.request().postDataJSON()).toMatchObject({ password: "fresh-test-password", confirmation: "fresh-test-password" });
+    await route.fulfill({ headers: { "Set-Cookie": "ats_token=test; Path=/" }, json: { ok: true } });
+  });
+  await page.goto("/chat-app");
+  await page.getByLabel("Email").fill("new-user@example.test");
+  await page.getByLabel("Password").fill("test-temporary-password");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Set your new password" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Messages" })).toHaveCount(0);
+  await page.getByLabel("New password", { exact: true }).fill("fresh-test-password");
+  await page.getByLabel("Confirm new password", { exact: true }).fill("fresh-test-password");
+  await page.getByRole("button", { name: "Set password and continue" }).click();
+  await expect(page.getByRole("heading", { name: "Messages" })).toBeVisible();
+});

@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { navigateAfterAuthSession } from "@/lib/postAuthRedirect";
 import { SETUP_PASSWORD_MIN_LENGTH, setupPasswordError } from "@/lib/passwordSetupValidation";
 import { UI } from "@/lib/ui";
@@ -11,10 +11,14 @@ export default function PasswordSetupForm() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [expired, setExpired] = useState(false);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => setReady(true), []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const validation = setupPasswordError(password, confirmation);
+    if (!ready || busy) return;
     if (validation) {
       setError(validation);
       return;
@@ -55,7 +59,8 @@ export default function PasswordSetupForm() {
       <p className="text-sm text-[var(--ats-text-muted)]">Choose a password with at least {SETUP_PASSWORD_MIN_LENGTH} characters to finish signing in.</p>
     </div>
     {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
-    {!expired && <form className="space-y-4" onSubmit={submit}>
+    {!expired && <form className="space-y-4" method="post" onSubmit={submit}>
+      <fieldset disabled={!ready || busy} className="space-y-4">
       <label className={UI.label}>New password
         <input className={UI.input} type="password" autoComplete="new-password" required minLength={SETUP_PASSWORD_MIN_LENGTH}
           value={password} onChange={event => setPassword(event.target.value)} />
@@ -64,7 +69,8 @@ export default function PasswordSetupForm() {
         <input className={UI.input} type="password" autoComplete="new-password" required
           value={confirmation} onChange={event => setConfirmation(event.target.value)} />
       </label>
-      <button type="submit" className={`w-full ${UI.primaryButton}`} disabled={busy}>{busy ? "Saving…" : "Set password and continue"}</button>
+      <button type="submit" className={`w-full ${UI.primaryButton}`}>{busy ? "Saving…" : "Set password and continue"}</button>
+      </fieldset>
     </form>}
     <button type="button" className={UI.secondaryButton} onClick={backToSignIn}>Back to sign in</button>
   </div>;
