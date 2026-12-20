@@ -1480,7 +1480,7 @@ export async function readBooks(workspace: number, params: URLSearchParams) {
       };
     });
     const partnersWithLegacy = partnerStatements.map((partner) => {
-      const annual = new Map<string, number>();
+      const annual = new Map<number, number>();
       for (const row of reviews) {
         if (!["partner_investment", "expense"].includes(row.original.kind))
           continue;
