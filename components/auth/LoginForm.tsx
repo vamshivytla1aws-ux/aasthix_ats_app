@@ -12,12 +12,14 @@ export default function LoginForm({ employeePortal = false, next }: { employeePo
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const nextDestination = safeAuthDestination(next ?? null);
   const nextQuery = nextDestination ? `?next=${encodeURIComponent(nextDestination)}` : "";
 
   useEffect(() => {
+    setReady(true);
     const msg = new URLSearchParams(window.location.search).get("message");
     if (msg) setInfo(msg);
   }, []);
@@ -79,7 +81,8 @@ export default function LoginForm({ employeePortal = false, next }: { employeePo
             </div>
           </div>
 
-          <form onSubmit={onSubmit} className="space-y-4">
+          <form method="post" onSubmit={onSubmit}>
+            <fieldset disabled={!ready || submitting} className="space-y-4">
             <div>
               <label htmlFor="login-email" className={UI.label}>Email</label>
               <input
@@ -117,6 +120,7 @@ export default function LoginForm({ employeePortal = false, next }: { employeePo
               )}
               {submitting ? "Signing in..." : "Sign in"}
             </button>
+            </fieldset>
           </form>
 
           <Link href={(employeePortal ? "/login" : "/employee/login") + nextQuery} className="text-sm font-medium text-[var(--ats-primary)] hover:underline">
