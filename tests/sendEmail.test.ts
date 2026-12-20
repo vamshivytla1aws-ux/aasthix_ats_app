@@ -46,4 +46,14 @@ describe("sendEmailMessage Resend delivery acknowledgement", () => {
 
     expect(result).toEqual({ sent: true, provider: "resend", messageId: "email_123" });
   });
+
+  it("reports a rejected Resend key without exposing the provider response", async () => {
+    resendSend.mockResolvedValue({ data: null, error: { name: "invalid_api_key", message: "Provider-specific detail" } });
+    const result = await sendEmailMessage({ to: ["candidate@example.com"], subject: "Interview", text: "Test" });
+    expect(result).toEqual({
+      sent: false,
+      reason: "send_failed",
+      detail: "Resend rejected the API key. Check that the active key can send from this domain.",
+    });
+  });
 });

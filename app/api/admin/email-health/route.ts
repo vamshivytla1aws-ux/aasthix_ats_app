@@ -44,5 +44,9 @@ export async function POST() {
     text: "Your AASTHIX transactional email configuration is working.",
     html: "<p>Your <strong>AASTHIX</strong> transactional email configuration is working.</p>",
   });
-  return NextResponse.json({ result, configuration: configuration() }, { status: result.sent ? 200 : 502 });
+  return NextResponse.json({
+    result,
+    configuration: configuration(),
+    ...(result.sent ? {} : { error: result.detail || "Test email failed." }),
+  }, { status: result.sent ? 200 : 502 });
 }

@@ -103,7 +103,10 @@ export function DatePicker({ value, onChange, placeholder = "Select date", min, 
         </div>
       </Popover.Anchor>
       <Popover.Portal>
-        <Popover.Content data-ats-dialog-popover className="ats-calendar-popover" sideOffset={6} align="start" collisionPadding={12} onEscapeKeyDown={(event) => event.stopPropagation()}>
+        <Popover.Content data-ats-dialog-popover className="ats-calendar-popover" sideOffset={6} align="start" collisionPadding={12} onEscapeKeyDown={(event) => {
+          event.stopPropagation();
+          setOpen(false);
+        }}>
           <DayPicker className="ats-calendar" mode="single" weekStartsOn={1} selected={selected} defaultMonth={selected} onSelect={selectDate} disabled={disabledMatcher.length ? disabledMatcher : undefined} captionLayout="dropdown" startMonth={minDate ?? new Date(1900, 0)} endMonth={maxDate ?? new Date(Math.max(currentDay.getFullYear() + 10, selected?.getFullYear() ?? 0, minDate?.getFullYear() ?? 0), 11)} />
           <div className="mt-2 flex items-center justify-between border-t border-[var(--ats-border)] pt-2">
             <div className="flex gap-1"><button type="button" disabled={!validDate(currentDay)} className="rounded-lg px-2 py-1.5 text-xs font-semibold text-[var(--ats-primary)] hover:bg-[var(--ats-bg-panel-strong)] disabled:opacity-40" onClick={() => selectDate(currentDay)}>Today</button><button type="button" disabled={!validDate(nextDay)} className="rounded-lg px-2 py-1.5 text-xs font-semibold text-[var(--ats-primary)] hover:bg-[var(--ats-bg-panel-strong)] disabled:opacity-40" onClick={() => selectDate(nextDay)}>Tomorrow</button></div>

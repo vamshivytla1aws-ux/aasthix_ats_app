@@ -449,6 +449,7 @@ export async function GET(request: Request) {
     const jobIdParam = (url?.searchParams.get("job_id") ?? "").trim();
     const companyParam = (url?.searchParams.get("company") ?? "").trim();
     const assignedToParam = (url?.searchParams.get("assigned_to") ?? "").trim();
+    const agingParam = url.searchParams.get("aging");
     const interviewOverview = ["1", "true", "yes"].includes(
       (url?.searchParams.get("interview_overview") ?? "").trim().toLowerCase()
     );
@@ -457,6 +458,9 @@ export async function GET(request: Request) {
     const params: any[] = [];
 
     // Single-tenant org: anyone with pipeline.view sees all applications (not only creator / job_team).
+    if (agingParam === "1") {
+      where.push("a.stage NOT IN ('Selected', 'Rejected') AND a.updated_at < NOW() - INTERVAL '7 days'");
+    }
 
     if (q.length > 0) {
       params.push(`%${q}%`);
@@ -1825,13 +1829,6 @@ export async function PATCH(request: Request) {
         { status: 200 }
       );
     }
-    // Surface the real DB/runtime error so it can be diagnosed without server log access.
-    const errorDetail =
-      error instanceof Error
-        ? (error as Error & { code?: string }).code
-          ? `[${(error as Error & { code?: string }).code}] ${error.message}`
-          : error.message
-        : String(error);
-    return NextResponse.json({ error: `Failed to update application: ${errorDetail}` }, { status: 500 });
+    return NextResponse.json({ error: "The application update failed. Refresh the pipeline and try again." }, { status: 500 });
   }
 }

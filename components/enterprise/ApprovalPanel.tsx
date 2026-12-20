@@ -68,7 +68,7 @@ export default function ApprovalPanel({
   const handleError = useCallback(
     (e: unknown, fallback: string) => {
       if (e instanceof ApiError && e.status === 403) {
-        toast(`${e.message} — permission required.`, "error");
+        toast("Your account cannot perform this approval action. Ask a workspace owner to check your approval access.", "error");
       } else {
         toast((e as Error)?.message || fallback, "error");
       }

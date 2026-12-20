@@ -609,12 +609,7 @@ export default function Employee360SalaryTab({
               .
             </p>
             {needsSalaryReview && (
-              <p className="mt-2" role="status">
-                This older automatic setup has not been reviewed for payroll.
-                Preview opens a draft using the saved annual CTC. Review and
-                approve the salary before issuing a payslip; existing PDFs stay
-                unchanged.
-              </p>
+              <p className="mt-2" role="status">Review and approve the saved package for {monthLabel(salaryMonth)} before issuing a payslip.</p>
             )}
             {!monthStructure.payroll_package &&
               !monthStructure.package_review &&
@@ -813,6 +808,13 @@ export default function Employee360SalaryTab({
             Generate payslip
           </button>
         </div>
+        {!payslipError && !missingSetup && !needsSalaryReview && monthStructure?.payroll_package && canManage ? (
+          <p className="mt-2 text-sm text-[var(--ats-text-muted)]" role="status">
+            {!daysConfirmed ? "Confirm the payable days above to preview this month."
+              : !ctcPreviewHash ? "Preview the payslip to confirm this month’s totals before issuing it."
+              : "Preview ready. Select Generate payslip to issue the PDF."}
+          </p>
+        ) : null}
         {canManage && (
           <div className="mt-3 text-sm">
             <label className="flex items-center gap-2">

@@ -88,10 +88,10 @@ export default function AdminPermissionsPage() {
     try {
       const data = await apiFetchJson<{ result: { sent: boolean; provider?: string; detail?: string } }>("/api/admin/email-health", { method: "POST" });
       setEmailTestMessage(data.result.sent ? `Test email sent via ${data.result.provider}.` : data.result.detail || "Test email failed.");
-      await load();
     } catch (err) {
       setEmailTestMessage(err instanceof Error ? err.message : "Test email failed.");
     } finally {
+      setEmailHealth(await apiFetchJson<EmailHealth>("/api/admin/email-health").catch(() => null));
       setEmailTestBusy(false);
     }
   }
@@ -240,6 +240,9 @@ export default function AdminPermissionsPage() {
           <div className="rounded-xl border border-[var(--ats-border)] p-3 text-sm"><span className="block text-xs text-[var(--ats-text-muted)]">Resend sender</span>{emailHealth?.configuration.sender || "Not configured"}</div>
           <div className="rounded-xl border border-[var(--ats-border)] p-3 text-sm"><span className="block text-xs text-[var(--ats-text-muted)]">Last delivery</span>{emailHealth?.recent_events[0] ? `${emailHealth.recent_events[0].status} via ${emailHealth.recent_events[0].provider}` : "No delivery history"}</div>
         </div>
+        {emailHealth?.configuration.sender_domain_valid === false && <p className="mt-2 text-sm text-rose-700">The Resend sender uses a different domain from the configured verified domain.</p>}
+        {emailHealth?.recent_events.find(event => event.status === "failed" && event.error_detail)?.error_detail &&
+          <p className="mt-2 text-sm">Latest failure · {emailHealth.recent_events.find(event => event.status === "failed" && event.error_detail)?.error_detail}</p>}
         {emailTestMessage && <p role="status" className="mt-2 text-sm">{emailTestMessage}</p>}
       </section>
 

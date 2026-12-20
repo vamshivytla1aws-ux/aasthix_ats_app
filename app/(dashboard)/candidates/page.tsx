@@ -1,7 +1,7 @@
 "use client";
 
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { useListSearchParam } from "@/lib/useListSearchParam";
 import useSWR from "swr";
 import { ChevronDown, ChevronUp, Filter, SlidersHorizontal, UserPlus } from "lucide-react";
 import CandidateForm from "@/components/CandidateForm";
@@ -51,7 +51,6 @@ const SCOPE_PILLS: { id: CandidateSearchScope; label: string }[] = [
 ];
 
 function CandidatesPageInner() {
-  const searchParams = useSearchParams();
   const { density, setDensity } = useDensity("ats:list-density", "compact");
   const {
     data: candidates = [],
@@ -67,20 +66,15 @@ function CandidatesPageInner() {
 
   const [editCandidate, setEditCandidate] = useState<Candidate | null>(null);
   const [addFormExpanded, setAddFormExpanded] = useState(false);
-  const [heroSearch, setHeroSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [searchScope, setSearchScope] = useState<CandidateSearchScope>("all");
+  const [heroSearch, setHeroSearch] = useListSearchParam<string>("q", "");
+  const [debouncedSearch, setDebouncedSearch] = useState(heroSearch);
+  const [searchScope, setSearchScope] = useListSearchParam<CandidateSearchScope>("scope", "all", SCOPE_PILLS.map(({ id }) => id));
   const [filterOpen, setFilterOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
-  const [filterLocation, setFilterLocation] = useState("");
-  const [filterSkillset, setFilterSkillset] = useState("");
-  const [filterStatus, setFilterStatus] = useState<"All" | "Active" | "Placed">("All");
+  const [filterLocation, setFilterLocation] = useListSearchParam<string>("location", "");
+  const [filterSkillset, setFilterSkillset] = useListSearchParam<string>("skills", "");
+  const [filterStatus, setFilterStatus] = useListSearchParam<"All" | "Active" | "Placed">("status", "All", ["All", "Active", "Placed"]);
   const [toast, setToast] = useState<{ message: string; variant: "success" | "error" } | null>(null);
-
-  useEffect(() => {
-    const q = searchParams.get("q");
-    if (q != null) setHeroSearch(q);
-  }, [searchParams]);
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedSearch(heroSearch.trim()), 280);
@@ -140,7 +134,7 @@ function CandidatesPageInner() {
     setFilterLocation("");
     setFilterSkillset("");
     setFilterStatus("All");
-  }, []);
+  }, [setHeroSearch, setSearchScope, setFilterLocation, setFilterSkillset, setFilterStatus]);
 
   const selectedList = useMemo(
     () => candidates.filter((c) => selectedIds.has(c.id)),

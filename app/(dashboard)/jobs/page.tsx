@@ -8,6 +8,7 @@ import JobForm from "@/components/JobForm";
 import { JobList } from "@/components/JobList";
 import Toast from "@/components/Toast";
 import { useRouter, useSearchParams } from "next/navigation";
+import { listDetailHref } from "@/lib/useListSearchParam";
 import { useDensity } from "@/lib/useDensity";
 import DensityToggle from "@/components/ui/DensityToggle";
 import AccessGate from "@/components/AccessGate";
@@ -49,6 +50,7 @@ function JobsTableSkeleton() {
 
 function StandardJobsView() {
   const router = useRouter();
+  const query = useSearchParams().toString();
   const { density, setDensity } = useDensity("ats:list-density", "compact");
   const { data: jobs = [], error, isLoading, mutate } = useSWR<Job[]>("/api/jobs");
   const { data: jobRisksData } = useSWR<{ enabled?: boolean; rows?: Array<{ entity_id: number; risk_score: number }> }>(
@@ -106,7 +108,7 @@ function StandardJobsView() {
     }
   }
 
-  const openCount = jobs.filter((j) => (j.status || "Open").toLowerCase().includes("open")).length;
+  const openCount = jobs.filter((j) => (j.status || "Open").toLowerCase() === "open").length;
   const highRiskJobs =
     Array.isArray(jobRisksData?.rows) ? jobRisksData!.rows.filter((row) => Number(row.risk_score) >= 75).length : 0;
 
@@ -202,7 +204,7 @@ function StandardJobsView() {
             jobs={jobs}
             density={density}
             canManageJobs={canManageJobs}
-            onView={(job) => router.push(`/jobs/${job.id}`)}
+            onView={(job) => router.push(listDetailHref("/jobs", job.id, query))}
             onEdit={(job) => {
               setEditingJob(job);
               setEditOpen(true);

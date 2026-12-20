@@ -211,6 +211,7 @@ test("HR home keeps the common tasks visible and more tools collapsed", async ({
 test("HR sets employee login from the employee record", async ({ page, context }) => {
   await context.addCookies([{ name: "ats_token", value: "mock", url: "http://127.0.0.1:3000" }]);
   let ready = false;
+  const expiresAt = new Date(Date.now() + 3600_000).toISOString();
   await page.route("**/api/**", async route => {
     const path = new URL(route.request().url()).pathname;
     let body: unknown = {};
@@ -220,9 +221,9 @@ test("HR sets employee login from the employee record", async ({ page, context }
       features: [{ id: "profile", label: "Profile", enabled: true }, { id: "leave", label: "Leave", enabled: false }] };
     else if (path === "/api/hrms/employees/12/login") {
       if (route.request().method() === "POST") {
-        expect(route.request().postDataJSON()).toEqual({ joiningDate: "2026-05-13" });
-        ready = true; body = { ok: true };
-      } else body = { email: employee.email, loginReady: ready, active: true, loginPath: "/employee/login", joiningDate: ready ? "2026-05-13" : null };
+        expect(route.request().postData()).toBeNull();
+        ready = true; body = { email: employee.email, password: "test-only-password", loginPath: "/employee/login", expiresAt };
+      } else body = { email: employee.email, loginReady: ready, active: true, loginPath: "/employee/login", expiresAt: ready ? expiresAt : null };
     }
     await route.fulfill({ json: body });
   });
@@ -233,12 +234,13 @@ test("HR sets employee login from the employee record", async ({ page, context }
   await expect(preview).toContainText("Leave · Hidden");
   await expect(page.getByRole("checkbox", { name: "Profile access", exact: true })).toBeDisabled();
   await expect(page.getByText("Password not set", { exact: false })).toBeVisible();
-  await page.getByLabel("Date of joining", { exact: true }).fill("2026-05-13");
-  await page.getByRole("button", { name: "Set joining date password", exact: true }).click();
-  await expect(page.getByRole("status")).toContainText("Password saved");
-  await expect(page.getByLabel("Date of joining", { exact: true })).toHaveValue("2026-05-13");
-  await expect(page.getByRole("button", { name: "Reset password to joining date", exact: true })).toBeVisible();
-  await expect(page.getByText("Ready to sign in", { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: "Generate temporary password", exact: true }).click();
+  const credential = page.getByRole("region", { name: "Temporary sign-in details" });
+  await expect(credential).toContainText("test-only-password");
+  await credential.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(credential).not.toBeVisible();
+  await expect(page.getByRole("button", { name: "Reset sign-in", exact: true })).toBeVisible();
+  await expect(page.getByText("Waiting for first sign-in", { exact: false })).toBeVisible();
   expect(ready).toBe(true);
 });
 

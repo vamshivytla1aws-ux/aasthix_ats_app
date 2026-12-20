@@ -3,6 +3,7 @@
 import React, { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { listReturnHref } from "@/lib/useListSearchParam";
 import { Check, Download, FileUp, Mail, MapPin, Pencil, Phone, X } from "lucide-react";
 import CandidateForm from "@/components/CandidateForm";
 import CandidateHeader from "@/components/candidate/CandidateHeader";
@@ -156,6 +157,7 @@ const TABS = [
 function CandidateProfilePageContent() {
   const params = useParams<{ id: string }>();
   const searchParams = useSearchParams();
+  const backToCandidates = listReturnHref("/candidates", searchParams.get("returnTo"));
   const candidateId = Number(params?.id);
   const { density, setDensity } = useDensity("candidate_profile_density", "compact");
 
@@ -266,7 +268,7 @@ function CandidateProfilePageContent() {
       <div className={`${UI.enterprise.elevatedCard} p-6`}>
         <div className="text-base font-semibold text-slate-900 dark:text-slate-100">Unable to load profile</div>
         <div className="mt-1 text-sm text-red-600 dark:text-red-400">{error || "Unknown error"}</div>
-        <Link href="/candidates" className="mt-4 inline-block text-sm font-semibold text-blue-700 hover:underline dark:text-blue-400">
+        <Link href={backToCandidates} className="mt-4 inline-block text-sm font-semibold text-blue-700 hover:underline dark:text-blue-400">
           Back to candidates
         </Link>
       </div>
@@ -889,7 +891,7 @@ function CandidateProfilePageContent() {
         </div>
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Link href="/candidates" className="text-xs font-semibold text-blue-700 hover:underline dark:text-blue-400">
+        <Link href={backToCandidates} className="text-xs font-semibold text-blue-700 hover:underline dark:text-blue-400">
           ← Candidates
         </Link>
         <DensityToggle density={density} onChange={setDensity} />

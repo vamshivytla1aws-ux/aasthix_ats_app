@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { listDetailHref } from "@/lib/useListSearchParam";
 import { Download, EyeOff } from "lucide-react";
 import TableFilters from "@/components/table/TableFilters";
 import TableHeader, { SortDir, SortKey } from "@/components/table/TableHeader";
@@ -107,6 +108,7 @@ export default function DataTable({
   onRequestClearFilters,
 }: DataTableProps) {
   const router = useRouter();
+  const listQuery = useSearchParams().toString();
   const [internalSearch, setInternalSearch] = useState("");
   const search = controlledSearch !== undefined ? controlledSearch : internalSearch;
   const setSearch = onControlledSearchChange ?? setInternalSearch;
@@ -318,7 +320,7 @@ export default function DataTable({
 
   function buildRowActions(c: Candidate): RowActionItem[] {
     return [
-      { type: "link", label: "View profile", href: `/candidates/${c.id}` },
+      { type: "link", label: "View profile", href: listDetailHref("/candidates", c.id, listQuery) },
       {
         type: "button",
         label: "Edit",
@@ -670,7 +672,7 @@ export default function DataTable({
               {paged.map((c) => (
                 <tr
                   key={c.id}
-                  onClick={() => router.push(`/candidates/${c.id}`)}
+                  onClick={() => router.push(listDetailHref("/candidates", c.id, listQuery))}
                   className={["cursor-pointer", UI.enterprise.tableRow].join(" ")}
                 >
                   <td style={{ width: 44 }} className={[rowClass, "align-middle"].join(" ")} onClick={(e) => e.stopPropagation()}>
@@ -688,7 +690,7 @@ export default function DataTable({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        router.push(`/candidates/${c.id}`);
+                        router.push(listDetailHref("/candidates", c.id, listQuery));
                       }}
                       className="block max-w-[280px] truncate text-left text-blue-700 transition hover:text-blue-800 hover:underline"
                       title={`Open ${toDisplayName(c)} profile`}

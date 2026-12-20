@@ -100,6 +100,10 @@ function emptyEntry() {
 
 export default function TimesheetPage() {
   const [date, setDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  React.useEffect(() => {
+    const selectedDate = new URLSearchParams(window.location.search).get("date");
+    if (selectedDate && /^\d{4}-\d{2}-\d{2}$/.test(selectedDate)) setDate(selectedDate);
+  }, []);
   const [result, setResult] = useState<{ tone: "success" | "partial" | "blocked" | "error" | "info"; message: string; hint?: string } | null>(null);
   const [auth, setAuth] = useState<AuthPayload | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -420,7 +424,7 @@ export default function TimesheetPage() {
                 </div>
               </section>
 
-              <section className={UI.enterprise.elevatedCard + " p-5"}>
+              <section id="timesheet-register" className={UI.enterprise.elevatedCard + " scroll-mt-32 p-5"}>
                 <div className="mb-3 text-sm font-semibold text-[var(--ats-text)]">Admin register</div>
                 <div className="grid gap-3 md:grid-cols-4">
                   <div>
