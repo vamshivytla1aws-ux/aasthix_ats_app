@@ -487,6 +487,22 @@ it("counts original company account rows in the selected period without changing
     bankAsOf: "2026-05-31",
   });
   expect(may.lines).toHaveLength(0);
+  expect(may.originalBankAnnual).toEqual([
+    {
+      year: "FY 2025-26",
+      openingMinor: 0,
+      creditsMinor: 20000,
+      debitsMinor: 0,
+      closingMinor: 20000,
+    },
+    {
+      year: "FY 2026-27",
+      openingMinor: 20000,
+      creditsMinor: 20000,
+      debitsMinor: 3000,
+      closingMinor: 37000,
+    },
+  ]);
   expect(may.totals?.bankClosingMinor).toBe(0);
   expect((await monthly("2026-02")).originalSummary).toMatchObject({
     rowCount: 0,
@@ -494,6 +510,17 @@ it("counts original company account rows in the selected period without changing
     closingMinor: 0,
     bankAsOf: null,
   });
+  expect((await api({ action: "import_original_history" })).status).toBe(200);
+  const params = "preset=monthly&month=2026-05&report=company-yearly";
+  const csv = await GET(
+    new Request(`http://localhost/test?${params}&export=csv`),
+  );
+  expect(csv.status).toBe(200);
+  expect(await csv.text()).toContain('"FY 2026-27","200.00","200.00","30.00","370.00"');
+  const pdf = await GET(
+    new Request(`http://localhost/test?${params}&export=pdf`),
+  );
+  expect(pdf.headers.get("content-type")).toBe("application/pdf");
 });
 it("exports long statements across PDF pages with matching totals and safe CSV cells", async () => {
   for (let i = 0; i < 40; i++)

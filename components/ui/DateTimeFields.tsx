@@ -2,7 +2,7 @@
 
 import * as Popover from "@radix-ui/react-popover";
 import { addDays, format, isValid, parse } from "date-fns";
-import { CalendarDays, Check, ChevronDown, Clock3, X } from "lucide-react";
+import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { DayPicker, type DateRange } from "react-day-picker";
 import "react-day-picker/style.css";
@@ -30,9 +30,12 @@ type CommonProps = { className?: string; disabled?: boolean; required?: boolean;
 type FieldVariant = "default" | "dark";
 const darkFieldClass = "border-[#3a4660] bg-[#0b1223] text-slate-100 placeholder:text-slate-500 hover:border-[#52617f] focus:border-teal-400 focus:ring-teal-400/15";
 
-export function DatePicker({ value, onChange, placeholder = "Select date", min, max, className = "", disabled, required, id, variant = "default", "aria-label": ariaLabel }: CommonProps & { value: string; onChange: (value: string) => void; placeholder?: string; min?: string; max?: string; variant?: FieldVariant }) {
+export function DatePicker({ value, onChange, placeholder = "Select date", min, max, className = "", disabled, required, id, name, variant = "default", "aria-label": ariaLabel }: CommonProps & { value: string; onChange: (value: string) => void; placeholder?: string; min?: string; max?: string; name?: string; variant?: FieldVariant }) {
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState(value ? format(fromIsoDate(value) ?? new Date(), "dd-MM-yyyy") : "");
+  const [draft, setDraft] = useState(() => {
+    const date = fromIsoDate(value);
+    return date ? format(date, "dd-MM-yyyy") : "";
+  });
   const focusedRef = useRef(false);
   const generatedId = useId();
   const selected = fromIsoDate(value);
@@ -40,19 +43,30 @@ export function DatePicker({ value, onChange, placeholder = "Select date", min, 
   const maxDate = fromIsoDate(max);
   const disabledMatcher = [minDate ? { before: minDate } : null, maxDate ? { after: maxDate } : null].filter(Boolean) as Array<{ before: Date } | { after: Date }>;
   const normalizedDraft = normalizeDateInput(draft);
+  const validDate = (date: Date) => (!minDate || date >= minDate) && (!maxDate || date <= maxDate);
+  const currentDay = new Date();
+  currentDay.setHours(0, 0, 0, 0);
+  const nextDay = addDays(currentDay, 1);
 
   useEffect(() => {
-    if (!focusedRef.current) setDraft(value && selected ? format(selected, "dd-MM-yyyy") : "");
-  }, [selected, value]);
+    const date = fromIsoDate(value);
+    if (!focusedRef.current) setDraft(date ? format(date, "dd-MM-yyyy") : "");
+  }, [value]);
+
+  function selectDate(date?: Date) {
+    onChange(toIsoDate(date));
+    setDraft(date ? format(date, "dd-MM-yyyy") : "");
+    setOpen(false);
+  }
 
   function commitDate(next: string) {
     const normalized = normalizeDateInput(next);
     if (normalized === null) {
-      onChange("");
+      if (!name && !required) onChange("");
       return;
     }
     const parsed = fromIsoDate(normalized);
-    if ((minDate && parsed && parsed < minDate) || (maxDate && parsed && parsed > maxDate)) {
+    if (parsed && !validDate(parsed)) {
       onChange("");
       return;
     }
@@ -64,6 +78,7 @@ export function DatePicker({ value, onChange, placeholder = "Select date", min, 
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Anchor asChild>
         <div className={`relative ${className}`}>
+          {name && <input type="hidden" name={name} value={normalizedDraft ?? draft} />}
           <input
             id={id ?? generatedId}
             type="text"
@@ -77,7 +92,7 @@ export function DatePicker({ value, onChange, placeholder = "Select date", min, 
             onFocus={() => { focusedRef.current = true; }}
             onChange={(event) => setDraft(event.target.value)}
             onBlur={() => { focusedRef.current = false; commitDate(draft); }}
-            onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
+            onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); } }}
             className={`${UI.input} pr-11 ${variant === "dark" ? darkFieldClass : ""}`}
           />
           <Popover.Trigger asChild>
@@ -89,10 +104,10 @@ export function DatePicker({ value, onChange, placeholder = "Select date", min, 
       </Popover.Anchor>
       <Popover.Portal>
         <Popover.Content data-ats-dialog-popover className="ats-calendar-popover" sideOffset={6} align="start" collisionPadding={12} onEscapeKeyDown={(event) => event.stopPropagation()}>
-          <DayPicker className="ats-calendar" mode="single" weekStartsOn={1} selected={selected} onSelect={(date) => { const iso = toIsoDate(date); onChange(iso); setDraft(date ? format(date, "dd-MM-yyyy") : ""); setOpen(false); }} disabled={disabledMatcher.length ? disabledMatcher : undefined} captionLayout="dropdown" startMonth={minDate} endMonth={maxDate} />
+          <DayPicker className="ats-calendar" mode="single" weekStartsOn={1} selected={selected} defaultMonth={selected} onSelect={selectDate} disabled={disabledMatcher.length ? disabledMatcher : undefined} captionLayout="dropdown" startMonth={minDate ?? new Date(1900, 0)} endMonth={maxDate ?? new Date(Math.max(currentDay.getFullYear() + 10, selected?.getFullYear() ?? 0, minDate?.getFullYear() ?? 0), 11)} />
           <div className="mt-2 flex items-center justify-between border-t border-[var(--ats-border)] pt-2">
-            <div className="flex gap-1"><button type="button" className="rounded-lg px-2 py-1.5 text-xs font-semibold text-[var(--ats-primary)] hover:bg-[var(--ats-bg-panel-strong)]" onClick={() => { const date = new Date(); onChange(toIsoDate(date)); setDraft(format(date, "dd-MM-yyyy")); setOpen(false); }}>Today</button><button type="button" className="rounded-lg px-2 py-1.5 text-xs font-semibold text-[var(--ats-primary)] hover:bg-[var(--ats-bg-panel-strong)]" onClick={() => { const date = addDays(new Date(), 1); onChange(toIsoDate(date)); setDraft(format(date, "dd-MM-yyyy")); setOpen(false); }}>Tomorrow</button></div>
-            {value ? <button type="button" className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-[var(--ats-text-muted)] hover:bg-[var(--ats-bg-panel)]" onClick={() => { onChange(""); setDraft(""); setOpen(false); }}><X className="h-3.5 w-3.5" />Clear</button> : null}
+            <div className="flex gap-1"><button type="button" disabled={!validDate(currentDay)} className="rounded-lg px-2 py-1.5 text-xs font-semibold text-[var(--ats-primary)] hover:bg-[var(--ats-bg-panel-strong)] disabled:opacity-40" onClick={() => selectDate(currentDay)}>Today</button><button type="button" disabled={!validDate(nextDay)} className="rounded-lg px-2 py-1.5 text-xs font-semibold text-[var(--ats-primary)] hover:bg-[var(--ats-bg-panel-strong)] disabled:opacity-40" onClick={() => selectDate(nextDay)}>Tomorrow</button></div>
+            {value && !required ? <button type="button" className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-[var(--ats-text-muted)] hover:bg-[var(--ats-bg-panel)]" onClick={() => selectDate()}><X className="h-3.5 w-3.5" />Clear</button> : null}
           </div>
         </Popover.Content>
       </Popover.Portal>
@@ -135,8 +150,42 @@ export function DateTimePicker({ value, onChange, className = "", disabled, vari
   return <div className={`grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)] ${className}`}><DatePicker value={date} onChange={(next) => onChange(next ? `${next}T${time || "09:00"}` : "")} disabled={disabled} variant={variant} /><TimePicker value={time.slice(0, 5)} onChange={(next) => onChange(date ? `${date}T${next}` : `${toIsoDate(new Date())}T${next}`)} disabled={disabled} variant={variant} /></div>;
 }
 
-export function MonthYearPicker({ value, onChange, className = "" }: { value: string; onChange: (value: string) => void; className?: string }) {
-  const [yearValue, monthValue] = value ? value.split("-") : [String(new Date().getFullYear()), ""];
-  const years = useMemo(() => Array.from({ length: 16 }, (_, index) => new Date().getFullYear() - 10 + index), []);
-  return <div className={`grid grid-cols-2 gap-2 ${className}`}><select className={UI.select} value={monthValue} onChange={(event) => onChange(`${yearValue}-${event.target.value}`)} aria-label="Month"><option value="">Month</option>{Array.from({ length: 12 }, (_, index) => <option key={index + 1} value={String(index + 1).padStart(2, "0")}>{format(new Date(2020, index, 1), "MMMM")}</option>)}</select><select className={UI.select} value={yearValue} onChange={(event) => onChange(`${event.target.value}-${monthValue || "01"}`)} aria-label="Year">{years.map((year) => <option key={year} value={year}>{year}</option>)}</select></div>;
+export function MonthYearPicker({ value, onChange, className = "", id }: CommonProps & { value: string; onChange: (value: string) => void }) {
+  const selected = fromIsoDate(value ? `${value}-01` : "");
+  const now = new Date();
+  const [open, setOpen] = useState(false);
+  const [year, setYear] = useState(selected?.getFullYear() ?? now.getFullYear());
+  const years = useMemo(() => Array.from({ length: new Date().getFullYear() - 1989 }, (_, index) => 2000 + index), []);
+
+  return <Popover.Root open={open} onOpenChange={(next) => {
+    if (next) setYear(selected?.getFullYear() ?? now.getFullYear());
+    setOpen(next);
+  }}>
+    <Popover.Trigger asChild>
+      <button id={id} type="button" className={`${UI.input} flex items-center justify-between gap-3 text-left ${className}`}>
+        <span className="inline-flex items-center gap-2"><CalendarDays className="h-4 w-4 text-[var(--ats-primary)]" />{selected ? format(selected, "MMMM yyyy") : "Select month"}</span>
+        <ChevronDown className="h-4 w-4 text-[var(--ats-text-muted)]" />
+      </button>
+    </Popover.Trigger>
+    <Popover.Portal>
+      <Popover.Content className="ats-calendar-popover" sideOffset={6} align="start" collisionPadding={12}>
+        <div className="mb-3 flex items-center gap-2">
+          <button type="button" aria-label="Previous year" className={UI.secondaryButton} disabled={year <= 2000} onClick={() => setYear(year - 1)}><ChevronLeft className="h-4 w-4" /></button>
+          <select aria-label="Year" className={UI.select} value={year} onChange={(event) => setYear(Number(event.target.value))}>
+            {years.map((option) => <option key={option}>{option}</option>)}
+          </select>
+          <button type="button" aria-label="Next year" className={UI.secondaryButton} disabled={year >= years[years.length - 1]} onClick={() => setYear(year + 1)}><ChevronRight className="h-4 w-4" /></button>
+        </div>
+        <div className="grid grid-cols-3 gap-1.5">
+          {Array.from({ length: 12 }, (_, index) => {
+            const date = new Date(year, index, 1);
+            const month = format(date, "yyyy-MM");
+            return <button key={month} type="button" aria-label={format(date, "MMMM yyyy")} aria-pressed={value === month}
+              className={value === month ? UI.primaryButton : UI.secondaryButton}
+              onClick={() => { onChange(month); setOpen(false); }}>{format(date, "MMM")}</button>;
+          })}
+        </div>
+      </Popover.Content>
+    </Popover.Portal>
+  </Popover.Root>;
 }

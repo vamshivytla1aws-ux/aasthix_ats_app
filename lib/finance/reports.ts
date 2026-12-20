@@ -79,6 +79,16 @@ export async function exportBookReport(
           };
         }),
     );
+  } else if (report === "company-yearly") {
+    if (!data.config.settings?.originalHistoryImport)
+      throw new FinanceError("Import the original history first.", 409);
+    rows = data.originalBankAnnual.map((year) => ({
+      FinancialYear: year.year,
+      RecordedOpeningBalance: rupees(year.openingMinor),
+      CompanyCredits: rupees(year.creditsMinor),
+      CompanyDebits: rupees(year.debitsMinor),
+      RecordedClosingBalance: rupees(year.closingMinor),
+    }));
   } else if (
     report === "trial" ||
     report === "balance" ||
@@ -207,9 +217,11 @@ export async function exportBookReport(
       size: 12,
     });
     page.drawText(
-      data.provisional
-        ? "PROVISIONAL - historical classifications outstanding"
-        : "Bookkeeping report",
+      report === "company-yearly"
+        ? "Original company account entries"
+        : data.provisional
+          ? "PROVISIONAL - historical classifications outstanding"
+          : "Bookkeeping report",
       { x: 30, y: 548, font, size: 9 },
     );
     page.drawText(`Page ${pageNumber}`, { x: 752, y: 20, font, size: 8 });

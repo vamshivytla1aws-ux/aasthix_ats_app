@@ -1401,6 +1401,11 @@ export async function readBooks(workspace: number, params: URLSearchParams) {
         ),
     };
     const originalPartnerAmounts = new Map<number, number>();
+    const originalBankByYear = new Map<
+      number,
+      { creditsMinor: number; debitsMinor: number }
+    >();
+    const originalYears = new Set<number>();
     const originalSummary = {
       rowCount: 0,
       investedMinor: 0,
@@ -1413,6 +1418,9 @@ export async function readBooks(workspace: number, params: URLSearchParams) {
     for (const { original } of reviews) {
       const date = String(original.tx_date);
       if (date > range.to) continue;
+      const fiscalYear =
+        Number(date.slice(0, 4)) - (Number(date.slice(5, 7)) < 4 ? 1 : 0);
+      originalYears.add(fiscalYear);
       const inPeriod = date >= range.from;
       if (inPeriod) {
         originalSummary.rowCount++;
@@ -1433,6 +1441,13 @@ export async function readBooks(workspace: number, params: URLSearchParams) {
       if (original.kind !== "company_account_entry") continue;
       const credit = original.account_entry_type === "credit";
       const amount = Number(original.total_minor);
+      const yearTotals = originalBankByYear.get(fiscalYear) ?? {
+        creditsMinor: 0,
+        debitsMinor: 0,
+      };
+      if (credit) yearTotals.creditsMinor += amount;
+      else yearTotals.debitsMinor += amount;
+      originalBankByYear.set(fiscalYear, yearTotals);
       if (!inPeriod) originalSummary.openingMinor += credit ? amount : -amount;
       else if (credit) originalSummary.creditsMinor += amount;
       else originalSummary.debitsMinor += amount;
@@ -1447,6 +1462,23 @@ export async function readBooks(workspace: number, params: URLSearchParams) {
       originalSummary.openingMinor +
       originalSummary.creditsMinor -
       originalSummary.debitsMinor;
+    const fiscalYears = Array.from(originalYears).sort((a, b) => a - b);
+    let closingMinor = 0;
+    const originalBankAnnual = fiscalYears.map((year) => {
+      const openingMinor = closingMinor;
+      const { creditsMinor, debitsMinor } = originalBankByYear.get(year) ?? {
+        creditsMinor: 0,
+        debitsMinor: 0,
+      };
+      closingMinor += creditsMinor - debitsMinor;
+      return {
+        year: `FY ${year}-${String(year + 1).slice(-2)}`,
+        openingMinor,
+        creditsMinor,
+        debitsMinor,
+        closingMinor,
+      };
+    });
     const partnersWithLegacy = partnerStatements.map((partner) => {
       const annual = new Map<string, number>();
       for (const row of reviews) {
@@ -1456,7 +1488,6 @@ export async function readBooks(workspace: number, params: URLSearchParams) {
         if (date > range.to) continue;
         const year =
           Number(date.slice(0, 4)) - (Number(date.slice(5, 7)) < 4 ? 1 : 0);
-        const label = `FY ${year}-${String(year + 1).slice(-2)}`;
         const amount = (row.original.payments_json || [])
           .filter(
             (allocation: { partnerId: number }) =>
@@ -1467,14 +1498,14 @@ export async function readBooks(workspace: number, params: URLSearchParams) {
               sum + Number(allocation.amountMinor),
             0,
           );
-        if (amount) annual.set(label, (annual.get(label) || 0) + amount);
+        if (amount) annual.set(year, (annual.get(year) || 0) + amount);
       }
       return {
         ...partner,
-        legacyAnnual: Array.from(annual, ([year, amountMinor]) => ({
-          year,
-          amountMinor,
-        })).sort((a, b) => a.year.localeCompare(b.year)),
+        legacyAnnual: fiscalYears.map((year) => ({
+          year: `FY ${year}-${String(year + 1).slice(-2)}`,
+          amountMinor: annual.get(year) || 0,
+        })),
       };
     });
     const documents = (
@@ -1563,6 +1594,7 @@ export async function readBooks(workspace: number, params: URLSearchParams) {
           periodMinor: originalPartnerAmounts.get(partner.id) || 0,
         })),
       },
+      originalBankAnnual,
       documents: documents.map((d) => ({
         ...d,
         outstandingMinor: Number(d.amount_minor) - Number(d.settled_minor),
