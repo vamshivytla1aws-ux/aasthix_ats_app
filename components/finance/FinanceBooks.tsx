@@ -5,6 +5,7 @@ import { apiFetchJson } from "@/lib/apiClient";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { UI } from "@/lib/ui";
 import ModulePageFrame from "@/components/enterprise/ModulePageFrame";
+import { DatePicker, MonthYearPicker } from "@/components/ui/DateTimeFields";
 import OriginalFinanceHistory from "./OriginalFinanceHistory";
 import {
   Card,
@@ -69,7 +70,7 @@ export default function FinanceBooks() {
     [selectedBank, setSelectedBank] = React.useState("");
   const [template, setTemplate] = React.useState("capital"),
     [search, setSearch] = React.useState(""),
-    [report, setReport] = React.useState("trial");
+    [report, setReport] = React.useState("annual");
   const [review, setReview] = React.useState<Data["reviews"][number] | null>(
       null,
     ),
@@ -164,6 +165,9 @@ export default function FinanceBooks() {
     )
     .map((a) => ({ value: String(a.id), label: a.name }));
   const partner = data.partners.find((p) => String(p.id) === selectedPartner);
+  const originalPartner = data.originalSummary.partners.find(
+    (p) => p.id === partner?.id,
+  );
   const originalImport = data.config?.settings?.originalHistoryImport as
     { rowCount: number; firstDate: string; lastDate: string } | undefined;
   const originalsInPeriod = originalImport
@@ -413,47 +417,68 @@ export default function FinanceBooks() {
             {preset === "financial_year"
               ? "Financial year starts"
               : "Calendar year"}
-            <input
-              className={UI.input}
-              type="number"
-              min={2000}
-              max={9998}
+            <select
+              className={UI.select}
               value={year}
               onChange={(e) => setYear(e.target.value)}
-            />
+            >
+              {Array.from(
+                { length: start + 6 - 2000 },
+                (_, index) => start + 5 - index,
+              ).map((option) => (
+                <option key={option} value={option}>
+                  {preset === "financial_year"
+                    ? `FY ${option}-${String(option + 1).slice(-2)}`
+                    : option}
+                </option>
+              ))}
+            </select>
           </label>
         )}
         {preset === "monthly" && (
-          <label className={UI.label}>
-            Month
-            <input
-              className={UI.input}
-              type="month"
+          <div>
+            <label className={UI.label} htmlFor="finance-report-month">
+              Month
+            </label>
+            <MonthYearPicker
+              id="finance-report-month"
               value={month}
-              onChange={(e) => setMonth(e.target.value)}
+              onChange={setMonth}
             />
-          </label>
+          </div>
         )}
         {preset === "custom" && (
           <>
-            <label className={UI.label}>
-              From
-              <input
-                className={UI.input}
-                type="date"
+            <div>
+              <label className={UI.label} htmlFor="finance-report-from">
+                From
+              </label>
+              <DatePicker
+                id="finance-report-from"
+                aria-label="From"
+                required
                 value={from}
-                onChange={(e) => setFrom(e.target.value)}
+                max={to}
+                onChange={(date) => {
+                  if (date) setFrom(date);
+                }}
               />
-            </label>
-            <label className={UI.label}>
-              To
-              <input
-                className={UI.input}
-                type="date"
+            </div>
+            <div>
+              <label className={UI.label} htmlFor="finance-report-to">
+                To
+              </label>
+              <DatePicker
+                id="finance-report-to"
+                aria-label="To"
+                required
                 value={to}
-                onChange={(e) => setTo(e.target.value)}
+                min={from}
+                onChange={(date) => {
+                  if (date) setTo(date);
+                }}
               />
-            </label>
+            </div>
           </>
         )}
       </div>
@@ -854,9 +879,10 @@ export default function FinanceBooks() {
                 </Card>
                 <Card title="Original yearly investment amounts">
                   <p className="mb-3 text-sm">
-                    These archived figures use original dates and the previous
-                    investment classification. Reviewed accounting totals are
-                    shown separately above.
+                    Original amount labelled invested for {data.range.label}{" "}
+                    <strong>{rupees(originalPartner?.periodMinor || 0)}</strong>
+                    . Financial years below run through{" "}
+                    {displayDate(data.range.to)}.
                   </p>
                   <Table
                     headers={[
@@ -972,6 +998,32 @@ export default function FinanceBooks() {
         )}
         {tab === "company_account" && (
           <>
+            {originalImport && (
+              <Card title={`Original company account · ${data.range.label}`}>
+                <p className="mb-3 text-sm">
+                  These totals use the original Company Account entries. The
+                  history below also shows archived bank statement rows.
+                </p>
+                <Table
+                  headers={[
+                    "Opening balance",
+                    "Credits (money in)",
+                    "Debits (money out)",
+                    "Closing balance",
+                  ]}
+                  rows={[
+                    [
+                      rupees(data.originalSummary.openingMinor),
+                      rupees(data.originalSummary.creditsMinor),
+                      rupees(data.originalSummary.debitsMinor),
+                      data.originalSummary.bankAsOf
+                        ? rupees(data.originalSummary.closingMinor)
+                        : "Not recorded",
+                    ],
+                  ]}
+                />
+              </Card>
+            )}
             {showOriginals(
               originalsInPeriod.filter(({ original }) =>
                 [
@@ -1124,7 +1176,13 @@ export default function FinanceBooks() {
                   profit: "Profit and loss",
                   balance: "Balance sheet",
                   annual: "Partner yearly comparison",
-                  cash: "Cash / bank book",
+                  ...(originalImport
+                    ? {
+                        "company-yearly":
+                          "Company account yearly credits and debits",
+                      }
+                    : {}),
+                  cash: "Posted cash / bank book",
                   ageing: "Receivables and payables ageing",
                   tax: "GST and TDS register",
                   reconciliation: "Historical reconciliation",
@@ -1137,41 +1195,70 @@ export default function FinanceBooks() {
             </label>
             {exports()}
             {report === "annual" ? (
-              <Table
-                headers={[
-                  "Partner",
-                  "Year",
-                  "Original labelled investment",
-                  "Capital",
-                  "Loans",
-                  "Personally paid",
-                  "Returned",
-                ]}
-                rows={data.partners.flatMap((p) =>
-                  Array.from(
-                    new Set([
-                      ...p.annual.map((a) => a.year),
-                      ...p.legacyAnnual.map((a) => a.year),
-                    ]),
-                  )
-                    .sort()
-                    .map((year) => {
-                      const a = p.annual.find((a) => a.year === year);
-                      return [
-                        p.name,
-                        year,
-                        rupees(
-                          p.legacyAnnual.find((a) => a.year === year)
-                            ?.amountMinor || 0,
-                        ),
-                        rupees(a?.capitalMinor || 0),
-                        rupees(a?.loansMinor || 0),
-                        rupees(a?.personallyPaidMinor || 0),
-                        rupees(a?.returnsMinor || 0),
-                      ];
-                    }),
-                )}
-              />
+              <Card title="Partner investments by financial year">
+                <p className="mb-3 text-sm">
+                  April to March, through {displayDate(data.range.to)}. The
+                  original investment column uses the same allocations as the
+                  dashboard.
+                </p>
+                <Table
+                  headers={[
+                    "Partner",
+                    "Year",
+                    "Original labelled investment",
+                    "Capital",
+                    "Loans",
+                    "Personally paid",
+                    "Returned",
+                  ]}
+                  rows={data.partners.flatMap((p) =>
+                    Array.from(
+                      new Set([
+                        ...p.annual.map((a) => a.year),
+                        ...p.legacyAnnual.map((a) => a.year),
+                      ]),
+                    )
+                      .sort()
+                      .map((year) => {
+                        const a = p.annual.find((a) => a.year === year);
+                        return [
+                          p.name,
+                          year,
+                          rupees(
+                            p.legacyAnnual.find((a) => a.year === year)
+                              ?.amountMinor || 0,
+                          ),
+                          rupees(a?.capitalMinor || 0),
+                          rupees(a?.loansMinor || 0),
+                          rupees(a?.personallyPaidMinor || 0),
+                          rupees(a?.returnsMinor || 0),
+                        ];
+                      }),
+                  )}
+                />
+              </Card>
+            ) : report === "company-yearly" ? (
+              <Card title="Original company account by financial year">
+                <p className="mb-3 text-sm">
+                  April to March, through {displayDate(data.range.to)}.
+                </p>
+                <Table
+                  headers={[
+                    "Financial year",
+                    "Opening balance",
+                    "Credits (money in)",
+                    "Debits (money out)",
+                    "Closing balance",
+                  ]}
+                  rows={data.originalBankAnnual.map((year) => [
+                    year.year,
+                    rupees(year.openingMinor),
+                    rupees(year.creditsMinor),
+                    rupees(year.debitsMinor),
+                    rupees(year.closingMinor),
+                  ])}
+                />
+              </Card>
             ) : report === "ageing" ? (
               <Table
                 headers={[
@@ -1207,32 +1294,42 @@ export default function FinanceBooks() {
                 }}
               />
             ) : report === "cash" || report === "tax" ? (
-              <Table
-                headers={[
-                  "Date",
-                  "Voucher",
-                  "Account",
-                  "Description",
-                  "Debit",
-                  "Credit",
-                ]}
-                rows={data.lines
-                  .filter((l) =>
+              <>
+                <Card
+                  title={
                     report === "cash"
-                      ? l.is_bank
-                      : ["GST_IN", "GST_OUT", "TDS_IN", "TDS_OUT"].includes(
-                          l.code,
-                        ),
-                  )
-                  .map((l) => [
-                    displayDate(l.voucher_date),
-                    l.voucherId,
-                    l.account_name,
-                    l.narration,
-                    rupees(l.debitMinor),
-                    rupees(l.creditMinor),
-                  ])}
-              />
+                      ? "Posted cash and bank entries"
+                      : "Posted tax entries"
+                  }
+                >
+                  <Table
+                    headers={[
+                      "Date",
+                      "Voucher",
+                      "Account",
+                      "Description",
+                      "Debit",
+                      "Credit",
+                    ]}
+                    rows={data.lines
+                      .filter((l) =>
+                        report === "cash"
+                          ? l.is_bank
+                          : ["GST_IN", "GST_OUT", "TDS_IN", "TDS_OUT"].includes(
+                              l.code,
+                            ),
+                      )
+                      .map((l) => [
+                        displayDate(l.voucher_date),
+                        l.voucherId,
+                        l.account_name,
+                        l.narration,
+                        rupees(l.debitMinor),
+                        rupees(l.creditMinor),
+                      ])}
+                  />
+                </Card>
+              </>
             ) : (
               <Card
                 title={

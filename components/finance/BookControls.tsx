@@ -1,6 +1,8 @@
 "use client";
 import React from "react";
 import { UI } from "@/lib/ui";
+import { DatePicker } from "@/components/ui/DateTimeFields";
+import { normalizeDateInput } from "@/lib/dateTimeInput";
 import type { readBooks } from "@/lib/finance/books";
 export type Data = Required<Awaited<ReturnType<typeof readBooks>>> & {
   access: { owner: boolean; manage: boolean; post: boolean; lock: boolean };
@@ -150,7 +152,13 @@ export function Form({
               if (field.type === "checkbox")
                 body[field.name] = values.has(field.name);
               else if (!raw && field.optional) continue;
-              else if (field.type === "amount") body[field.name] = paise(raw);
+              else if (field.type === "date") {
+                if (!normalizeDateInput(raw))
+                  throw new Error(
+                    `Enter a valid ${field.label.toLowerCase()}.`,
+                  );
+                body[field.name] = raw;
+              } else if (field.type === "amount") body[field.name] = paise(raw);
               else if (
                 field.type === "select" &&
                 (/Id$/.test(field.name) || field.name === "id")
@@ -172,52 +180,64 @@ export function Form({
       >
         <fieldset disabled={!enabled || busy}>
           <div className="grid gap-3 sm:grid-cols-2">
-            {fields.map((field) => (
-              <label className={UI.label} key={field.name}>
-                {field.label}
-                {field.type === "select" ? (
-                  <select
-                    name={field.name}
-                    className={UI.select}
-                    defaultValue={field.value || ""}
-                    required={!field.optional}
-                  >
-                    <option value="">Choose one</option>
-                    {field.options?.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                ) : field.type === "textarea" ? (
-                  <textarea
-                    name={field.name}
-                    className={UI.input}
-                    defaultValue={field.value}
-                    required={!field.optional}
-                    maxLength={1000}
-                  />
-                ) : field.type === "checkbox" ? (
-                  <input
-                    name={field.name}
-                    type="checkbox"
-                    defaultChecked={field.value === "true"}
-                  />
-                ) : (
-                  <input
-                    name={field.name}
-                    type={field.type === "date" ? "date" : "text"}
-                    inputMode={field.type === "amount" ? "decimal" : undefined}
-                    className={UI.input}
-                    defaultValue={
-                      field.value ?? (field.type === "date" ? today() : "")
-                    }
-                    required={!field.optional}
-                    maxLength={field.type ? undefined : 250}
-                  />
-                )}
-              </label>
-            ))}
+            {fields.map((field) =>
+              field.type === "date" ? (
+                <FinanceDateField
+                  key={field.name}
+                  field={field}
+                  disabled={!enabled || busy}
+                  onChange={() => {
+                    key.current = crypto.randomUUID();
+                    setError("");
+                  }}
+                />
+              ) : (
+                <label className={UI.label} key={field.name}>
+                  {field.label}
+                  {field.type === "select" ? (
+                    <select
+                      name={field.name}
+                      className={UI.select}
+                      defaultValue={field.value || ""}
+                      required={!field.optional}
+                    >
+                      <option value="">Choose one</option>
+                      {field.options?.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  ) : field.type === "textarea" ? (
+                    <textarea
+                      name={field.name}
+                      className={UI.input}
+                      defaultValue={field.value}
+                      required={!field.optional}
+                      maxLength={1000}
+                    />
+                  ) : field.type === "checkbox" ? (
+                    <input
+                      name={field.name}
+                      type="checkbox"
+                      defaultChecked={field.value === "true"}
+                    />
+                  ) : (
+                    <input
+                      name={field.name}
+                      type="text"
+                      inputMode={
+                        field.type === "amount" ? "decimal" : undefined
+                      }
+                      className={UI.input}
+                      defaultValue={field.value ?? ""}
+                      required={!field.optional}
+                      maxLength={field.type ? undefined : 250}
+                    />
+                  )}
+                </label>
+              ),
+            )}
           </div>
           {children}
           <button
@@ -234,5 +254,37 @@ export function Form({
         )}
       </form>
     </Card>
+  );
+}
+
+function FinanceDateField({
+  field,
+  disabled,
+  onChange,
+}: {
+  field: Field;
+  disabled: boolean;
+  onChange: () => void;
+}) {
+  const [value, setValue] = React.useState(field.value ?? today());
+  const id = React.useId();
+  return (
+    <div>
+      <label htmlFor={id} className={UI.label}>
+        {field.label}
+      </label>
+      <DatePicker
+        id={id}
+        name={field.name}
+        aria-label={field.label}
+        value={value}
+        required={!field.optional}
+        disabled={disabled}
+        onChange={(date) => {
+          if (date !== value) onChange();
+          setValue(date);
+        }}
+      />
+    </div>
   );
 }
