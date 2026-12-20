@@ -4,16 +4,18 @@ import Link from "next/link";
 import React, { useEffect, useState } from "react";
 import Toast from "@/components/Toast";
 import { APP_CONFIG } from "@/lib/config";
-import { navigateAfterAuthSession } from "@/lib/postAuthRedirect";
+import { navigateAfterAuthSession, safeAuthDestination } from "@/lib/postAuthRedirect";
 import { UI } from "@/lib/ui";
 
-export default function LoginForm({ employeePortal = false }: { employeePortal?: boolean }) {
+export default function LoginForm({ employeePortal = false, next }: { employeePortal?: boolean; next?: string }) {
   const [allowSignup, setAllowSignup] = useState(true);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+  const nextDestination = safeAuthDestination(next ?? null);
+  const nextQuery = nextDestination ? `?next=${encodeURIComponent(nextDestination)}` : "";
 
   useEffect(() => {
     const msg = new URLSearchParams(window.location.search).get("message");
@@ -117,13 +119,13 @@ export default function LoginForm({ employeePortal = false }: { employeePortal?:
             </button>
           </form>
 
-          <Link href={employeePortal ? "/login" : "/employee/login"} className="text-sm font-medium text-[var(--ats-primary)] hover:underline">
+          <Link href={(employeePortal ? "/login" : "/employee/login") + nextQuery} className="text-sm font-medium text-[var(--ats-primary)] hover:underline">
             {employeePortal ? "HR / recruitment sign in" : "Employee HRMS sign in"}
           </Link>
           {employeePortal ? <p className="text-xs text-[var(--ats-text-muted)]">Use the email and password provided by your HR team. Contact HR if you need access.</p> : allowSignup ? (
             <div className="text-xs leading-6 text-[var(--ats-text-muted)]">
               Don&apos;t have an account?{" "}
-              <Link href="/signup" className="font-medium text-[var(--ats-primary)] hover:underline">
+              <Link href={`/signup${nextQuery}`} className="font-medium text-[var(--ats-primary)] hover:underline">
                 Create one
               </Link>
               .

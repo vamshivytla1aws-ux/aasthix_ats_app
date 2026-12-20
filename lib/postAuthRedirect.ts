@@ -2,12 +2,23 @@
 
 import { resolveDefaultLandingPath } from "@/lib/defaultLandingPath";
 
+export function safeAuthDestination(next: string | null): string | null {
+  if (typeof next !== "string" || !next.startsWith("/") || next.startsWith("//") ||
+      next.includes("\\") || Array.from(next).some(character => character.charCodeAt(0) <= 32 || character.charCodeAt(0) === 127)) return null;
+  return next;
+}
+
 /**
  * After login/signup cookie is set: honor `next` when safe, else role-aware default.
  */
 export async function navigateAfterAuthSession(): Promise<void> {
   const params = new URLSearchParams(window.location.search);
-  const next = params.get("next");
+  const next = safeAuthDestination(params.get("next"));
+  // Chat checks the session on arrival and provides its own recovery screen.
+  if (next?.split(/[?#]/, 1)[0] === "/chat-app") {
+    window.location.replace(next);
+    return;
+  }
   try {
     const res = await fetch("/api/auth/me", { credentials: "include" });
     if (!res.ok) {
@@ -19,18 +30,12 @@ export async function navigateAfterAuthSession(): Promise<void> {
       permissions?: Record<string, boolean>;
     };
     const role = (me.user?.role || "user").toLowerCase();
-    const isSafeNext = Boolean(next && next.startsWith("/") && !next.startsWith("//") && !next.includes("\\"));
-    // Employee sessions always start in their self-service home, except when signing into the standalone chat app.
     if (role === "employee") {
-      if (isSafeNext && next!.startsWith("/chat-app")) {
-        window.location.assign(next!);
-        return;
-      }
       window.location.assign("/hrms");
       return;
     }
-    if (isSafeNext) {
-      window.location.assign(next!);
+    if (next) {
+      window.location.assign(next);
       return;
     }
     const path = resolveDefaultLandingPath(role, me.permissions || {});

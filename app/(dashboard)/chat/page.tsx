@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import useSWR from "swr";
+import { usePathname } from "next/navigation";
 import Link from "next/link";
 import AccessGate from "@/components/AccessGate";
 import EmojiPicker from "@/components/chat/EmojiPicker";
@@ -14,7 +15,6 @@ import DesktopTitlebar from "@/components/chat/DesktopTitlebar";
 import ChatAppRail from "@/components/chat/ChatAppRail";
 import {
   getDesktopBridge,
-  isDesktopAppEnvironment,
   sendChatDesktopNotification,
 } from "@/lib/chat/desktopBridge";
 import { DateTimePicker } from "@/components/ui/DateTimeFields";
@@ -611,6 +611,17 @@ async function callApiWithRetry<T = unknown>(
 }
 
 export default function ChatPage() {
+  const standalone = usePathname() === "/chat-app";
+  return (
+    <ChatPageBoundary>
+      <AccessGate permissionKey="chat.view" standaloneChat={standalone}>
+        <ChatContent standalone={standalone} />
+      </AccessGate>
+    </ChatPageBoundary>
+  );
+}
+
+function ChatContent({ standalone }: { standalone: boolean }) {
   const [activeConvId, setActiveConvId] = useState<number | null>(null);
   const [queryConversationId, setQueryConversationId] = useState<number | null>(null);
   const [queryRoomId, setQueryRoomId] = useState<number | null>(null);
@@ -704,7 +715,7 @@ export default function ChatPage() {
   }, [favoriteConversationIds, favoritesCollapsed, recentCollapsed]);
 
   useEffect(() => {
-    setDesktopFullscreenFit(isDesktopAppEnvironment());
+    setDesktopFullscreenFit(Boolean(getDesktopBridge()));
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
       const conv = Number(params.get("conversation") || "0");
@@ -721,7 +732,7 @@ export default function ChatPage() {
     });
   }, []);
 
-  const { data: convData, mutate: mutateConvs } = useSWR<{ conversations: Conversation[] }>(
+  const { data: convData, error: conversationError, isLoading: conversationsLoading, mutate: mutateConvs } = useSWR<{ conversations: Conversation[] }>(
     "/api/chat/conversations",
     dashboardFetcher,
     { refreshInterval: 30_000 }
@@ -930,8 +941,6 @@ export default function ChatPage() {
   }, [conversations, currentUserId, globalPrefData, ringVolume]);
 
   return (
-    <ChatPageBoundary>
-      <AccessGate permissionKey="chat.view">
       <div className={CHAT_UI_V2_ENABLED ? styles.page : undefined} data-chat-theme={chatTheme}>
       {desktopFullscreenFit ? (
         <DesktopTitlebar
@@ -941,7 +950,10 @@ export default function ChatPage() {
           unreadTotal={unreadTotal}
         />
       ) : null}
-      <div className={[CHAT_UI_V2_ENABLED ? styles.shell : "font-['Sora','Manrope','Inter','Segoe_UI',sans-serif] flex overflow-hidden bg-[#0a0f1f]", desktopFullscreenFit ? "h-[calc(100vh-44px)] rounded-none border-0 shadow-none" : "h-[calc(100vh-7rem)]"].join(" ")}>
+      <div className={[
+        CHAT_UI_V2_ENABLED ? styles.shell : "font-['Sora','Manrope','Inter','Segoe_UI',sans-serif] flex overflow-hidden bg-[#0a0f1f]",
+        desktopFullscreenFit ? styles.desktopShell : standalone ? styles.standaloneShell : "h-[calc(100dvh-7rem)]",
+      ].join(" ")}>
         {desktopFullscreenFit ? (
           <ChatAppRail
             activeFilter={conversationFilter}
@@ -1117,8 +1129,20 @@ export default function ChatPage() {
                 </div>
               </div>
             ) : null}
-            {filteredConversations.length === 0 ? (
-              <div className="px-4 py-10 text-center text-sm text-[var(--chat-muted)]">No conversations match this view.</div>
+            {conversationError ? (
+              <div role="status" className="space-y-2 px-4 py-4 text-center text-sm text-[var(--chat-muted)]">
+                <p>Couldn’t load conversations.</p>
+                <button type="button" className="font-semibold underline" onClick={() => void mutateConvs()}>Retry conversations</button>
+              </div>
+            ) : conversationsLoading ? (
+              <p role="status" className="px-4 py-10 text-center text-sm text-[var(--chat-muted)]">Loading conversations…</p>
+            ) : conversations.length === 0 ? (
+              <div className="space-y-2 px-4 py-10 text-center text-sm text-[var(--chat-muted)]">
+                <p>No conversations yet.</p>
+                <button type="button" className="font-semibold underline" onClick={() => setShowNewChat(true)}>Start a conversation</button>
+              </div>
+            ) : filteredConversations.length === 0 ? (
+              <p className="px-4 py-10 text-center text-sm text-[var(--chat-muted)]">No conversations match this view.</p>
             ) : null}
             {CHAT_UI_V2_ENABLED && favoriteConversations.length > 0 ? (
               <button type="button" className={styles.sectionLabel} onClick={() => setFavoritesCollapsed((value) => !value)}>
@@ -1224,8 +1248,6 @@ export default function ChatPage() {
         />
       ) : null}
       </div>
-      </AccessGate>
-    </ChatPageBoundary>
   );
 }
 

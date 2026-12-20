@@ -1,0 +1,57 @@
+import { expect, test, type Page } from "@playwright/test";
+
+test.setTimeout(90_000);
+
+async function mockChat(page: Page, sessionStatus: () => number = () => 200) {
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/auth/me") {
+      const status = sessionStatus();
+      await route.fulfill({
+        status,
+        json: status === 200
+          ? { user: { id: 1, role: "employee", full_name: "Chat Tester" }, permissions: { "chat.view": true } }
+          : { error: "Test session response" },
+      });
+    } else {
+      await route.fulfill({ json: path === "/api/chat/conversations" ? { conversations: [] } : {} });
+    }
+  });
+}
+
+test("employee sign-in returns to standalone chat", async ({ page }) => {
+  const origin = new URL(test.info().project.use.baseURL!).origin;
+  await mockChat(page);
+  await page.route("**/api/auth/login", async (route) => {
+    expect(route.request().postDataJSON()).toMatchObject({ portal: "employee", next: "/chat-app" });
+    await route.fulfill({ headers: { "Set-Cookie": "ats_token=test; Path=/" }, json: { ok: true } });
+  });
+  await page.goto("/chat-app");
+  await page.getByRole("link", { name: "Employee HRMS sign in" }).click();
+  await expect(page).toHaveURL(`${origin}/employee/login?next=%2Fchat-app`);
+  await page.getByLabel("Email").fill("employee@example.test");
+  await page.getByLabel("Password").fill("example-password");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page).toHaveURL(`${origin}/chat-app`);
+  await expect(page.getByText("No conversations yet.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Start a conversation" })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Messages" })).toBeVisible();
+});
+
+test("Chat explains a failed session check and supports retry and sign-in", async ({ page, context }) => {
+  const origin = new URL(test.info().project.use.baseURL!).origin;
+  await context.addCookies([{ name: "ats_token", value: "test", url: origin }]);
+  let status = 503;
+  await mockChat(page, () => status);
+  await page.goto("/chat-app");
+  await expect(page.getByRole("heading", { name: "Couldn’t check your access" })).toBeVisible();
+  status = 200;
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Messages" })).toBeVisible();
+  const expiredPage = await context.newPage();
+  await mockChat(expiredPage, () => 401);
+  await expiredPage.goto(`${origin}/chat-app`);
+  await expect(expiredPage.getByRole("heading", { name: "Sign in again" })).toBeVisible();
+  await expect(expiredPage.getByRole("link", { name: "Sign in", exact: true })).toHaveAttribute("href", "/login?next=%2Fchat-app");
+});
