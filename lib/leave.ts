@@ -61,7 +61,7 @@ export async function listHolidays() {
 
 async function getHolidaySet(fromDate: string, toDate: string) {
   const res = await query(
-    `SELECT holiday_date FROM holiday_calendar WHERE holiday_date BETWEEN $1::date AND $2::date`,
+    `SELECT holiday_date::text FROM holiday_calendar WHERE holiday_date BETWEEN $1::date AND $2::date`,
     [fromDate, toDate],
   );
   return new Set<string>(res.rows.map((row: any) => String(row.holiday_date).slice(0, 10)));
@@ -176,8 +176,8 @@ export async function getLeaveDashboard(userId: number) {
   };
 }
 
-export async function listLeaveRequests(userId: number, role: string) {
-  if (role === "admin" || role === "coordinator") {
+export async function listLeaveRequests(userId: number, role: string, canApproveAll = false) {
+  if (canApproveAll || role === "admin" || role === "coordinator") {
     const res = await query(
       `SELECT r.*, u.full_name AS user_name, u.email AS user_email, mu.full_name AS manager_name
        FROM leave_requests r
@@ -259,25 +259,23 @@ export async function decideLeaveRequest(input: {
     Number(request.manager_user_id || 0) === input.actorUserId;
   if (!actorCanApprove) throw new Error("You can only approve your mapped team requests.");
 
-  await query(
-    `UPDATE leave_requests
-     SET status = $2, decision_note = $3, decided_by_user_id = $4, decided_at = NOW(), updated_at = NOW()
-     WHERE id = $1`,
+  const decided = await query(
+    `WITH decision AS (
+       UPDATE leave_requests
+       SET status = $2, decision_note = $3, decided_by_user_id = $4, decided_at = NOW(), updated_at = NOW()
+       WHERE id = $1 AND status = 'pending'
+       RETURNING *
+     ), balance AS (
+       INSERT INTO employee_leave_balances (user_id, leave_type, used_days)
+       SELECT user_id, leave_type, paid_days FROM decision WHERE status = 'approved' AND paid_days > 0
+       ON CONFLICT (user_id, leave_type) DO UPDATE
+       SET used_days = employee_leave_balances.used_days + EXCLUDED.used_days, updated_at = NOW()
+     )
+     SELECT * FROM decision`,
     [input.requestId, input.decision, input.note || null, input.actorUserId],
   );
-
-  if (input.decision === "approved" && Number(request.paid_days || 0) > 0) {
-    await ensureBalanceRows(Number(request.user_id));
-    await query(
-      `UPDATE employee_leave_balances
-       SET used_days = used_days + $3, updated_at = NOW()
-       WHERE user_id = $1 AND leave_type = $2`,
-      [Number(request.user_id), String(request.leave_type), Number(request.paid_days || 0)],
-    );
-  }
-
-  const outRes = await query(`SELECT * FROM leave_requests WHERE id = $1`, [input.requestId]);
-  return outRes.rows[0];
+  if (!decided.rowCount) throw new Error("Leave request already decided.");
+  return decided.rows[0];
 }
 
 export async function getLeavePolicies() {

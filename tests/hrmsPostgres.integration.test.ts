@@ -5,6 +5,8 @@ import bcrypt from "bcryptjs";
 import { PDFExtract } from "pdf.js-extract";
 
 const state = vi.hoisted(() => ({ db: null as any, employeeId: 0, access: { user_id: 1, role: "workspace_owner", permissions: {} as Record<string, boolean> } }));
+const syncTeamCalendar = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/services/googleCalendar", () => ({ syncTeamCalendarMeeting: syncTeamCalendar }));
 vi.mock("@/lib/db", () => {
   const query = async (sql: string, values?: unknown[]) => {
     const result = await state.db.query(sql, values);
@@ -33,6 +35,14 @@ import { POST as saveSetup } from "@/app/api/salary-structures/route";
 import { POST as previewPackage } from "@/app/api/salary-structures/calculate/route";
 import { GET as listCorrections, PATCH as closeCorrection, POST as submitCorrection } from "@/app/api/hrms/correction-requests/route";
 import { storeEmployeeDocument, listEmployeeDocuments } from "@/lib/hrms/documents";
+import { GET as listLeave, POST as submitLeave } from "@/app/api/leave/requests/route";
+import { PATCH as decideLeave } from "@/app/api/leave/requests/[id]/route";
+import { GET as attendanceRegister, PATCH as correctAttendance } from "@/app/api/attendance/register/route";
+import { POST as submitTimesheet } from "@/app/api/timesheet/header/route";
+import { GET as timesheetRegister } from "@/app/api/timesheet/register/route";
+import { GET as listTeamEvents, POST as scheduleTeamEvent } from "@/app/api/team-calendar/events/route";
+import { PATCH as rescheduleTeamEvent } from "@/app/api/team-calendar/events/[id]/route";
+import { kolkataLocalToUtcIso } from "@/lib/timezones";
 
 const employeeInput = { employeeIdCode: "EMP-12", fullName: "Sample Employee", email: "employee@example.test", department: "Engineering", designation: "SDE II", joiningDate: "2026-05-13", status: "active" as const, role: "employee" };
 const employeeContext = () => ({ params: { id: String(state.employeeId) } });
@@ -54,8 +64,8 @@ describe("core HRMS with PostgreSQL storage and numbered migrations", () => {
       role TEXT NOT NULL DEFAULT 'employee', password_hash TEXT, is_active BOOLEAN DEFAULT true, token_version INTEGER DEFAULT 1,
       first_login_completed_at TIMESTAMPTZ, created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW());
       CREATE TABLE app_audit_events (id SERIAL PRIMARY KEY, actor_user_id INTEGER, action TEXT, metadata JSONB);
-      CREATE TABLE user_permissions (user_id INTEGER REFERENCES users(id), permission_key TEXT, allowed BOOLEAN);`);
-    for (const name of ["0064_employee_attendance.sql", "0073_salary_module.sql", "0074_hrms_leave_module.sql", "0075_hrms_enterprise_modules.sql",
+      CREATE TABLE user_permissions (user_id INTEGER REFERENCES users(id), permission_key TEXT, allowed BOOLEAN, updated_at TIMESTAMPTZ, UNIQUE(user_id, permission_key));`);
+    for (const name of ["0064_employee_attendance.sql", "0065_timesheet_module.sql", "0066_shift_timings_and_timesheet_self_access.sql", "0071_team_calendar_events.sql", "0073_salary_module.sql", "0074_hrms_leave_module.sql", "0075_hrms_enterprise_modules.sql",
       "0076_payroll_locked_status.sql", "0077_hrms_doc_compliance_payroll_controls.sql", "0078_payslip_tax_sheet_snapshot.sql", "0086_salary_defined_work_days.sql",
       "0104_employee_directory_baseline.sql", "0105_personal_access_tokens.sql", "0108_agreed_salary_breakup.sql", "0109_payslip_employee_snapshot.sql", "0110_employee_job_details.sql",
       reviewMigration, "0118_temporary_password_onboarding.sql"]) await migration(name);
@@ -66,6 +76,59 @@ describe("core HRMS with PostgreSQL storage and numbered migrations", () => {
     await state.db.query("INSERT INTO users (full_name,email,role) VALUES ('Sample HR','hr@example.test','workspace_owner')");
     state.access = { user_id: 1, role: "workspace_owner", permissions: getEffectivePermissions("workspace_owner", new Map()) };
     state.employeeId = await createEmployee(employeeInput, 1);
+  });
+
+  it("schedules and reschedules a meeting in IST against the same calendar event", async () => {
+    syncTeamCalendar.mockReset().mockResolvedValue({
+      status: "scheduled", external_calendar_event_id: "calendar-test-event", meet_link: "https://meet.example.test/qa",
+      organizer_email: "owner@example.test", synced_at: new Date().toISOString(), error: null,
+    });
+    const date = "2026-06-15";
+    const created = await scheduleTeamEvent(request({
+      title: "Test interview", attendee_user_ids: [state.employeeId],
+      start_at: kolkataLocalToUtcIso(date, "10:15"), end_at: kolkataLocalToUtcIso(date, "10:45"),
+    }));
+    expect(created.status, await created.clone().text()).toBe(200);
+    const { event } = await created.json();
+    expect(event).toMatchObject({ start_at: "2026-06-15T04:45:00.000Z", timezone: "Asia/Kolkata" });
+    const changed = await rescheduleTeamEvent(request({
+      start_at: kolkataLocalToUtcIso(date, "15:30"), end_at: kolkataLocalToUtcIso(date, "16:00"),
+    }), { params: { id: String(event.id) } });
+    expect(changed.status, await changed.clone().text()).toBe(200);
+    const { events } = await (await listTeamEvents(new Request(`http://localhost/test?from=${date}&to=${date}`))).json();
+    expect(events).toEqual([expect.objectContaining({ id: event.id, start_at: "2026-06-15T10:00:00.000Z", external_calendar_event_id: "calendar-test-event" })]);
+    expect(syncTeamCalendar).toHaveBeenCalledTimes(2);
+    expect(syncTeamCalendar.mock.calls[1][0]).toMatchObject({ existingEventId: "calendar-test-event" });
+  });
+
+  it("keeps leave approvals, attendance corrections and timesheet review scoped to the selected employee and period", async () => {
+    const employeeId = state.employeeId;
+    const owner = state.access;
+    const date = "2026-05-04";
+    const registerRequest = new Request(`http://localhost/test?date=${date}&user_id=${employeeId}`);
+    state.access = { user_id: employeeId, role: "employee", permissions: getEffectivePermissions("employee", new Map()) };
+    const applied = await submitLeave(request({ leave_type: "casual", from_date: date, to_date: date }));
+    expect(applied.status).toBe(200);
+    const { request: leave } = await applied.json();
+    expect(Number(leave.paid_days)).toBe(1);
+    expect((await attendanceRegister(registerRequest)).status).toBe(403);
+    expect((await timesheetRegister(registerRequest)).status).toBe(403);
+    expect((await submitTimesheet(request({ entry_date: date, status: "submitted" }))).status).toBe(200);
+
+    state.access = owner;
+    expect((await (await listLeave()).json()).requests).toEqual(expect.arrayContaining([expect.objectContaining({ id: leave.id, status: "pending" })]));
+    const context = { params: { id: String(leave.id) } };
+    const decisions = await Promise.all([decideLeave(request({ decision: "approved" }), context), decideLeave(request({ decision: "approved" }), context)]);
+    expect(decisions.map(result => result.status).sort()).toEqual([200, 400]);
+    const balance = await state.db.query("SELECT used_days FROM employee_leave_balances WHERE user_id = $1 AND leave_type = 'casual'", [employeeId]);
+    expect(Number(balance.rows[0].used_days)).toBe(1);
+
+    const register = await attendanceRegister(registerRequest);
+    expect(register.status).toBe(200);
+    expect((await register.json()).rows[0]).toMatchObject({ user_id: employeeId, status: "not_checked_in" });
+    expect((await correctAttendance(request({ user_id: employeeId, attendance_date: date, status: "present", admin_note: "Verified attendance" }))).status).toBe(200);
+    expect((await (await attendanceRegister(registerRequest)).json()).rows[0]).toMatchObject({ status: "present" });
+    expect((await (await timesheetRegister(registerRequest)).json()).rows[0]).toMatchObject({ user_id: employeeId, status: "submitted" });
   });
 
   it("saves designation and sets an expiring temporary password through the HRMS profile", async () => {

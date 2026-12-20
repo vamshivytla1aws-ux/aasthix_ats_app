@@ -9,7 +9,9 @@ export async function GET() {
   const auth = await requirePermission("leave.view_self");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
   try {
-    const rows = await listLeaveRequests(auth.access.user_id, auth.access.role);
+    const canApproveAll = auth.access.permissions["leave.approve_team"] === true
+      && auth.access.permissions["leave.manage_policy"] === true;
+    const rows = await listLeaveRequests(auth.access.user_id, auth.access.role, canApproveAll);
     return NextResponse.json({ requests: rows });
   } catch (error) {
     console.error("GET /api/leave/requests", error);

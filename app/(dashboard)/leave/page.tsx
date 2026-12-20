@@ -13,6 +13,7 @@ import { dashboardFetcher } from "@/lib/swrFetcher";
 import { UI } from "@/lib/ui";
 import { toneFromStatus, toToastTone, toastMsForTone } from "@/lib/operationFeedback";
 import { DatePicker } from "@/components/ui/DateTimeFields";
+import { downloadHrmsCsv } from "@/lib/hrms/csv";
 
 type LeaveRequest = {
   id: number;
@@ -388,7 +389,15 @@ export default function LeavePage() {
 
         {tab === "approvals" && canApproveTeam ? (
           <section className={UI.card + " p-4 sm:p-5"}>
-            <h3 className="mb-3 text-base font-semibold text-[var(--ats-text)]">Pending approvals</h3>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base font-semibold">Pending approvals</h3>
+              <button type="button" className={UI.secondaryButton} disabled={!approvals.length} onClick={() => downloadHrmsCsv(
+                `leave-approvals-${approvalMonth || "all-dates"}.csv`, approvals.map(row => ({
+                  Employee: row.user_name ?? "", Type: row.leave_type, From: row.from_date.slice(0, 10), To: row.to_date.slice(0, 10),
+                  "Paid days": row.paid_days, "Unpaid days": row.lop_days, Status: row.status,
+                })),
+              )}>Export approvals CSV</button>
+            </div>
             <label className="mb-3 block max-w-xs text-sm">
               Approval month
               <input type="month" className={UI.input} value={approvalMonth} onChange={event => {
