@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { ShieldAlert, Mail, ExternalLink, LayoutDashboard } from "lucide-react";
-import { apiFetchJson } from "@/lib/apiClient";
+import { ApiError, apiFetchJson } from "@/lib/apiClient";
 import { APP_CONFIG } from "@/lib/config";
 import { UI } from "@/lib/ui";
 
@@ -11,6 +11,8 @@ type MePayload = {
   user?: { role?: string; full_name?: string; email?: string };
   permissions?: Record<string, boolean>;
 };
+
+type AccessStatus = "allowed" | "denied" | "signed-out" | "unavailable";
 
 function humanizePermissionKey(key: string) {
   return key
@@ -21,34 +23,40 @@ function humanizePermissionKey(key: string) {
 
 export default function AccessGate({
   permissionKey,
+  standaloneChat = false,
   children,
 }: {
   permissionKey: string;
+  standaloneChat?: boolean;
   children: React.ReactNode;
 }) {
-  const [loading, setLoading] = useState(true);
-  const [allowed, setAllowed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [access, setAccess] = useState<{
+    key: string;
+    attempt: number;
+    status: AccessStatus;
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     async function run() {
+      let status: AccessStatus;
       try {
-        const me = await apiFetchJson<MePayload>("/api/auth/me");
-        const ok = me.permissions?.[permissionKey] === true;
-        if (!cancelled) setAllowed(ok);
-      } catch {
-        if (!cancelled) setAllowed(false);
-      } finally {
-        if (!cancelled) setLoading(false);
+        const me = await apiFetchJson<MePayload>("/api/auth/me", { redirectOnUnauthorized: false });
+        status = me.permissions?.[permissionKey] === true ? "allowed" : "denied";
+      } catch (error) {
+        status = error instanceof ApiError && error.status === 401 ? "signed-out"
+          : error instanceof ApiError && error.status === 403 ? "denied" : "unavailable";
       }
+      if (!cancelled) setAccess({ key: permissionKey, attempt, status });
     }
     run();
     return () => {
       cancelled = true;
     };
-  }, [permissionKey]);
+  }, [permissionKey, attempt]);
 
-  if (loading) {
+  if (access?.key !== permissionKey || access.attempt !== attempt) {
     return (
       <div className={`${UI.enterprise.elevatedCard} p-8 text-center text-sm text-slate-600 dark:text-slate-400`}>
         <div className="mx-auto mb-3 h-8 w-8 animate-pulse rounded-full bg-slate-200 dark:bg-slate-700" />
@@ -57,7 +65,25 @@ export default function AccessGate({
     );
   }
 
-  if (!allowed) {
+  if (access.status === "signed-out" || access.status === "unavailable") {
+    const signedOut = access.status === "signed-out";
+    const currentPath = window.location.pathname + window.location.search;
+    const portal = /^\/(hrms|salary|leave|attendance|timesheet|team-calendar)(\/|$)/.test(currentPath.split("?")[0])
+      ? "/employee/login" : "/login";
+    return (
+      <div className={`${UI.enterprise.elevatedCard} p-8 text-center`} role="status">
+        <h1 className="text-lg font-semibold">{signedOut ? "Sign in again" : "Couldn’t check your access"}</h1>
+        <p className="my-3 text-sm">{signedOut ? "Your session has expired." : "Check your connection and try again."}</p>
+        {signedOut ? (
+          <a href={`${portal}?next=${encodeURIComponent(currentPath)}`} className={UI.primaryButton}>Sign in</a>
+        ) : (
+          <button type="button" className={UI.primaryButton} onClick={() => setAttempt(attempt + 1)}>Retry</button>
+        )}
+      </div>
+    );
+  }
+
+  if (access.status === "denied") {
     const supportEmail = APP_CONFIG.supportEmail;
     const supportUrl = APP_CONFIG.supportRequestUrl;
     const permissionLabel = humanizePermissionKey(permissionKey);
@@ -72,21 +98,22 @@ export default function AccessGate({
             <h1 className="text-lg font-semibold text-amber-950 dark:text-amber-100">You don&apos;t have access to this area</h1>
             <p className="mt-1 text-sm leading-relaxed text-amber-900/90 dark:text-amber-200/90">
               Your account is signed in, but this workspace requires the{" "}
-              <span className="font-semibold text-amber-950 dark:text-amber-50">{permissionLabel}</span> permission (or an
-              workspace permission.
+              <span className="font-semibold text-amber-950 dark:text-amber-50">{permissionLabel}</span> permission.
             </p>
             <p className="mt-3 text-xs text-amber-900/75 dark:text-amber-200/70">
               If you believe this is a mistake, contact your ATS administrator or IT help desk and reference the permission
               above.
             </p>
             <div className="mt-5 flex flex-wrap gap-2">
-              <Link
+              {standaloneChat ? (
+                <a href="/login?next=%2Fchat-app" className={UI.secondaryButton}>Use another account</a>
+              ) : <Link
                 href="/dashboard"
                 className="inline-flex items-center gap-2 rounded-xl bg-amber-950 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-amber-900 dark:bg-amber-800 dark:hover:bg-amber-700"
               >
                 <LayoutDashboard className="h-4 w-4" aria-hidden />
                 Back to dashboard
-              </Link>
+              </Link>}
               {supportUrl ? (
                 <a
                   href={supportUrl}

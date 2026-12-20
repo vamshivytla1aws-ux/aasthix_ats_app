@@ -29,6 +29,16 @@
   box-shadow: 0 24px 70px -44px rgb(16 42 46 / 0.45), 0 2px 8px rgb(16 42 46 / 0.06);
 }
 
+.shell.standaloneShell,
+.shell.desktopShell {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.standaloneShell { height: 100dvh; }
+.desktopShell { height: calc(100dvh - 44px); }
+
 .shell::before {
   position: absolute;
   inset: 0;
@@ -309,8 +319,7 @@
 }
 
 @media (max-width: 767px) {
-  .desktopTitlebar, .appRail { display: none; }
-  .shell { height: 100dvh !important; border-radius: 0; border-right: 0; border-left: 0; }
+  .shell { border-radius: 0; border-right: 0; border-left: 0; }
   .sidebar { width: 100%; flex-basis: 100%; border-right: 0; }
   .workspaceHeader { padding: 10px 12px; }
   .timeline { padding: 12px 10px 16px; }

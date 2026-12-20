@@ -28,13 +28,17 @@ function redirectToLoginWithExpiredSession() {
   window.location.assign(url.toString());
 }
 
-export async function apiFetchJson<T>(input: RequestInfo | URL, init?: RequestInit): Promise<T> {
+export async function apiFetchJson<T>(
+  input: RequestInfo | URL,
+  init?: RequestInit & { redirectOnUnauthorized?: boolean },
+): Promise<T> {
+  const { redirectOnUnauthorized = true, ...requestInit } = init ?? {};
   const clientRequestId = newClientRequestId();
   const headers = new Headers(init?.headers ?? undefined);
   if (!headers.has("X-Client-Request-Id")) {
     headers.set("X-Client-Request-Id", clientRequestId);
   }
-  const mergedInit: RequestInit = { ...init, headers };
+  const mergedInit: RequestInit = { ...requestInit, headers };
 
   let res: Response;
   try {
@@ -63,7 +67,7 @@ export async function apiFetchJson<T>(input: RequestInfo | URL, init?: RequestIn
   }
 
   if (res.status === 401) {
-    redirectToLoginWithExpiredSession();
+    if (redirectOnUnauthorized) redirectToLoginWithExpiredSession();
     throw new ApiError("Unauthorized", 401, payload, requestId);
   }
 
