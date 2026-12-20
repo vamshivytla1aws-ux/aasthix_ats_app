@@ -14,11 +14,11 @@ async function mockWorkspace(page: Page, owner: boolean, salarySaved = true) {
     else if (path === "/api/hrms/employees") body = { employees: [{ id: 12, role: "employee", full_name: "Sample Employee", email: "employee@example.test", department: "Engineering", joining_date: "2026-05-13", employment_status: "active" }] };
     else if (path.endsWith("/setup")) body = { employeeId: 12, canManageAccess: owner, features, items: [
       { key: "details", label: "Profile details", status: "complete", detail: "Name and email are required." },
-      { key: "login", label: "Employee login", status: "needs_attention", detail: "Set the joining-date password." },
+      { key: "login", label: "Employee login", status: "needs_attention", detail: "Generate a temporary password." },
       { key: "salary", label: "Salary setup", status: salarySaved ? "complete" : "needs_attention", detail: "Save a salary structure before generating a payslip." },
       { key: "documents", label: "Documents", status: "optional", detail: "No configured mandatory documents are missing." },
     ] };
-    else if (path.endsWith("/login")) body = { email: "employee@example.test", loginReady: false, active: true, loginPath: "/employee/login", joiningDate: "2026-05-13" };
+    else if (path.endsWith("/login")) body = { email: "employee@example.test", loginReady: false, active: true, loginPath: "/employee/login", expiresAt: null };
     else if (path === "/api/salary-structures/12") body = { structure: salarySaved ? { ctc_annual: 1800000 } : null };
     else if (path === "/api/payslips/12") body = { payslips: [] };
     else if (path === "/api/hrms/documents") body = { documents: [] };
@@ -47,7 +47,7 @@ for (const width of [1440, 390]) {
     const checklist = page.getByRole("region", { name: "Employee setup checklist" });
     await expect(checklist.getByRole("button", { name: "Open Profile details" })).toContainText("Complete");
     await checklist.getByRole("button", { name: "Open Employee login" }).click();
-    await expect(page.getByRole("button", { name: "Set joining date password", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Generate temporary password", exact: true })).toBeVisible();
     const access = page.getByRole("region", { name: "Employee feature access" });
     await expect(access.getByRole("checkbox")).toHaveCount(8);
     await access.getByRole("checkbox", { name: "Leave access", exact: true }).uncheck();

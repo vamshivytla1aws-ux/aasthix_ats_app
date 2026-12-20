@@ -2,6 +2,12 @@ export const ATS_TIMEZONE = "Asia/Kolkata";
 export const ATS_TIMEZONE_LABEL = "IST";
 export const ATS_DATE_LOCALE = "en-IN";
 
+export function atsIsoDate(value: Date | number = Date.now()) {
+  return new Intl.DateTimeFormat("sv-SE", {
+    timeZone: ATS_TIMEZONE, year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(value);
+}
+
 export function formatInAtsTimezone(value: string | Date, options?: Intl.DateTimeFormatOptions) {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);

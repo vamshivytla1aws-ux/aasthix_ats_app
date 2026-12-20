@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
+import { listReturnHref } from "@/lib/useListSearchParam";
 import useSWR from "swr";
 import { apiFetchJson, ApiError } from "@/lib/apiClient";
 import JobMatchHubModal from "@/components/JobMatchHubModal";
@@ -147,7 +148,12 @@ function JobPipelineStats({ jobId }: { jobId: number }) {
 }
 
 export default function JobDetailPage() {
+  return <Suspense fallback={<p role="status">Loading job…</p>}><JobDetail /></Suspense>;
+}
+
+function JobDetail() {
   const params = useParams<{ id: string }>();
+  const backToJobs = listReturnHref("/jobs", useSearchParams().get("returnTo"));
   const jobId = Number(params?.id);
   const isValidId = useMemo(() => Number.isFinite(jobId), [jobId]);
   const [qBusy, setQBusy] = useState(false);
@@ -205,7 +211,7 @@ export default function JobDetailPage() {
     return (
       <ModulePageFrame title="Job" subtitle="Invalid job id">
         <div className={`${UI.enterprise.elevatedCard} p-6`}>
-          <Link href="/jobs" className="text-sm font-semibold text-blue-700 hover:underline dark:text-blue-400">
+          <Link href={backToJobs} className="text-sm font-semibold text-blue-700 hover:underline dark:text-blue-400">
             Back to jobs
           </Link>
         </div>
@@ -228,7 +234,7 @@ export default function JobDetailPage() {
     return (
       <ModulePageFrame title="Unable to load job" subtitle={(jobError as Error)?.message || "Unknown error"}>
         <div className={`${UI.enterprise.elevatedCard} p-6`}>
-          <Link href="/jobs" className="text-sm font-semibold text-blue-700 hover:underline dark:text-blue-400">
+          <Link href={backToJobs} className="text-sm font-semibold text-blue-700 hover:underline dark:text-blue-400">
             Back to jobs
           </Link>
         </div>
@@ -339,7 +345,7 @@ export default function JobDetailPage() {
           >
             JD &amp; resume matches
           </button>
-          <Link href="/jobs" className={UI.secondaryButton + " py-2 text-sm"}>
+          <Link href={backToJobs} className={UI.secondaryButton + " py-2 text-sm"}>
             Back to jobs
           </Link>
         </>
@@ -391,14 +397,14 @@ export default function JobDetailPage() {
           </div>
         </div>
 
-        <ApprovalPanel
+        <div id="job-approvals" className="scroll-mt-32"><ApprovalPanel
           jobId={jobId}
           jobStatus={job.status || ""}
           canManage={canManage}
           canApprove={canApprove}
           onStatusChange={() => void mutateJob()}
           onToast={(msg, v) => setToast({ message: msg, variant: v })}
-        />
+        /></div>
 
         <JobPipelineStats jobId={jobId} />
 

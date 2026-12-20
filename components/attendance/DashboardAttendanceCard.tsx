@@ -43,7 +43,7 @@ function formatMinutes(value: number) {
   return `${hours}h ${mins}m`;
 }
 
-export default function DashboardAttendanceCard() {
+export default function DashboardAttendanceCard({ canRecord = false }: { canRecord?: boolean }) {
   const { data, error, isLoading, mutate } = useSWR<AttendanceMeResponse>("/api/attendance/me", dashboardFetcher, {
     refreshInterval: 60_000,
     revalidateOnFocus: false,
@@ -52,7 +52,7 @@ export default function DashboardAttendanceCard() {
   const [message, setMessage] = useState<string | null>(null);
 
   const derivedStatus = useMemo(() => {
-    if (!data?.record) return "not checked in";
+    if (!data?.record) return "Not recorded";
     return data.record.status.replace(/_/g, " ");
   }, [data]);
 
@@ -78,7 +78,7 @@ export default function DashboardAttendanceCard() {
           <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--ats-text-soft)]">Attendance</div>
           <div className="mt-2 text-xl font-semibold text-[var(--ats-text)]">Today’s check-in desk</div>
           <div className="mt-1 text-sm text-[var(--ats-text-muted)]">
-            {data?.settings.company_timezone || "Asia/Kolkata"} · Start {data?.settings.start_time_local || "09:30"}
+            {data?.settings && `${data.settings.company_timezone} · Start ${data.settings.start_time_local}`}
           </div>
         </div>
         <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] text-[var(--ats-primary)]">
@@ -88,7 +88,7 @@ export default function DashboardAttendanceCard() {
 
       {isLoading && !data ? (
         <div className="mt-4 text-sm text-[var(--ats-text-muted)]">Loading attendance…</div>
-      ) : error ? (
+      ) : error || !data?.settings ? (
         <div className="mt-4 text-sm text-rose-600">Unable to load attendance right now.</div>
       ) : (
         <>
@@ -113,7 +113,7 @@ export default function DashboardAttendanceCard() {
           </div>
 
           <div className="mt-4 flex flex-wrap gap-2">
-            <button
+            {canRecord && <><button
               type="button"
               onClick={() => void runAction("checkin")}
               disabled={busy !== null || Boolean(data?.record?.first_check_in_at)}
@@ -130,7 +130,7 @@ export default function DashboardAttendanceCard() {
             >
               <LogOut className="h-4 w-4" />
               {busy === "checkout" ? "Checking out…" : "Check out"}
-            </button>
+            </button></>}
             <button type="button" onClick={() => void mutate()} className={UI.secondaryButton + " py-2 text-sm"}>
               <RefreshCw className="h-4 w-4" />
               Refresh

@@ -58,9 +58,12 @@ function buildTabs(canApproveTeam: boolean, canManagePolicy: boolean): Enterpris
 
 export default function LeavePage() {
   const [tab, setTab] = React.useState("my");
+  const [approvalMonth, setApprovalMonth] = React.useState("");
   const [employeeFilter, setEmployeeFilter] = React.useState<{ id: number; month: string } | null>(null);
   React.useEffect(() => {
     const params = new URLSearchParams(window.location.search), id = Number(params.get("user_id")), month = params.get("month");
+    if (month && /^\d{4}-(0[1-9]|1[0-2])$/.test(month)) setApprovalMonth(month);
+    if (params.get("worklist") === "approvals") setTab("approvals");
     if (Number.isInteger(id) && id > 0 && month && /^\d{4}-\d{2}$/.test(month)) { setEmployeeFilter({ id, month }); setTab("approvals"); }
   }, []);
   const [result, setResult] = React.useState<{ tone: "success" | "partial" | "blocked" | "error" | "info"; message: string; hint?: string } | null>(
@@ -94,9 +97,10 @@ export default function LeavePage() {
   const tabs = React.useMemo(() => buildTabs(canApproveTeam, canManagePolicy), [canApproveTeam, canManagePolicy]);
 
   React.useEffect(() => {
+    if (!authSwr.data) return;
     if (tabs.some((item) => item.id === tab)) return;
     setTab(tabs[0]?.id || "my");
-  }, [tab, tabs]);
+  }, [authSwr.data, tab, tabs]);
 
   const dashboardSwr = useSWR<{ balances: Array<any>; requests: LeaveRequest[]; holidays: HolidayRow[] }>(
     "/api/leave/dashboard/me",
@@ -252,7 +256,10 @@ export default function LeavePage() {
 
   const balances = React.useMemo(() => dashboardSwr.data?.balances ?? [], [dashboardSwr.data?.balances]);
   const myRequests = React.useMemo(() => dashboardSwr.data?.requests ?? [], [dashboardSwr.data?.requests]);
-  const approvals = (requestsSwr.data?.requests || []).filter((row) => row.status === "pending" && row.user_name);
+  const approvals = (requestsSwr.data?.requests || []).filter((row) => {
+    if (row.status !== "pending" || !row.user_name) return false;
+    return !approvalMonth || (row.from_date.slice(0, 7) <= approvalMonth && row.to_date.slice(0, 7) >= approvalMonth);
+  });
   const holidays = React.useMemo(() => dashboardSwr.data?.holidays ?? [], [dashboardSwr.data?.holidays]);
 
   const calendarItems = React.useMemo(() => {
@@ -382,8 +389,19 @@ export default function LeavePage() {
         {tab === "approvals" && canApproveTeam ? (
           <section className={UI.card + " p-4 sm:p-5"}>
             <h3 className="mb-3 text-base font-semibold text-[var(--ats-text)]">Pending approvals</h3>
+            <label className="mb-3 block max-w-xs text-sm">
+              Approval month
+              <input type="month" className={UI.input} value={approvalMonth} onChange={event => {
+                const month = event.target.value;
+                setApprovalMonth(month);
+                if (employeeFilter && month) setEmployeeFilter({ ...employeeFilter, month });
+                else if (!month) setEmployeeFilter(null);
+              }} />
+            </label>
             <div className="space-y-3">
-              {approvals.length === 0 ? <div className="text-sm text-[var(--ats-text-muted)]">No pending approvals.</div> : null}
+              {requestsSwr.error ? <p role="alert">Couldn’t load leave approvals. <button type="button" className="underline" onClick={() => void requestsSwr.mutate()}>Retry</button></p>
+                : requestsSwr.isLoading ? <p role="status">Loading leave approvals…</p>
+                  : approvals.length === 0 ? <div className="text-sm text-[var(--ats-text-muted)]">No pending approvals for this period.</div> : null}
               {approvals.map((row) => (
                 <div key={row.id} className={UI.sectionCard + " p-3"}>
                   <div className="text-sm font-semibold text-[var(--ats-text)]">{row.user_name || `Request #${row.id}`}</div>

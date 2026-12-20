@@ -10,6 +10,8 @@ import RowActionsMenu, { type RowActionItem } from "@/components/enterprise/RowA
 import { UI } from "@/lib/ui";
 import { REQUISITION_WORKFLOW_STEPS, normalizeRequisitionStep } from "@/lib/requisitionWorkflow";
 import SearchableSelect from "@/components/ui/SearchableSelect";
+import { listDetailHref, useListSearchParam } from "@/lib/useListSearchParam";
+import { useSearchParams } from "next/navigation";
 
 type Job = {
   id: number;
@@ -31,6 +33,7 @@ type JobQuestion = {
   reference_answer?: string | null;
   sort_order?: number;
 };
+type JobStatusFilter = "" | "Open" | "Closed" | "Pending Approval";
 
 type Props = {
   jobs: Job[];
@@ -53,9 +56,10 @@ export function JobList({
   density = "compact",
   onJobsRefresh,
 }: Props) {
-  const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"" | "Open" | "Closed">("");
-  const [employmentTypeFilter, setEmploymentTypeFilter] = useState<string>("");
+  const listQuery = useSearchParams().toString();
+  const [search, setSearch] = useListSearchParam<string>("q", "");
+  const [statusFilter, setStatusFilter] = useListSearchParam<JobStatusFilter>("status", "", ["Open", "Closed", "Pending Approval"]);
+  const [employmentTypeFilter, setEmploymentTypeFilter] = useListSearchParam<string>("employment", "");
   const [sortField, setSortField] = useState<"title" | "company" | "location" | "status" | "created_at">("created_at");
   const [sortOrder, setSortOrder] = useState<"asc" | "desc">("desc");
   const [page, setPage] = useState(1);
@@ -271,7 +275,7 @@ export function JobList({
 
   function buildJobRowActions(job: Job): RowActionItem[] {
     const items: RowActionItem[] = [
-      { type: "link", label: "View detail", href: `/jobs/${job.id}` },
+      { type: "link", label: "View detail", href: listDetailHref("/jobs", job.id, listQuery) },
       {
         type: "button",
         label: "JD & skill matches",
@@ -515,13 +519,14 @@ export function JobList({
             <SearchableSelect
               value={statusFilter}
               onChange={(val) => {
-                setStatusFilter(val as "" | "Open" | "Closed");
+                setStatusFilter(val as JobStatusFilter);
                 setPage(1);
               }}
               options={[
                 { value: "", label: "All Status" },
                 { value: "Open", label: "Open" },
                 { value: "Closed", label: "Closed" },
+                { value: "Pending Approval", label: "Pending Approval" },
               ]}
               placeholder="All Status"
               wrapperClassName="w-[150px]"

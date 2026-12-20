@@ -1,7 +1,8 @@
 "use client";
 
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
+import { useListSearchParam } from "@/lib/useListSearchParam";
 import useSWR from "swr";
 import { ChevronDown, ChevronUp, SlidersHorizontal, UserPlus } from "lucide-react";
 import AssignApplicationForm from "@/components/AssignApplicationForm";
@@ -62,26 +63,24 @@ type ApplicationRow = {
 type RecruiterOption = { id: number; full_name: string; email?: string | null };
 
 function PipelinePageContent() {
-  const router = useRouter();
-  const pathname = usePathname();
   const searchParams = useSearchParams();
   const appFromUrl = useMemo(() => {
     const raw = searchParams.get("app") ?? searchParams.get("application"); 
     const n = raw ? Number(raw) : NaN;
     return Number.isFinite(n) && n > 0 ? n : null;
   }, [searchParams]);
-  const companyFromUrl = useMemo(() => (searchParams.get("company") ?? "").trim(), [searchParams]);
 
   const { density, setDensity } = useDensity("ats:pipeline-density", "compact");
   const [error, setError] = useState<string | null>(null);
   const [canManage, setCanManage] = useState(true);
 
-  const [q, setQ] = useState("");
-  const [stage, setStage] = useState<string>("");
-  const [jobId, setJobId] = useState<string>("");
-  const [company, setCompany] = useState<string>(companyFromUrl);
+  const [q, setQ] = useListSearchParam<string>("q", "");
+  const [stage, setStage] = useListSearchParam<string>("stage", "", STAGES);
+  const [jobId, setJobId] = useListSearchParam<string>("job_id", "");
+  const [company, setCompany] = useListSearchParam<string>("company", "");
+  const [aging, setAging] = useListSearchParam<string>("aging", "", ["1"]);
   /** "" = all owners, "me" = my queue (assigned_recruiter = current user) */
-  const [assignedTo, setAssignedTo] = useState<string>("");
+  const [assignedTo, setAssignedTo] = useListSearchParam<string>("assigned_to", "", ["me"]);
   const [bulkSelectMode, setBulkSelectMode] = useState(false);
   const [selectedAppIds, setSelectedAppIds] = useState<Set<number>>(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -115,30 +114,17 @@ function PipelinePageContent() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  useEffect(() => {
-    setCompany(companyFromUrl);
-  }, [companyFromUrl]);
-
-  useEffect(() => {
-    const nextParams = new URLSearchParams(searchParams.toString());
-    if (company) nextParams.set("company", company);
-    else nextParams.delete("company");
-    const nextQs = nextParams.toString();
-    const currentQs = searchParams.toString();
-    if (nextQs === currentQs) return;
-    router.replace(`${pathname}${nextQs ? `?${nextQs}` : ""}`, { scroll: false });
-  }, [company, pathname, router, searchParams]);
-
   const applicationsKey = useMemo(() => {
     const params = new URLSearchParams();
     if (debouncedQ.trim().length > 0) params.set("q", debouncedQ.trim());
     if (stage) params.set("stage", stage);
     if (jobId) params.set("job_id", jobId);
     if (company) params.set("company", company);
+    if (aging) params.set("aging", aging);
     if (assignedTo === "me") params.set("assigned_to", "me");
     const qs = params.toString();
     return `/api/applications${qs ? `?${qs}` : ""}`;
-  }, [debouncedQ, stage, jobId, company, assignedTo]);
+  }, [debouncedQ, stage, jobId, company, assignedTo, aging]);
 
   const {
     data: applications = [],
@@ -276,7 +262,7 @@ function PipelinePageContent() {
     setBulkBusy(true);
     setBulkToast(null);
     try {
-      await apiFetchJson("/api/applications/bulk-stage", {
+      const result = await apiFetchJson<{ updated: number; errors: Array<{ id: number; error: string }> }>("/api/applications/bulk-stage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -285,11 +271,16 @@ function PipelinePageContent() {
           disposition_reason_id: bulkStage === "Rejected" ? Number(bulkDispositionId) : undefined,
         }),
       });
-      setBulkToast(`Moved ${selectedAppIds.size} application(s).`);
-      setBulkToastTone("success");
-      setSelectedAppIds(new Set());
-      setBulkStage("");
-      setBulkDispositionId("");
+      const failures = result.errors ?? [];
+      setBulkToast(failures.length
+        ? `Moved ${result.updated}. ${failures.map(item => `Application #${item.id} · ${item.error}`).join(" / ")}`
+        : `Moved ${result.updated} application(s).`);
+      setBulkToastTone(failures.length ? result.updated ? "partial" : "blocked" : "success");
+      setSelectedAppIds(new Set(failures.map(item => item.id)));
+      if (!failures.length) {
+        setBulkStage("");
+        setBulkDispositionId("");
+      }
       void mutateApplications();
     } catch (e: any) {
       setBulkToast(e?.message || "Bulk stage failed");
@@ -325,6 +316,7 @@ function PipelinePageContent() {
           setStage("");
           setJobId("");
           setCompany("");
+          setAging("");
           setAssignedTo("");
           setFilterDrawer(false);
         }}
@@ -482,6 +474,10 @@ function PipelinePageContent() {
           { label: "Review candidate trail", href: "/candidates" },
         ]}
       />
+      {aging ? <div className="flex items-center gap-3 text-sm">
+        <span>Open applications with no update for more than 7 days</span>
+        <button type="button" className={UI.secondaryButton} onClick={() => setAging("")}>Clear aging filter</button>
+      </div> : null}
       {appFromUrl ? (
         <ContextualCopilotPanel scope="application" entityId={appFromUrl} subtitle={`Application #${appFromUrl}`} />
       ) : null}
@@ -575,7 +571,7 @@ function PipelinePageContent() {
                 ? "border-blue-500 bg-blue-50 text-blue-800"
                 : "border-gray-200 bg-white text-slate-700 hover:bg-gray-50",
             ].join(" ")}
-            onClick={() => setAssignedTo((v) => (v === "me" ? "" : "me"))}
+            onClick={() => setAssignedTo(assignedTo === "me" ? "" : "me")}
             title="Show only cards where you are the assigned recruiter"
           >
             My queue
@@ -603,6 +599,7 @@ function PipelinePageContent() {
               setStage("");
               setJobId("");
               setCompany("");
+              setAging("");
               setAssignedTo("");
             }}
           >

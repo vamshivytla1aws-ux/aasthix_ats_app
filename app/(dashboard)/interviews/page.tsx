@@ -1,7 +1,9 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useListSearchParam } from "@/lib/useListSearchParam";
+import { INTERVIEWS_LIST_KEY, INTERVIEW_PRESETS, interviewMatchesPreset, type InterviewPreset } from "@/lib/interviewWorklist";
 import useSWR from "swr";
 import { Calendar as CalendarIcon, Download, EyeOff, SlidersHorizontal, Trash2, UserX, XCircle } from "lucide-react";
 import { Calendar, Views } from "react-big-calendar";
@@ -26,7 +28,7 @@ import { DatePicker, TimePicker } from "@/components/ui/DateTimeFields";
 import "react-big-calendar/lib/css/react-big-calendar.css";
 import ViewportPortal from "@/components/ui/ViewportPortal";
 
-const INTERVIEWS_LIST_KEY = "/api/applications?interview_overview=1";
+
 const INTERVIEW_ALERTS_KEY = "/api/interviews/alerts";
 
 type JobOption = { id: number; title: string; company?: string | null };
@@ -197,6 +199,10 @@ function getInterviewOutcome(row: ApplicationRow) {
 }
 
 export default function InterviewsPage() {
+  return <Suspense fallback={<p role="status">Loading interviews…</p>}><InterviewWorkspace /></Suspense>;
+}
+
+function InterviewWorkspace() {
   const { density, setDensity } = useDensity("ats:interviews-density", "compact");
   const {
     data: rows = [],
@@ -256,7 +262,7 @@ export default function InterviewsPage() {
   const rescheduleInviteIdempotencyRef = useRef("");
   const [searchQ, setSearchQ] = useState("");
   const [debouncedSearchQ, setDebouncedSearchQ] = useState("");
-  const [tableViewPreset, setTableViewPreset] = useState<"all" | "scheduled" | "upcoming" | "today" | "this_week" | "overdue" | "completed" | "followup" | "no_show" | "rejected">("all");
+  const [tableViewPreset, setTableViewPreset] = useListSearchParam<InterviewPreset>("preset", "all", INTERVIEW_PRESETS);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [bulkReason, setBulkReason] = useState("");
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -350,51 +356,8 @@ export default function InterviewsPage() {
   }, [columns]);
 
   const tableRows = useMemo(() => {
-    if (tableViewPreset === "all") return sorted;
-    if (tableViewPreset === "scheduled") {
-      return sorted.filter((r) => r.stage === "Interview" && Boolean(r.interview_scheduled && r.interview_datetime));
-    }
-    if (tableViewPreset === "completed" || tableViewPreset === "followup") {
-      return sorted.filter((r) => r.interview_substatus === "completed_followup");
-    }
-    if (tableViewPreset === "no_show") {
-      return sorted.filter((r) => r.interview_substatus === "no_show" || r.interview_no_show);
-    }
-    if (tableViewPreset === "rejected") {
-      return sorted.filter((r) => r.stage === "Rejected");
-    }
-    const now = new Date();
-    const nowMs = now.getTime();
-    const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    const dayEnd = dayStart + 24 * 60 * 60 * 1000;
-    const weekEnd = dayStart + 7 * 24 * 60 * 60 * 1000;
-    if (tableViewPreset === "today") {
-      return sorted.filter((r) => {
-        if (r.stage !== "Interview" || !r.interview_datetime || !r.interview_scheduled) return false;
-        const t = new Date(r.interview_datetime).getTime();
-        return Number.isFinite(t) && t >= dayStart && t < dayEnd;
-      });
-    }
-    if (tableViewPreset === "this_week") {
-      return sorted.filter((r) => {
-        if (r.stage !== "Interview" || !r.interview_datetime || !r.interview_scheduled) return false;
-        const t = new Date(r.interview_datetime).getTime();
-        return Number.isFinite(t) && t >= dayStart && t < weekEnd;
-      });
-    }
-    if (tableViewPreset === "overdue") {
-      return sorted.filter((r) => {
-        if (r.stage !== "Interview" || !r.interview_datetime || !r.interview_scheduled) return false;
-        const t = new Date(r.interview_datetime).getTime();
-        return Number.isFinite(t) && t < nowMs;
-      });
-    }
-    const oneHour = nowMs + 60 * 60 * 1000;
-    return sorted.filter((r) => {
-      if (r.stage !== "Interview" || !r.interview_datetime || !r.interview_scheduled) return false;
-      const t = new Date(r.interview_datetime).getTime();
-      return Number.isFinite(t) && t >= nowMs && t <= oneHour;
-    });
+    const now = Date.now();
+    return sorted.filter(row => interviewMatchesPreset(row, tableViewPreset, now));
   }, [sorted, tableViewPreset]);
 
   const drawerFilteredRows = useMemo(() => {
@@ -449,33 +412,13 @@ export default function InterviewsPage() {
   const rowPadClass =
     density === "comfortable" ? "px-4 py-4" : density === "compact" ? "px-4 py-3.5" : "px-4 py-2.5";
   const kpis = useMemo(() => {
-    const total = rows.length;
-    const scheduled = rows.filter((r) => r.stage === "Interview" && Boolean(r.interview_scheduled)).length;
-    const completed = rows.filter((r) => r.interview_substatus === "completed_followup").length;
-    const noShow = rows.filter((r) => r.interview_substatus === "no_show" || r.interview_no_show).length;
-    const rejected = rows.filter((r) => r.stage === "Rejected").length;
     const now = Date.now();
-    const oneHour = now + 60 * 60 * 1000;
-    const upcoming = rows.filter((r) => {
-      if (r.stage !== "Interview" || !r.interview_datetime || !r.interview_scheduled) return false;
-      const t = new Date(r.interview_datetime).getTime();
-      return Number.isFinite(t) && t >= now && t <= oneHour;
-    }).length;
-    const startToday = new Date();
-    startToday.setHours(0, 0, 0, 0);
-    const endToday = startToday.getTime() + 24 * 60 * 60 * 1000;
-    const endWeek = startToday.getTime() + 7 * 24 * 60 * 60 * 1000;
-    const todayScheduled = rows.filter((r) => {
-      if (r.stage !== "Interview" || !r.interview_datetime || !r.interview_scheduled) return false;
-      const t = new Date(r.interview_datetime).getTime();
-      return Number.isFinite(t) && t >= startToday.getTime() && t < endToday;
-    }).length;
-    const weekScheduled = rows.filter((r) => {
-      if (r.stage !== "Interview" || !r.interview_datetime || !r.interview_scheduled) return false;
-      const t = new Date(r.interview_datetime).getTime();
-      return Number.isFinite(t) && t >= startToday.getTime() && t < endWeek;
-    }).length;
-    return { total, scheduled, upcoming, todayScheduled, weekScheduled, completed, noShow, rejected };
+    const count = (preset: InterviewPreset) => rows.filter(row => interviewMatchesPreset(row, preset, now)).length;
+    return {
+      total: rows.length, scheduled: count("scheduled"), upcoming: count("upcoming"),
+      todayScheduled: count("today"), weekScheduled: count("this_week"), completed: count("completed"),
+      noShow: count("no_show"), rejected: count("rejected"),
+    };
   }, [rows]);
 
   function exportCsv() {
@@ -506,8 +449,8 @@ export default function InterviewsPage() {
   }
 
   const events = useMemo(() => {
-    return rows
-      .filter((r) => r.stage === "Interview" && r.interview_datetime && r.interview_scheduled)
+    return filteredTableRows
+      .filter((r) => interviewMatchesPreset(r, "scheduled", Date.now()))
       .map((r) => {
         const start = new Date(r.interview_datetime as string);
         const end = new Date(start.getTime() + 60 * 60 * 1000);
@@ -519,16 +462,12 @@ export default function InterviewsPage() {
           resource: r,
         };
       });
-  }, [rows]);
+  }, [filteredTableRows]);
 
   const today = new Date();
 
   function getLocalDateTimeInputs(iso?: string | null) {
-    const base = iso ? new Date(iso) : new Date();
-    // Round to next 30-min slot for better UX.
-    base.setMinutes(Math.ceil(base.getMinutes() / 30) * 30);
-    base.setSeconds(0);
-    base.setMilliseconds(0);
+    const base = iso ? new Date(iso) : new Date(Math.ceil(Date.now() / 1_800_000) * 1_800_000);
 
     const parts = new Intl.DateTimeFormat("en-CA", {
       timeZone: ATS_TIMEZONE,
@@ -537,7 +476,7 @@ export default function InterviewsPage() {
       day: "2-digit",
       hour: "2-digit",
       minute: "2-digit",
-      hour12: false,
+      hourCycle: "h23",
     }).formatToParts(base);
     const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
     return {
@@ -652,22 +591,9 @@ export default function InterviewsPage() {
     if (!appId) return;
     if (calendarBusy !== null) return;
 
-    const moved = new Date(start as any);
-    const movedParts = new Intl.DateTimeFormat("en-CA", {
-      timeZone: ATS_TIMEZONE,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    }).formatToParts(moved);
-    const movedGet = (type: string) => movedParts.find((p) => p.type === type)?.value ?? "";
-    const newIso = kolkataLocalToUtcIso(
-      `${movedGet("year")}-${movedGet("month")}-${movedGet("day")}`,
-      `${movedGet("hour")}:${movedGet("minute")}`
-    );
-    if (!newIso) return;
+    const moved = new Date(start);
+    if (!Number.isFinite(moved.getTime())) return;
+    const newIso = moved.toISOString();
     setCalendarBusy(appId);
     setError(null);
     try {
@@ -1088,7 +1014,7 @@ export default function InterviewsPage() {
       </FilterDrawer>
       <ModulePageFrame
         title="Interviews"
-        subtitle="Schedules, SLA badges, table & calendar — monitor and act in one workspace."
+        subtitle={`Schedules and feedback · Forms and table in ${ATS_TIMEZONE_LABEL} · Calendar in device time · ${calendarStatus?.shared_google?.connected ? "Shared Google Calendar connected" : calendarStatus ? "Shared Google Calendar disconnected" : "Calendar connection status unavailable"}`}
         metrics={
           listLoadError ? (
             <span className="text-red-600 dark:text-red-400">{listLoadError}</span>
@@ -1096,13 +1022,7 @@ export default function InterviewsPage() {
             <span className="text-slate-500 dark:text-slate-400">Loading interview queue…</span>
           ) : (
             <span>
-              <span className="font-semibold text-slate-800 dark:text-slate-200">{rows.length}</span> interview overview rows
-              {drawerFilteredRows.length !== tableRows.length ? (
-                <span className="text-slate-500 dark:text-slate-400">
-                  {" "}
-                  · <span className="font-semibold text-slate-700 dark:text-slate-300">{drawerFilteredRows.length}</span> after drawer filters
-                </span>
-              ) : null}
+              <span className="font-semibold text-slate-800 dark:text-slate-200">{filteredTableRows.length}</span> {filteredTableRows.length === 1 ? "interview" : "interviews"} in this view
             </span>
           )
         }

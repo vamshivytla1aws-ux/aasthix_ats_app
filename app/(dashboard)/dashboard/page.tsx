@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import AccessGate from "@/components/AccessGate";
 import DashboardAttendanceCard from "@/components/attendance/DashboardAttendanceCard";
+import DashboardWorklist from "@/components/DashboardWorklist";
 import HrAssistantPanel from "@/components/hrAssistant/HrAssistantPanel";
 import { DASHBOARD_V2_ENABLED, INTELLIGENCE_V3_ENABLED, PERSONALIZATION_V2_ENABLED } from "@/lib/featureFlags";
 
@@ -38,17 +39,21 @@ function MetricCard({
   value,
   detail,
   icon,
+  href,
 }: {
   title: string;
   value: React.ReactNode;
   detail: string;
   icon: React.ReactNode;
+  href?: string;
 }) {
   return (
     <div className={UI.enterprise.metricCard}>
       <div className="flex items-start justify-between gap-4">
         <div>
-          <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--ats-text-soft)]">{title}</div>
+          <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--ats-text-soft)]">
+            {href ? <Link href={href} className="hover:underline">{title}</Link> : title}
+          </div>
           <div className="mt-2 text-3xl font-semibold tracking-tight text-[var(--ats-text)]">{value}</div>
           <div className="mt-1 text-sm text-[var(--ats-text-muted)]">{detail}</div>
         </div>
@@ -86,6 +91,7 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [role, setRole] = useState<string>("user");
+  const [permissions, setPermissions] = useState<Record<string, boolean>>({});
   const [widgetOrder, setWidgetOrder] = useState<string[]>([]);
   const [activePreset, setActivePreset] = useState<"admin" | "recruiter" | "employee" | "custom">("custom");
   const [intelligenceSummary, setIntelligenceSummary] = useState<any>(null);
@@ -130,8 +136,11 @@ export default function DashboardPage() {
   useEffect(() => {
     void load();
     void loadAlerts();
-    apiFetchJson<{ user?: { role?: string } }>("/api/auth/me")
-      .then((data) => setRole(String(data.user?.role || "user").toLowerCase()))
+    apiFetchJson<{ user?: { role?: string }; permissions?: Record<string, boolean> }>("/api/auth/me")
+      .then((data) => {
+        setRole(String(data.user?.role || "user").toLowerCase());
+        setPermissions(data.permissions ?? {});
+      })
       .catch(() => {});
   }, []);
 
@@ -156,10 +165,10 @@ export default function DashboardPage() {
   }, [applications]);
 
   const openJobs = useMemo(
-    () => jobs.filter((j) => (j.status || "Open").toLowerCase().includes("open")).length,
+    () => jobs.filter((j) => (j.status || "Open").toLowerCase() === "open").length,
     [jobs]
   );
-  const closedJobs = Math.max(0, jobs.length - openJobs);
+  const closedJobs = jobs.filter(job => job.status?.toLowerCase() === "closed").length;
   const conversionRate = applications.length ? Math.round((perStage.Selected / applications.length) * 100) : 0;
   const interviewLoad = perStage.Interview;
   const alertSummary = useMemo(() => {
@@ -195,7 +204,7 @@ export default function DashboardPage() {
     []
   );
   const rolePresetWidgets = useMemo(() => {
-    if (role === "admin") return presetLayouts.admin;
+    if (role === "admin" || role === "workspace_owner") return presetLayouts.admin;
     if (role === "recruiter") return presetLayouts.recruiter;
     if (role === "employee") return presetLayouts.employee;
     return presetLayouts.recruiter;
@@ -249,9 +258,9 @@ export default function DashboardPage() {
   const sections: Record<string, React.ReactNode> = {
     kpi: (
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <MetricCard title="Open jobs" value={openJobs} detail={`${closedJobs} closed roles in the system`} icon={<BriefcaseBusiness className="h-6 w-6" />} />
-        <MetricCard title="Candidate pool" value={candidates.length} detail={`${applications.length} active application records`} icon={<UsersRound className="h-6 w-6" />} />
-        <MetricCard title="Interview load" value={interviewLoad} detail={`${alertSummary.upcoming} upcoming and ${alertSummary.ongoing} live signals`} icon={<Clock3 className="h-6 w-6" />} />
+        {permissions["jobs.view"] && <MetricCard title="Open jobs" href="/jobs?status=Open" value={openJobs} detail={`Current status · ${closedJobs} closed roles`} icon={<BriefcaseBusiness className="h-6 w-6" />} />}
+        {permissions["candidates.view"] && <MetricCard title="Candidate pool" href="/candidates" value={candidates.length} detail="All candidate records" icon={<UsersRound className="h-6 w-6" />} />}
+        {permissions["pipeline.view"] && <MetricCard title="Interview stage" href="/pipeline?stage=Interview" value={interviewLoad} detail="Current stage" icon={<Clock3 className="h-6 w-6" />} />}
         <MetricCard title="Operational risk" value={riskCount} detail="Stale pipeline items and overdue interview actions" icon={<ShieldAlert className="h-6 w-6" />} />
       </div>
     ),
@@ -269,10 +278,10 @@ export default function DashboardPage() {
         </div>
         <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {STAGES.map((s) => (
-            <div key={s} className="rounded-2xl border border-[var(--ats-border-subtle)] bg-[var(--ats-bg-panel)] p-4">
+            <Link href={`/pipeline?stage=${encodeURIComponent(s)}`} key={s} className="rounded-2xl border border-[var(--ats-border-subtle)] bg-[var(--ats-bg-panel)] p-4 hover:border-teal-500">
               <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--ats-text-soft)]">{s}</div>
               <div className="mt-2 text-3xl font-semibold tracking-tight text-[var(--ats-text)]">{perStage[s]}</div>
-            </div>
+            </Link>
           ))}
         </div>
       </section>
@@ -312,7 +321,7 @@ export default function DashboardPage() {
       </section>
     ),
     assistant: <HrAssistantPanel />,
-    attendance: <DashboardAttendanceCard />,
+    attendance: permissions["attendance.view_self"] ? <DashboardAttendanceCard canRecord={permissions["attendance.manage_self"]} /> : null,
     risk_heatmap: INTELLIGENCE_V3_ENABLED ? (
       <section className={`${UI.enterprise.elevatedCard} p-6`}>
         <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[var(--ats-text-soft)]">Risk heatmap</div>
@@ -337,6 +346,7 @@ export default function DashboardPage() {
   return (
     <AccessGate permissionKey="dashboard.view">
       <div className="space-y-5">
+        <DashboardWorklist permissions={permissions} />
         <section className={UI.enterprise.commandRail}>
           <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
             <div className="max-w-3xl">
@@ -512,7 +522,7 @@ export default function DashboardPage() {
               </section>
             </div>
 
-            <DashboardAttendanceCard />
+            {sections.attendance}
 
             <HrAssistantPanel />
 

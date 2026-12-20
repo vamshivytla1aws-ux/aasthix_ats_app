@@ -21,8 +21,19 @@ function senderDomain(sender: string) {
 
 function safeFailure(provider: SendEmailProvider, detail: string) {
   const lower = detail.toLowerCase();
-  if (provider === "resend" && lower.includes("domain is not verified")) {
-    return "Resend rejected the sender because its domain is not verified. Verify SPF and DKIM in Resend, then retry.";
+  if (provider === "resend") {
+    if (lower.includes("not verified") && lower.includes("domain")) {
+      return "Resend rejected the sender because its domain is not verified. Verify SPF and DKIM in Resend, then retry.";
+    }
+    if (lower.includes("api_key") || lower.includes("api key")) {
+      return "Resend rejected the API key. Check that the active key can send from this domain.";
+    }
+    if (lower.includes("quota_exceeded") || lower.includes("rate_limit_exceeded")) {
+      return "Resend reached a sending limit. Check the account’s sending limits and retry.";
+    }
+    if (lower.includes("testing emails") || lower.includes("test emails")) {
+      return "Resend’s test sender can only send to the account owner. Set a sender on a verified domain.";
+    }
   }
   if (provider === "smtp" && (lower.includes("535") || lower.includes("invalid login") || lower.includes("badcredentials"))) {
     return "SMTP authentication failed. Use a Google Workspace App Password or disable SMTP fallback.";
@@ -87,8 +98,8 @@ export async function sendEmailMessage(opts: {
       const result = await resend.emails.send(payload as any);
       if (result.error) {
         const detail = result.error.message || "Resend rejected the email request.";
-        console.error("sendEmailMessage resend rejected", result.error);
-        const safe = safeFailure("resend", detail);
+        console.error("sendEmailMessage resend rejected", result.error.name);
+        const safe = safeFailure("resend", `${result.error.name} ${detail}`);
         failures.push(safe);
         await recordDelivery({ provider, sender: resendFrom, recipientCount: recipients.length + ccRecipients.length, status: "failed", errorCategory: detail.toLowerCase().includes("domain is not verified") ? "domain_not_verified" : "provider_rejected", errorDetail: safe });
       } else {
