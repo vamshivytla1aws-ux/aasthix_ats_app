@@ -14,7 +14,7 @@ export default function SelfServiceSalaryDetails({ employeeId }: { employeeId?: 
   const salary = data?.structure;
   return <section className={UI.card + " p-5"}>
     <h2 className="font-semibold">My salary breakup</h2>
-    <p className="mt-1 text-sm text-[var(--ats-text-muted)]">Your saved full-month setup. See issued payslips for actual monthly pay.</p>
+    <p className="mt-1 text-sm text-[var(--ats-text-muted)]">Your full-month salary setup. Issued payslips show actual monthly pay.</p>
     {error ? <p className="mt-3 text-sm">{error instanceof ApiError && error.status === 404 ? "No salary setup applies to the current month." : "Unable to load salary details. Please try again."}</p>
       : !salary ? <p className="mt-3 text-sm">Loading salary details…</p> : <>
         <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -31,7 +31,7 @@ export default function SelfServiceSalaryDetails({ employeeId }: { employeeId?: 
             </div>)}</dl>
           </section>)}
         </div>
-        {salary.mode==='Reviewed CTC'&&<div className="mt-4"><h3 className="font-semibold">Employer costs and provisions</h3><p className="my-2 text-sm">These are included in CTC and are separate from monthly cash earnings.</p><dl className="space-y-1 text-sm">{Object.entries(salary.employer_costs||{}).map(([label,value])=><div className="flex justify-between gap-3" key={label}><dt>{employerCostLabels[label]||label}</dt><dd>{rupees(value)}</dd></div>)}</dl><a className="mt-3 inline-block underline" href={`/api/hrms/ctc/${employeeId}/breakup`}>Download approved CTC statement</a></div>}
+        {salary.mode==='Reviewed CTC'&&<div className="mt-4"><h3 className="font-semibold">Employer costs and provisions</h3><p className="my-2 text-sm">These are included in CTC and are separate from monthly cash earnings.</p><dl className="space-y-1 text-sm">{Object.entries(salary.employer_costs||{}).map(([label,value])=><div className="flex justify-between gap-3" key={label}><dt>{employerCostLabels[label]||label}</dt><dd>{rupees(value)}</dd></div>)}</dl><a className="mt-3 inline-block underline" href={`/api/hrms/ctc/${employeeId}/breakup?structureId=${salary.id}`}>Download approved CTC statement</a></div>}
       </>}
   </section>;
 }

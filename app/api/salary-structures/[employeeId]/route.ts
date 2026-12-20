@@ -5,8 +5,10 @@ import {
   getSalaryStructureForMonth,
 } from "@/lib/salary/service";
 import { canAccessSalaryEmployee } from "@/lib/salary/access";
-import { employeeSalaryOverview } from "@/lib/salary/overview";
+import { selfServiceSalaryOverview } from "@/lib/salary/overview";
 import { query } from "@/lib/db";
+import { isHrmsSelfOnly } from "@/lib/hrms/accessRoles";
+import { currentPayrollMonth } from "@/lib/salary/monthDays";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,7 +27,8 @@ export async function GET(
   if (!(await canAccessSalaryEmployee(auth.access, employeeId))) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
-  const month = new URL(request.url).searchParams.get("month");
+  const selfService = isHrmsSelfOnly(auth.access.role);
+  const month = new URL(request.url).searchParams.get("month") ?? (selfService ? currentPayrollMonth() : null);
   if (
     month !== null &&
     (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || Number(month.slice(0, 4)) < 2000)
@@ -45,7 +48,7 @@ export async function GET(
       : await getLatestSalaryStructure(employeeId);
     if (!data) {
       const next =
-        month && auth.access.role !== "employee"
+        month && !selfService
           ? (
               await query(
                 "SELECT MIN(effective_from)::text AS effective_from FROM salary_structures WHERE employee_id=$1 AND effective_from>$2::date",
@@ -62,7 +65,8 @@ export async function GET(
       );
     }
     return NextResponse.json(
-      auth.access.role === "employee" ? employeeSalaryOverview(data) : data,
+      selfService ? await selfServiceSalaryOverview(employeeId, data) : data,
+      { headers: { "Cache-Control": "private, no-store" } },
     );
   } catch (error) {
     console.error("Unable to load salary structure", error);

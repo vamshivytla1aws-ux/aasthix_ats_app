@@ -1,14 +1,17 @@
 "use client";
 
-import useSWR from "swr";
+import useSWR, { useSWRConfig } from "swr";
 import AccessGate from "@/components/AccessGate";
 import ModulePageFrame from "@/components/enterprise/ModulePageFrame";
-import StatusBadge from "@/components/enterprise/StatusBadge";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { UI } from "@/lib/ui";
 import CorrectionRequests from "@/components/hrms/CorrectionRequests";
+import EditOwnPayslipDetails from "@/components/hrms/EditOwnPayslipDetails";
+import type { MaskedPayslipDetails } from "@/lib/hrms/payslipDetails";
+import Link from "next/link";
 
 type SelfProfile = {
+  id: number;
   employee_code: string;
   full_name: string;
   email: string;
@@ -29,7 +32,8 @@ function renderValue(value: string | null | undefined) {
 }
 
 export default function HrmsMyProfilePage() {
-  const { data, error } = useSWR<{ profile: SelfProfile }>("/api/hrms/profile/me", dashboardFetcher, {
+  const { mutate: refresh } = useSWRConfig();
+  const { data, error, mutate } = useSWR<{ profile: SelfProfile; payslipDetails?: MaskedPayslipDetails; canEditPayslipDetails?: boolean; canViewPay?: boolean }>("/api/hrms/profile/me", dashboardFetcher, {
     revalidateOnFocus: false,
   });
   const profile = data?.profile;
@@ -38,8 +42,8 @@ export default function HrmsMyProfilePage() {
     <AccessGate permissionKey="employee_directory.view_self">
       <ModulePageFrame
         title="My Employee Profile"
-        subtitle="Read-only HRMS summary for your employee record."
-        metrics={<StatusBadge status="View Only" />}
+        subtitle="View your employment record and update your payslip details."
+        actions={data?.canViewPay ? <Link href="/salary" className={UI.secondaryButton}>My salary and payslips</Link> : null}
       >
         {error ? <p role="alert">Unable to load your profile. Please try again.</p> : !profile ? <p>Loading profile…</p> : <div className="grid gap-4 xl:grid-cols-3">
           <section className={UI.card + " p-4 xl:col-span-2"}>
@@ -99,11 +103,15 @@ export default function HrmsMyProfilePage() {
               <div className="text-xs text-[var(--ats-text-muted)]">Profile completeness</div>
               <div className="text-lg font-semibold text-[var(--ats-text)]">{profile?.profile_completeness ?? 0}%</div>
               <div className="text-xs text-[var(--ats-text-muted)] mt-1">
-                Profile edits are controlled through HR or account settings.
+                Ask HR to correct employment details.
               </div>
             </div>
           </aside>
         </div>}
+        {profile && data?.canEditPayslipDetails && <EditOwnPayslipDetails phone={profile.phone || ""} saved={data.payslipDetails}
+          onSaved={async () => {
+            await Promise.all([mutate(), refresh(key => typeof key === "string" && key.startsWith(`/api/salary-structures/${profile.id}?`))]);
+          }} />}
         <CorrectionRequests category="profile" />
       </ModulePageFrame>
     </AccessGate>

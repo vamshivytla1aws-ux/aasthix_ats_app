@@ -7,6 +7,7 @@ import ModulePageFrame from "@/components/enterprise/ModulePageFrame";
 import HrmsSelfServiceHome from "@/components/hrms/HrmsSelfServiceHome";
 import { UI } from "@/lib/ui";
 import { dashboardFetcher } from "@/lib/swrFetcher";
+import { isHrmsSelfOnly } from "@/lib/hrms/accessRoles";
 
 const MAIN = [
   { href: "/hrms/employees", title: "Employees & Payslips", text: "Add an employee, save salary details, set up login and generate payslips.", permission: "employee_directory.view_all" },
@@ -27,7 +28,8 @@ const MORE = [
 export default function HrmsHomePage() {
   const { data: me, error } = useSWR<{ user?: { role?: string }; permissions?: Record<string, boolean> }>("/api/auth/me", dashboardFetcher);
   const permissions = me?.permissions || {};
-  const admin = me?.user?.role !== "employee" && ["employee_directory.manage", "salary.manage", "payroll.run"].some(key => permissions[key]);
+  const admin = me?.user?.role && !isHrmsSelfOnly(me.user.role)
+    && ["employee_directory.manage", "salary.manage", "payroll.run"].some(key => permissions[key]);
   if (!me && !error) return <p className="p-4 text-sm">Loading HRMS…</p>;
   return <AccessGate permissionKey="dashboard.view">
     {!admin ? <HrmsSelfServiceHome /> : <ModulePageFrame title="HRMS" subtitle="Manage your people and monthly pay in one place.">

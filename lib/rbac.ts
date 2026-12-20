@@ -1,5 +1,6 @@
 import { query } from "@/lib/db";
 import { enforceSelfServiceDependencies } from "@/lib/hrms/employeeFeatures";
+import { isHrmsSelfOnly } from "@/lib/hrms/accessRoles";
 import { requireAuthUser } from "@/lib/authServer";
 import { APP_ROLES as APP_ROLES_CONST, INVITE_ROLES as INVITE_ROLES_CONST } from "@/lib/rbacConstants";
 
@@ -133,12 +134,11 @@ const BASELINE_RECRUITER = mergeBaseline({
   "leave.view_self": true,
   "leave.apply_self": true,
   "leave.approve_team": true,
-  "employee_directory.view_team": true,
-  "documents.view_team": true,
-  "onboarding_exit.view_team": true,
-  "performance.view_team": true,
+  "employee_directory.view_self": true,
+  "documents.view_self": true,
+  "onboarding_exit.view_self": true,
+  "performance.view_self": true,
   "salary.view": true,
-  "salary.manage": true,
   "candidates.view": true,
   "candidates.manage": true,
   "jobs.view": true,
@@ -334,6 +334,15 @@ export function getEffectivePermissions(
   if (process.env.AI_INTERVIEW_ENABLED === "false") {
     for (const key of BOARD_PERMISSION_KEYS) {
       if (key.startsWith("ai_interviews.")) permissions[key] = false;
+    }
+  }
+  if (isHrmsSelfOnly(role)) {
+    for (const key of BOARD_PERMISSION_KEYS) {
+      if (/^(salary\.manage|payroll\.|attendance_rules\.|attendance_corrections\.manage|wfh\.manage)/.test(key)
+        || /^(employee_directory|documents|onboarding_exit|performance|attendance|timesheet)\.(view_all|view_team|manage_all|manage)$/.test(key)
+        || key === "leave.manage_policy" || key === "leave.approve_team") {
+        permissions[key] = false;
+      }
     }
   }
   return enforceSelfServiceDependencies(permissions);
