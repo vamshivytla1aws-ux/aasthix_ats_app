@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
-import { getAuthAccess, requirePermission } from "@/lib/rbac";
+import { requirePermission } from "@/lib/rbac";
 import { query } from "@/lib/db";
+import { canAccessSalaryEmployee } from "@/lib/salary/access";
 import { withEmployeeSnapshot } from "@/lib/salary/employeeSnapshot";
 import { buildPayslipPdf } from "@/lib/pdf/payslipExport";
 import { amountToRupeesWords } from "@/lib/salary/numberToWords";
@@ -28,8 +29,7 @@ function fyAprilIndex(month: number) {
 export async function GET(_request: Request, { params }: { params: { id: string } }) {
   const auth = await requirePermission("salary.view");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
-  const access = await getAuthAccess();
-  if (!access) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const access = auth.access;
   const payslipId = Number(params.id);
   if (!Number.isFinite(payslipId) || payslipId <= 0) {
     return NextResponse.json({ error: "Invalid payslip id" }, { status: 400 });
@@ -50,16 +50,7 @@ export async function GET(_request: Request, { params }: { params: { id: string 
   if (res.rowCount === 0) return NextResponse.json({ error: "Payslip not found" }, { status: 404 });
   let row = res.rows[0] as any;
   const employeeId = Number(row.employee_id || 0);
-  if (access.role === "employee" && access.user_id !== employeeId) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-  }
-  if (access.role === "manager" || access.role === "hiring_manager") {
-    const teamCheck = await query(
-      `SELECT id FROM users WHERE id = $1 AND reporting_manager_user_id = $2 LIMIT 1`,
-      [employeeId, access.user_id],
-    );
-    if (teamCheck.rowCount === 0) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-  }
+  if (!await canAccessSalaryEmployee(access, employeeId)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   row = withEmployeeSnapshot(row);
   let pdfBuffer = row.pdf_blob as Buffer | null;
   const simple = row.snapshot_simple ?? Boolean(row.agreed_breakup);

@@ -5,7 +5,8 @@ import { getPayrollRunByMonthYear } from "@/lib/hrms/payroll";
 import { writeAuditLog } from "@/lib/auditLog";
 import { query } from "@/lib/db";
 import { canAccessSalaryEmployee } from "@/lib/salary/access";
-import { employeeSalaryOverview } from "@/lib/salary/overview";
+import { selfServiceSalaryOverview } from "@/lib/salary/overview";
+import { isHrmsSelfOnly } from "@/lib/hrms/accessRoles";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,7 +34,7 @@ export async function GET(request: Request, { params }: { params: { employeeId: 
   }
   const data = await getEmployeeCtcByMonth(employeeId, period.month, period.year);
   if (!data) return NextResponse.json({ operation_status: "blocked", user_message: "No CTC found for selected period." }, { status: 404 });
-  return NextResponse.json({ operation_status: "success", data: auth.access.role === "employee" ? employeeSalaryOverview(data) : data });
+  return NextResponse.json({ operation_status: "success", data: isHrmsSelfOnly(auth.access.role) ? await selfServiceSalaryOverview(employeeId, data) : data });
 }
 
 export async function PATCH(request: Request, { params }: { params: { employeeId: string } }) {

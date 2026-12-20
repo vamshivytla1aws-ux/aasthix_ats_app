@@ -26,7 +26,8 @@ export async function loadEmployeeSnapshot(
     throw new Error("Choose whether to show PF/UAN details.");
   const result = await query(
     `SELECT full_name, employee_code, department, designation,
-    to_char(joining_date, 'YYYY-MM-DD') AS joining_date, work_location FROM users WHERE id = $1`,
+    to_char(joining_date, 'YYYY-MM-DD') AS joining_date, work_location,
+    to_jsonb(users)->'payslip_details' AS payslip_details FROM users WHERE id = $1`,
     [employeeId],
   );
   const employee = result.rows[0];
@@ -41,10 +42,10 @@ export async function loadEmployeeSnapshot(
     designation: value(employee.designation),
     dateOfJoining: value(employee.joining_date),
     workLocation: value(employee.work_location),
-    pan: value(structure.pan),
-    uanNumber: value(structure.uan_number),
-    pfNumber: value(structure.pf_number),
-    bankAccountNumber: value(structure.bank_account_number),
+    pan: value(employee.payslip_details?.pan ?? structure.pan),
+    uanNumber: value(employee.payslip_details?.uanNumber ?? structure.uan_number),
+    pfNumber: value(employee.payslip_details?.pfNumber ?? structure.pf_number),
+    bankAccountNumber: value(employee.payslip_details?.bankAccountNumber ?? structure.bank_account_number),
     ctcAnnual: Number(structure.ctc_annual || 0),
     simple: Boolean(
       structure.agreed_breakup ||

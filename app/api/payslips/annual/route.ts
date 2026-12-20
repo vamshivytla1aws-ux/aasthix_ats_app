@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
-import { getAuthAccess, requirePermission } from "@/lib/rbac";
+import { requirePermission } from "@/lib/rbac";
 import { query } from "@/lib/db";
+import { canAccessSalaryEmployee } from "@/lib/salary/access";
 import { withEmployeeSnapshot } from "@/lib/salary/employeeSnapshot";
 
 export const runtime = "nodejs";
@@ -44,24 +45,14 @@ type AnnualPayslipRow = {
 export async function GET(request: Request) {
   const auth = await requirePermission("salary.view");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
-  const access = await getAuthAccess();
-  if (!access) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const access = auth.access;
 
   const url = new URL(request.url);
   const requestedEmployeeId = Number(url.searchParams.get("employee_id") || 0);
   const employeeId = Number.isFinite(requestedEmployeeId) && requestedEmployeeId > 0 ? requestedEmployeeId : access.user_id;
   const startYear = parseStartYear(url.searchParams.get("start_year"));
 
-  if (access.role === "employee" && employeeId !== access.user_id) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-  }
-  if ((access.role === "manager" || access.role === "hiring_manager") && employeeId !== access.user_id) {
-    const teamCheck = await query(
-      `SELECT id FROM users WHERE id = $1 AND reporting_manager_user_id = $2 LIMIT 1`,
-      [employeeId, access.user_id],
-    );
-    if (teamCheck.rowCount === 0) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-  }
+  if (!await canAccessSalaryEmployee(access, employeeId)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const rowsRes = await query(
     `

@@ -1,0 +1,1 @@
+ALTER TABLE users ADD COLUMN IF NOT EXISTS payslip_details JSONB NOT NULL DEFAULT '{}'::jsonb;

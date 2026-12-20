@@ -9,6 +9,7 @@ import {
   withSalaryTransaction,
 } from "@/lib/salary/service";
 import { canAccessSalaryEmployee } from "@/lib/salary/access";
+import { isHrmsSelfOnly } from "@/lib/hrms/accessRoles";
 import { calculateSalaryStructure } from "@/lib/salary/engine";
 import { buildPayslipPdf } from "@/lib/pdf/payslipExport";
 import { getMonthlyApprovedLopDays } from "@/lib/leave";
@@ -124,7 +125,7 @@ export async function generatePayslipForAccess(
     const auth = { access };
     if (!access.permissions["salary.manage"])
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-    if (auth.access.role === "employee")
+    if (isHrmsSelfOnly(auth.access.role))
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     const body = (await request.json().catch(() => null)) as {
       employeeId?: number;
@@ -341,16 +342,13 @@ export async function generatePayslipForAccess(
       Math.round((prorated.grossMonthly - totalDeductionsWithLop) * 100) / 100;
     const netSalaryWords = amountToRupeesWords(netWithLop);
 
+    const employeeSnapshot = await loadEmployeeSnapshot(employeeId, latest.structure, body.showPfDetails);
     const previewHash = fingerprint({
       structure: latest.structure,
       calc,
       paidDaysResolved,
       totalLopDays,
-      identity: await loadEmployeeSnapshot(
-        employeeId,
-        latest.structure,
-        body.showPfDetails,
-      ),
+      identity: employeeSnapshot,
     });
     if (body.previewHash && body.previewHash !== previewHash)
       return NextResponse.json(
@@ -372,13 +370,9 @@ export async function generatePayslipForAccess(
           netSalaryInWords: netSalaryWords,
           payable_days: paidDaysResolved - totalLopDays,
         },
+        identity: employeeSnapshot,
       });
 
-    const employeeSnapshot = await loadEmployeeSnapshot(
-      employeeId,
-      latest.structure,
-      body.showPfDetails,
-    );
     const employeeName = employeeSnapshot.employeeName;
     const monthLabel = new Date(Date.UTC(year, month - 1, 1)).toLocaleString(
       "en-IN",

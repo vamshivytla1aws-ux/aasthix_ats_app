@@ -1,3 +1,4 @@
+import { isHrmsSelfOnly } from "@/lib/hrms/accessRoles";
 import { pool, query } from "@/lib/db";
 import { writeAuditLog } from "@/lib/auditLog";
 
@@ -208,7 +209,7 @@ export async function listEmployees(params: {
     const values: Array<string | number> = [];
     let idx = 1;
 
-    if (params.role === "employee") {
+    if (isHrmsSelfOnly(params.role)) {
       where.push(`u.id = $${idx++}`);
       values.push(params.actorUserId);
     } else if (params.role === "hiring_manager" || params.role === "manager") {

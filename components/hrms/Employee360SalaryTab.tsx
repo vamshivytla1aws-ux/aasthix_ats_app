@@ -20,6 +20,7 @@ import {
 import ModernPayslipView from "./ModernPayslipView";
 import { OFFER_BREAKUP } from "@/lib/salary/agreed";
 import type { AgreedSalaryBreakup } from "@/lib/salary/types";
+import type { EmployeePayslipSnapshot } from "@/lib/salary/employeeSnapshot";
 
 type EmployeeOption = {
   id: number;
@@ -101,6 +102,7 @@ export default function Employee360SalaryTab({
   } | null>(null);
   const [calculation, setCalculation] =
     React.useState<SalaryCalculation | null>(null);
+  const [previewIdentity, setPreviewIdentity] = React.useState<EmployeePayslipSnapshot | null>(null);
   const [setupPreview, setSetupPreview] =
     React.useState<SalaryCalculation | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -454,6 +456,7 @@ export default function Employee360SalaryTab({
       const response = await apiFetchJson<{
         payslipId?: number;
         calculation?: SalaryCalculation;
+        identity?: EmployeePayslipSnapshot;
         previewHash?: string;
         operation_status?: "success" | "partial" | "blocked" | "error";
         user_message?: string;
@@ -483,6 +486,7 @@ export default function Employee360SalaryTab({
       });
       if (preview && response.calculation) {
         setCalculation(response.calculation);
+        setPreviewIdentity(response.identity ?? null);
         setCtcPreviewHash(response.previewHash || "");
         return;
       }
@@ -873,11 +877,11 @@ export default function Employee360SalaryTab({
                 department,
                 designation,
                 dateOfJoining,
-                pan,
-                uanNumber,
-                pfNumber,
-                showPfDetails,
-                bankAccountNumber,
+                pan: previewIdentity?.pan ?? pan,
+                uanNumber: previewIdentity?.uanNumber ?? uanNumber,
+                pfNumber: previewIdentity?.pfNumber ?? pfNumber,
+                showPfDetails: previewIdentity?.showPfDetails ?? showPfDetails,
+                bankAccountNumber: previewIdentity?.bankAccountNumber ?? bankAccountNumber,
                 workLocation,
                 paidDays: calculation.payable_days,
                 lopDays: Number(totalPaidDays) - calculation.payable_days,

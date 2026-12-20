@@ -6,6 +6,7 @@ import { canAccessSalaryEmployee, isReportingManager } from "@/lib/salary/access
 import { getPayrollRunByMonthYear } from "@/lib/hrms/payroll";
 import { estimatePackage, salaryMonthPattern } from "@/lib/salary/packageReview";
 import { getMonthDays } from "@/lib/salary/monthDays";
+import { isHrmsSelfOnly, isPayrollStaff } from "@/lib/hrms/accessRoles";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,15 +18,17 @@ function isValidPan(pan: string) {
 export async function GET() {
   const auth = await requirePermission("salary.view");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
-  const employees = await listSalaryEmployees(auth.access.role === "employee" ? auth.access.user_id : undefined,
-    isReportingManager(auth.access) ? auth.access.user_id : undefined);
+  const { role, user_id } = auth.access;
+  const employees = isPayrollStaff(role) ? await listSalaryEmployees()
+    : isReportingManager(auth.access) ? await listSalaryEmployees(undefined, user_id)
+    : await listSalaryEmployees(user_id);
   return NextResponse.json({ employees });
 }
 
 export async function POST(request: Request) {
   const auth = await requirePermission("salary.manage");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
-  if (auth.access.role === "employee") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (isHrmsSelfOnly(auth.access.role)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   const body = (await request.json().catch(() => null)) as (SalaryCalcInput & { confirmPackage?: boolean }) | null;
   if (!body) return NextResponse.json({ error: "Invalid payload" }, { status: 400 });
   if (body.pan && !isValidPan(String(body.pan).toUpperCase())) {

@@ -192,6 +192,40 @@ test("revoked pay access hides pay and blocks the direct page", async ({ page, c
   expect(requests).not.toContain("/api/salary-structures/12");
 });
 
+test("recruiter HRMS shows only personal pay and lets them maintain their payslip details", async ({ page, context, baseURL }) => {
+  test.setTimeout(90_000);
+  await context.addCookies([{ name: "ats_token", value: "mock", url: baseURL! }]);
+  await fixtures(page);
+  let maskedBank: string | null = null;
+  await page.route("**/api/auth/me", route => route.fulfill({ json: {
+    user: { ...employee, role: "recruiter" }, permissions: { ...permissions, "salary.manage": false, "pipeline.view": true },
+  } }));
+  await page.route("**/api/hrms/profile/me", async route => {
+    if (route.request().method() === "PATCH") {
+      expect(route.request().postDataJSON()).toEqual({ bankAccountNumber: "001234567890", pan: "ABCDE1234F" });
+      maskedBank = "••••7890";
+      return route.fulfill({ json: { ok: true } });
+    }
+    await route.fulfill({ json: { profile: employee, canEditPayslipDetails: true, canViewPay: true,
+      payslipDetails: { bankAccountNumber: maskedBank, pan: maskedBank && "••••234F", uanNumber: null, pfNumber: null } } });
+  });
+  await page.goto("/hrms");
+  await expect(page.getByRole("heading", { name: "My HRMS", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Salary history", exact: true })).toHaveCount(0);
+  await page.getByRole("main").getByRole("link", { name: /My Profile/ }).click();
+  const details = page.getByRole("region", { name: "My payslip details" });
+  await details.getByRole("button", { name: "Edit my details" }).click();
+  await details.getByLabel("Bank account number").fill("001234567890");
+  await details.getByLabel("PAN", { exact: true }).fill("ABCDE1234F");
+  await details.getByRole("button", { name: "Save my details" }).click();
+  await expect(details.getByText("••••7890")).toBeVisible();
+  await page.getByRole("link", { name: "My salary and payslips" }).click();
+  await expect(page.getByRole("heading", { name: "My salary breakup" })).toBeVisible();
+  await expect(page.getByText("Basic Salary", { exact: true })).toBeVisible();
+  await page.goto("/hrms/ctc");
+  await expect(page.getByRole("heading", { name: /You don.t have access to this area/ })).toBeVisible();
+});
+
 test("HR home keeps the common tasks visible and more tools collapsed", async ({ page, context }) => {
   await context.addCookies([{ name: "ats_token", value: "mock", url: "http://127.0.0.1:3000" }]);
   await page.route("**/api/**", route => route.fulfill({ json: new URL(route.request().url()).pathname === "/api/auth/me" ? {

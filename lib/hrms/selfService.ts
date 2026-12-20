@@ -2,7 +2,7 @@
 export const EMPLOYEE_MODULES = [
   { href: "/hrms", title: "My HRMS", permission: "dashboard.view", subtitle: "Your employee home." },
   { href: "/hrms/my-profile", title: "My Profile", permission: "employee_directory.view_self", subtitle: "Your personal details, job information and reporting manager." },
-  { href: "/salary", title: "My Payslips", permission: "salary.view", subtitle: "View and download your monthly payslips." },
+  { href: "/salary", title: "My Payslips", permission: "salary.view", subtitle: "View your salary breakup and download your payslips." },
   { href: "/hrms/my-documents", title: "My Documents", permission: "documents.view_self", subtitle: "Your offer letter, certificates and HR documents." },
   { href: "/leave", title: "My Leave", permission: "leave.view_self", subtitle: "Check your balance and leave requests." },
   { href: "/attendance", title: "My Attendance", permission: "attendance.view_self", subtitle: "Check in, check out and view attendance." },

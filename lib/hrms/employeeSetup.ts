@@ -2,6 +2,7 @@ import { query } from "@/lib/db";
 import { getEffectivePermissions, type AuthAccess } from "@/lib/rbac";
 import { EMPLOYEE_FEATURES } from "@/lib/hrms/employeeFeatures";
 import { currentPayrollMonth } from "@/lib/salary/monthDays";
+import { canAccessSalaryEmployee } from "@/lib/salary/access";
 
 export type SetupItem = { key: "details" | "login" | "salary" | "documents"; label: string; status: "complete" | "needs_attention" | "optional" | "unavailable"; detail: string };
 export type EmployeeSetup = { employeeId: number; items: SetupItem[]; canSetLogin: boolean; canGeneratePayslip: boolean; canManageAccess: boolean; features: Array<{ id: string; label: string; enabled: boolean }> };
@@ -14,7 +15,8 @@ export async function getEmployeeSetup(employeeId: number, access: AuthAccess): 
   const employee = result.rows[0];
   if (!employee) return null;
   if (["manager", "hiring_manager"].includes(access.role) && employeeId !== access.user_id && Number(employee.reporting_manager_user_id) !== access.user_id) return null;
-  const canSeeSalary = access.permissions["salary.view"] === true || access.permissions["salary.manage"] === true;
+  const canSeeSalary = (access.permissions["salary.view"] === true || access.permissions["salary.manage"] === true)
+    && await canAccessSalaryEmployee(access, employeeId);
   const canSeeDocuments = access.permissions["documents.view_all"] === true;
   const [salary, documents, policies, permissions] = await Promise.all([
     canSeeSalary ? query("SELECT id, ctc_annual FROM salary_structures WHERE employee_id = $1 AND effective_from <= $2::date ORDER BY effective_from DESC, id DESC LIMIT 1",
@@ -40,7 +42,7 @@ export async function getEmployeeSetup(employeeId: number, access: AuthAccess): 
       { key: "documents", label: "Documents", status: !canSeeDocuments ? "unavailable" : missing ? "needs_attention" : categories.size ? "complete" : "optional", detail: !canSeeDocuments ? "Document access is not enabled for your account." : missing ? `${missing} document category/categories required by the configured policy are missing.` : categories.size ? "Employee documents have been added." : "No documents added. No configured mandatory documents are missing." },
     ],
     canSetLogin: Boolean(active && employee.role === "employee" && access.permissions["employee_directory.manage"]),
-    canGeneratePayslip: salaryReady && access.permissions["salary.manage"] === true,
+    canGeneratePayslip: canSeeSalary && salaryReady && access.permissions["salary.manage"] === true,
     canManageAccess: access.role === "workspace_owner",
     features: EMPLOYEE_FEATURES.map(feature => ({ id: feature.id, label: feature.label, enabled: effective[feature.view] === true })),
   };

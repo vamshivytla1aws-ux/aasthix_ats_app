@@ -4,6 +4,7 @@ import { getAuthAccess, type AuthAccess } from "@/lib/rbac";
 import { CORRECTION_CATEGORIES, CORRECTION_FIELDS, type CorrectionCategory } from "@/lib/hrms/corrections";
 import { canAccessSalaryEmployee } from "@/lib/salary/access";
 import { salaryMonthPattern } from "@/lib/salary/packageReview";
+import { isHrmsSelfOnly } from "@/lib/hrms/accessRoles";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,7 +17,7 @@ function categoryOf(value: unknown): CorrectionCategory | null {
 }
 
 async function canRead(access: AuthAccess, employeeId: number, category: CorrectionCategory) {
-  if (access.role === "employee") {
+  if (isHrmsSelfOnly(access.role)) {
     return access.user_id === employeeId && access.permissions[category === "profile" ? "employee_directory.view_self" : "salary.view"] === true;
   }
   return access.permissions["employee_directory.view_all"] === true
@@ -43,7 +44,7 @@ export async function POST(request: Request) {
   const body = await request.json().catch(() => null);
   const category = categoryOf(body?.category);
   if (!category) return fail("Choose a correction category.", 400);
-  if (access.role !== "employee" || (body.employeeId != null && body.employeeId !== access.user_id)
+  if (!isHrmsSelfOnly(access.role) || (body.employeeId != null && body.employeeId !== access.user_id)
     || !await canRead(access, access.user_id, category)) return fail("Forbidden", 403);
   const subject = typeof body.subject === "string" ? body.subject.trim() : "";
   const description = typeof body.description === "string" ? body.description.trim() : "";
@@ -72,7 +73,7 @@ export async function PATCH(request: Request) {
     || (status !== "resolved" && status !== "declined") || !note || note.length > 1000) {
     return fail("Choose an outcome and enter a closing note of up to 1,000 characters.", 400);
   }
-  if (access.role === "employee" || !access.permissions[category === "profile" ? "employee_directory.manage" : "salary.manage"]
+  if (isHrmsSelfOnly(access.role) || !access.permissions[category === "profile" ? "employee_directory.manage" : "salary.manage"]
     || !await canRead(access, employeeId, category)) return fail("Forbidden", 403);
   const result = await query(`UPDATE hrms_correction_requests SET status = $1, resolution_note = $2, closed_by = $3, closed_at = NOW()
     WHERE id = $4 AND employee_id = $5 AND category = $6 AND status = 'pending' RETURNING ${fields}`,

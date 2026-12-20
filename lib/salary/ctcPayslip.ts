@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { AuthAccess } from "@/lib/rbac";
 import { canAccessSalaryEmployee } from "./access";
+import { isHrmsSelfOnly } from "@/lib/hrms/accessRoles";
 import {
   payrollTransaction,
   requireUnlocked,
@@ -28,7 +29,7 @@ export async function generateCtcPayslip(
   access: AuthAccess,
 ) {
   if (
-    access.role === "employee" ||
+    isHrmsSelfOnly(access.role) ||
     !access.permissions["salary.manage"] ||
     !(await canAccessSalaryEmployee(access, body.employeeId))
   )
@@ -143,6 +144,7 @@ export async function generateCtcPayslip(
         return {
           calculation: calc,
           previewHash: hash,
+          identity,
           employerCosts: result.cost.benefits,
           taxComparison: result.comparison,
         };

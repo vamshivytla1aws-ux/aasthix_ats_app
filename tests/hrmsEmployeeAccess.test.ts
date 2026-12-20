@@ -33,6 +33,7 @@ const request = new Request("http://localhost/test");
 describe("employee HRMS access", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    state.access.role = "employee";
     state.access.permissions = { "salary.view": true, "dashboard.view": true, "documents.view_self": true };
     vi.mocked(query).mockResolvedValue({ rows: [], rowCount: 0 });
   });
@@ -94,6 +95,17 @@ describe("employee HRMS access", () => {
     expect((await payslipData(request, { params: { id: "1" } })).status).toBe(403);
     expect((await payslipDownload(request, { params: { id: "1" } })).status).toBe(403);
     expect(query).toHaveBeenCalledTimes(2);
+  });
+  it("keeps recruiters on their own salary record even with a broad scope", async () => {
+    state.access.role = "recruiter";
+    expect((await salaryEmployees()).status).toBe(200);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining("WHERE id = $1"), [12]);
+    expect((await salaryStructure(request, { params: { employeeId: "99" } })).status).toBe(403);
+    expect((await payslipList(request, { params: { id: "99" } })).status).toBe(403);
+    expect((await annualPayslips(new Request("http://localhost/api/payslips/annual?employee_id=99"))).status).toBe(403);
+    vi.mocked(query).mockResolvedValue({ rows: [{ id: 1, employee_id: 99 }], rowCount: 1 });
+    expect((await payslipData(request, { params: { id: "1" } })).status).toBe(403);
+    expect((await payslipDownload(request, { params: { id: "1" } })).status).toBe(403);
   });
   it("keeps employee sessions read-only for HR-managed data even with an old management grant", async () => {
     state.access.permissions = { "employee_directory.manage": true, "salary.manage": true, "documents.manage": true };
