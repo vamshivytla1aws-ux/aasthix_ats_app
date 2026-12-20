@@ -1,5 +1,7 @@
 "use client";
 
+import { downloadHrmsCsv } from "@/lib/hrms/csv";
+
 import React, { useMemo, useState } from "react";
 import useSWR from "swr";
 import { Plus, RefreshCw, Save, Trash2 } from "lucide-react";
@@ -425,7 +427,15 @@ export default function TimesheetPage() {
               </section>
 
               <section id="timesheet-register" className={UI.enterprise.elevatedCard + " scroll-mt-32 p-5"}>
-                <div className="mb-3 text-sm font-semibold text-[var(--ats-text)]">Admin register</div>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold">Admin register</h2>
+                  <button type="button" className={UI.secondaryButton} disabled={!registerRows.length} onClick={() => downloadHrmsCsv(
+                    `timesheets-${date}.csv`, registerRows.map(row => ({
+                      Date: row.entry_date, Employee: row.full_name, Email: row.email, Status: row.status,
+                      Minutes: row.total_minutes, Entries: row.entry_count, Notes: row.notes,
+                    })),
+                  )}>Export register CSV</button>
+                </div>
                 <div className="grid gap-3 md:grid-cols-4">
                   <div>
                     <label className={UI.label}>Role</label>

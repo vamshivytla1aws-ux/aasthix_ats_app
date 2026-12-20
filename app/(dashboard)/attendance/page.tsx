@@ -12,6 +12,7 @@ import { apiFetchJson, ApiError } from "@/lib/apiClient";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { UI } from "@/lib/ui";
 import { DatePicker, DateTimePicker, TimePicker } from "@/components/ui/DateTimeFields";
+import { downloadHrmsCsv } from "@/lib/hrms/csv";
 
 type AttendanceSettings = {
   company_timezone: string;
@@ -304,7 +305,7 @@ export default function AttendancePage() {
 
   const recentRows = useMemo(() => meSwr.data?.recent_records || [], [meSwr.data]);
   const registerRows = useMemo(() => registerSwr.data?.rows || [], [registerSwr.data]);
-  const todayStatus = meSwr.data?.record?.status?.replace(/_/g, " ") || "not checked in";
+  const todayStatus = meSwr.data?.record?.status?.replace(/_/g, " ") || "Not recorded";
 
   return (
     <AccessGate permissionKey={canViewAll ? "attendance.view_all" : "attendance.view_self"}>
@@ -360,7 +361,7 @@ export default function AttendancePage() {
                 <MetricCard label="Present" value={summarySwr.data?.present_count ?? 0} />
                 <MetricCard label="Late" value={summarySwr.data?.late_count ?? 0} />
                 <MetricCard label="Absent" value={summarySwr.data?.absent_count ?? 0} />
-                <MetricCard label="Not checked in" value={summarySwr.data?.not_checked_in_count ?? 0} />
+                <MetricCard label="Not recorded" value={summarySwr.data?.not_checked_in_count ?? 0} />
               </div>
 
               <section className={UI.enterprise.elevatedCard + " p-5"}>
@@ -370,6 +371,13 @@ export default function AttendancePage() {
                     <div className="mt-1 text-sm text-[var(--ats-text-muted)]">Review the team for a selected day and correct missed records when needed.</div>
                   </div>
                   <div className="flex flex-wrap gap-2">
+                    <button type="button" className={UI.secondaryButton} disabled={!registerRows.length} onClick={() => downloadHrmsCsv(
+                      `attendance-${dateFilter}.csv`, registerRows.map(row => ({
+                        Date: row.attendance_date, Employee: row.full_name, Email: row.email,
+                        Status: row.status === "not_checked_in" ? "Not recorded" : row.status,
+                        "Check in": row.first_check_in_at, "Check out": row.last_check_out_at, Minutes: row.total_minutes,
+                      })),
+                    )}>Export register CSV</button>
                     {canManageAll ? (
                       <button type="button" onClick={() => void markAbsentForDate()} disabled={busy !== null} className={UI.secondaryButton + " py-2 text-xs"}>
                         <UserX className="h-4 w-4" />
@@ -391,7 +399,7 @@ export default function AttendancePage() {
                       <option value="present">Present</option>
                       <option value="late">Late</option>
                       <option value="absent">Absent</option>
-                      <option value="not_checked_in">Not checked in</option>
+                      <option value="not_checked_in">Not recorded</option>
                     </select>
                   </div>
                   <div>
@@ -436,7 +444,7 @@ export default function AttendancePage() {
                               <div className="text-xs text-[var(--ats-text-muted)]">{row.email}</div>
                             </td>
                             <td className="px-4 py-3 text-[var(--ats-text-muted)]">{row.role}</td>
-                            <td className="px-4 py-3"><StatusBadge status={row.status.replace(/_/g, " ")} /></td>
+                            <td className="px-4 py-3"><StatusBadge status={row.status === "not_checked_in" ? "Not recorded" : row.status} /></td>
                             <td className="px-4 py-3 text-[var(--ats-text)]">{formatDateTime(row.first_check_in_at)}</td>
                             <td className="px-4 py-3 text-[var(--ats-text)]">{formatDateTime(row.last_check_out_at)}</td>
                             <td className="px-4 py-3 text-[var(--ats-text)]">{formatMinutes(row.total_minutes)}</td>

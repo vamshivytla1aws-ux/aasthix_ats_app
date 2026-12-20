@@ -1,5 +1,5 @@
 import { query } from "@/lib/db";
-import { ATS_TIMEZONE } from "@/lib/timezones";
+import { ATS_TIMEZONE, kolkataLocalToUtcIso } from "@/lib/timezones";
 import { syncTeamCalendarMeeting, type TeamCalendarRecurrence, type TeamCalendarSyncResult } from "@/lib/services/googleCalendar";
 
 export type TeamCalendarStatus = "scheduled" | "updated" | "cancelled" | "sync_failed";
@@ -82,7 +82,8 @@ async function resolveAttendeeEmails(userIds: number[], explicitEmails: string[]
     `
     SELECT email
     FROM users
-    WHERE id = ANY($1::int[]) AND active = TRUE
+    WHERE id = ANY($1::int[]) AND COALESCE(is_active, TRUE)
+      AND (role <> 'employee' OR COALESCE(employment_status, 'active') NOT IN ('inactive', 'resigned'))
     `,
     params
   );
@@ -103,12 +104,16 @@ export async function listTeamCalendarEvents(input: { from?: string | null; to?:
   const where: string[] = ["status <> 'cancelled'"];
   const params: unknown[] = [];
   if (input.from) {
-    params.push(input.from);
+    const fromDay = parseDateOnly(input.from);
+    params.push(fromDay ? kolkataLocalToUtcIso(fromDay, "00:00") : input.from);
     where.push(`start_at >= $${params.length}::timestamptz`);
   }
   if (input.to) {
-    params.push(input.to);
-    where.push(`start_at <= $${params.length}::timestamptz`);
+    const toDay = parseDateOnly(input.to);
+    params.push(toDay ? kolkataLocalToUtcIso(toDay, "00:00") : input.to);
+    where.push(toDay
+      ? `start_at < $${params.length}::timestamptz + INTERVAL '1 day'`
+      : `start_at <= $${params.length}::timestamptz`);
   }
   if (input.q && input.q.trim()) {
     params.push(`%${input.q.trim().toLowerCase()}%`);
