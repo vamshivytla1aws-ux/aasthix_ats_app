@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import SingleJobCareersPage from "@/components/careers/SingleJobCareersPage";
+import CareersSiteHeader from "@/components/careers/CareersSiteHeader";
+import CareersSiteFooter from "@/components/careers/CareersSiteFooter";
 import { getPublicCareersJob } from "@/lib/careersPublicJob";
 
 export const dynamic = "force-dynamic";
@@ -58,32 +60,40 @@ export default async function SingleJobPage(
 
   if (!data.configured) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-950 px-6 text-slate-100">
-        <div className="max-w-lg rounded-3xl border border-white/10 bg-slate-900/60 p-8 text-center shadow-2xl">
-          <h1 className="text-2xl font-semibold text-white">Careers portal not configured</h1>
-          <p className="mt-3 text-sm leading-relaxed text-slate-400">
-            This public job page is not available yet. Please try again later.
-          </p>
-        </div>
+      <div className="flex min-h-screen flex-col bg-[#09090b] text-[#fafafa]">
+        <CareersSiteHeader secondaryLink={{ label: "View all open jobs", href: "/careers" }} />
+        <main className="flex flex-1 items-center justify-center px-6 py-20">
+          <div className="max-w-lg rounded-3xl border border-[#27272a] bg-[#121214] p-10 text-center">
+            <h1 className="font-display text-2xl font-bold text-[#fafafa]">Careers portal not configured</h1>
+            <p className="mt-3 text-sm leading-relaxed text-[#a1a1aa]">
+              This public job page is not available yet. Please try again later.
+            </p>
+          </div>
+        </main>
+        <CareersSiteFooter />
       </div>
     );
   }
 
   if (!data.job) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-950 px-6 text-slate-100">
-        <div className="max-w-lg rounded-3xl border border-white/10 bg-slate-900/60 p-8 text-center shadow-2xl">
-          <h1 className="text-2xl font-semibold text-white">Job no longer available</h1>
-          <p className="mt-3 text-sm leading-relaxed text-slate-400">
-            This public job link is closed or no longer accepting applications.
-          </p>
-          <Link
-            href="/careers"
-            className="mt-6 inline-flex rounded-xl bg-indigo-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-400"
-          >
-            View other open jobs
-          </Link>
-        </div>
+      <div className="flex min-h-screen flex-col bg-[#09090b] text-[#fafafa]">
+        <CareersSiteHeader secondaryLink={{ label: "View all open jobs", href: "/careers" }} />
+        <main className="flex flex-1 items-center justify-center px-6 py-20">
+          <div className="max-w-lg rounded-3xl border border-[#27272a] bg-[#121214] p-10 text-center">
+            <h1 className="font-display text-2xl font-bold text-[#fafafa]">Job no longer available</h1>
+            <p className="mt-3 text-sm leading-relaxed text-[#a1a1aa]">
+              This public job link is closed or no longer accepting applications.
+            </p>
+            <Link
+              href="/careers"
+              className="mt-7 inline-flex h-11 items-center justify-center rounded-full bg-[#2563eb] px-7 text-sm font-semibold text-white transition hover:bg-[#1d4ed8] hover:shadow-[0_0_20px_rgba(37,99,235,0.3)]"
+            >
+              View other open jobs
+            </Link>
+          </div>
+        </main>
+        <CareersSiteFooter />
       </div>
     );
   }
