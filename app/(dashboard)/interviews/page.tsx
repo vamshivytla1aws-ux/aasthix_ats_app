@@ -29,6 +29,7 @@ import { DatePicker, TimePicker } from "@/components/ui/DateTimeFields";
 import "react-big-calendar/lib/css/react-big-calendar.css";
 import ViewportPortal from "@/components/ui/ViewportPortal";
 import InterviewScorecardPanel from "@/components/interviews/InterviewScorecardPanel";
+import SelfSchedulePanel from "@/components/interviews/SelfSchedulePanel";
 
 
 const INTERVIEW_ALERTS_KEY = "/api/interviews/alerts";
@@ -1811,11 +1812,12 @@ function InterviewWorkspace() {
                 )}
               </div>
 
-              <div className="mt-4">
+              <div className="mt-4 space-y-3">
                 <InterviewScorecardPanel
                   applicationId={selectedInterview.id}
                   jobId={selectedInterview.job_id}
                 />
+                <SelfSchedulePanel applicationId={selectedInterview.id} />
               </div>
 
               <div className="mt-4">

@@ -54,6 +54,8 @@ const QUICK_COMMANDS: PaletteItem[] = [
   { id: "nav-attendance", group: "HRMS", label: "Attendance & Regularization", href: "/attendance", icon: Clock3 },
   { id: "nav-timesheet", group: "HRMS", label: "Weekly Timesheet", href: "/timesheet", icon: FileText },
   { id: "nav-org-chart", group: "HRMS", label: "Visual Org Chart", href: "/hrms/org-chart", icon: Network },
+  { id: "nav-assets", group: "HRMS", label: "Asset Register", href: "/hrms/assets", icon: Briefcase },
+  { id: "nav-reimbursements", group: "HRMS", label: "Reimbursements, Arrears & Loans", href: "/hrms/reimbursements", icon: FileText },
   { id: "nav-performance", group: "HRMS", label: "Performance & 360°", href: "/hrms/performance", icon: Users },
   { id: "nav-audit", group: "Admin", label: "Audit Explorer, SLA & Ops Health", href: "/admin/audit", icon: ScrollText },
   { id: "nav-settings", group: "Admin", label: "Settings", href: "/settings", icon: Settings },

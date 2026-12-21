@@ -18,6 +18,7 @@ import TableFilters from "@/components/table/TableFilters";
 import Toast from "@/components/Toast";
 import CandidateCompareModal from "@/components/candidates/CandidateCompareModal";
 import SavedFiltersBar from "@/components/SavedFiltersBar";
+import TalentPoolsBar from "@/components/candidates/TalentPoolsBar";
 
 type Candidate = {
   id: number;
@@ -73,6 +74,8 @@ function CandidatesPageInner() {
   const [searchScope, setSearchScope] = useListSearchParam<CandidateSearchScope>("scope", "all", SCOPE_PILLS.map(({ id }) => id));
   const [filterOpen, setFilterOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [activePoolId, setActivePoolId] = useState<number | null>(null);
+  const [activePoolMembers, setActivePoolMembers] = useState<number[] | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const [filterLocation, setFilterLocation] = useListSearchParam<string>("location", "");
   const [filterSkillset, setFilterSkillset] = useListSearchParam<string>("skills", "");
@@ -141,6 +144,12 @@ function CandidatesPageInner() {
     setFilterSkillset("");
     setFilterStatus("All");
   }, [setHeroSearch, setSearchScope, setFilterLocation, setFilterSkillset, setFilterStatus]);
+
+  const visibleCandidates = useMemo(() => {
+    if (activePoolId === null || !activePoolMembers) return candidates;
+    const set = new Set(activePoolMembers);
+    return candidates.filter((c) => set.has(Number(c.id)));
+  }, [activePoolId, activePoolMembers, candidates]);
 
   const selectedList = useMemo(
     () => candidates.filter((c) => selectedIds.has(c.id)),
@@ -232,6 +241,16 @@ function CandidatesPageInner() {
                   filters.status === "Active" || filters.status === "Placed" ? filters.status : "All",
                 );
               }}
+            />
+
+            <TalentPoolsBar
+              selectedCandidateIds={Array.from(selectedIds)}
+              activePoolId={activePoolId}
+              onSelectPool={(poolId, memberIds) => {
+                setActivePoolId(poolId);
+                setActivePoolMembers(memberIds);
+              }}
+              onToast={(message, variant = "success") => setToast({ message, variant })}
             />
 
             {selectedIds.size > 0 ? (
@@ -465,7 +484,7 @@ function CandidatesPageInner() {
           ) : (
             <DataTable
               density={density}
-              data={candidates}
+              data={visibleCandidates}
               onEdit={(candidate) => setEditCandidate(candidate)}
               onDelete={handleDelete}
               controlledSearch={debouncedSearch}

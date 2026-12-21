@@ -17,6 +17,7 @@ import ModulePageFrame from "@/components/enterprise/ModulePageFrame";
 import FilterDrawer from "@/components/enterprise/FilterDrawer";
 import RequisitionsWorkflowView from "@/components/jobs/RequisitionsWorkflowView";
 import SavedFiltersBar from "@/components/SavedFiltersBar";
+import JdTemplatesModal from "@/components/jobs/JdTemplatesModal";
 import { UI } from "@/lib/ui";
 import { apiFetchJson } from "@/lib/apiClient";
 import { dashboardFetcher } from "@/lib/swrFetcher";
@@ -70,6 +71,7 @@ function StandardJobsView() {
   const [editingJob, setEditingJob] = useState<Job | null>(null);
   const [toast, setToast] = useState<{ message: string; variant: "success" | "error" } | null>(null);
   const [filterDrawer, setFilterDrawer] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
 
   function onCreated(job: Job) {
     void mutate(
@@ -159,6 +161,13 @@ function StandardJobsView() {
             <Link href="/jobs?view=requisition" className={UI.secondaryButton + " py-2 text-xs"}>
               Job workflow
             </Link>
+            <button
+              type="button"
+              onClick={() => setTemplatesOpen(true)}
+              className={UI.secondaryButton + " py-2 text-xs"}
+            >
+              JD templates
+            </button>
             <DensityToggle density={density} onChange={setDensity} />
             <button
               type="button"
@@ -207,6 +216,15 @@ function StandardJobsView() {
           </div>
         }
       >
+        <JdTemplatesModal
+          open={templatesOpen}
+          canManage={canManageJobs}
+          onClose={() => setTemplatesOpen(false)}
+          onJobCreated={() => {
+            setToast({ message: "Draft job created from template.", variant: "success" });
+            void mutate();
+          }}
+        />
         <JobForm open={open} onClose={() => setOpen(false)} onCreated={onCreated} />
         <JobForm
           open={editOpen}
