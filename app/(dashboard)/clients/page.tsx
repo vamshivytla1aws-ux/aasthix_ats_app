@@ -16,7 +16,14 @@ import { SlidersHorizontal } from "lucide-react";
 
 export default function ClientsPage() {
   const router = useRouter();
-  const { data: clients = [], error: swrError, isLoading, mutate } = useSWR<ClientRow[]>("/api/clients");
+  const { data: allClients = [], error: swrError, isLoading, mutate } = useSWR<ClientRow[]>("/api/clients");
+  const [search, setSearch] = useState("");
+  const [renewal, setRenewal] = useState("");
+  const clients = allClients.filter(client => {
+    const matches = [client.name, client.industry, client.service_type, ...(client.contacts ?? []).map(contact => contact.name)]
+      .some(value => value?.toLowerCase().includes(search.trim().toLowerCase()));
+    return matches && (!renewal || (renewal === "due" ? ["warning", "critical"].includes(client.agreement_status ?? "") : client.agreement_status === renewal));
+  });
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<ClientRow | null>(null);
   const [expandedContactsId, setExpandedContactsId] = useState<number | null>(null);
@@ -40,7 +47,14 @@ export default function ClientsPage() {
     <AccessGate permissionKey="vendors.view">
       {toast ? <Toast message={toast.message} variant={toast.variant} onClose={() => setToast(null)} autoHideMs={3500} /> : null}
       <FilterDrawer open={filterDrawer} onClose={() => setFilterDrawer(false)} title="Client filters" onApply={() => setFilterDrawer(false)}>
-        <p className="text-sm text-slate-600 dark:text-slate-400">Advanced client segmentation — coming next (industry, tier, renewal window).</p>
+        <label className="block text-sm">Find a client or contact
+          <input className={UI.input} value={search} onChange={event => setSearch(event.target.value)} />
+        </label>
+        <label className="mt-3 block text-sm">Agreement
+          <select className={UI.input} value={renewal} onChange={event => setRenewal(event.target.value)}>
+            <option value="">All agreements</option><option value="due">Due for renewal</option><option value="expired">Expired</option><option value="active">Active</option><option value="unknown">Dates unavailable</option>
+          </select>
+        </label>
       </FilterDrawer>
 
       <ModulePageFrame

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { getAuthAccess } from "@/lib/rbac";
+import { operationsPeriod, periodPredicate } from "@/lib/operationsPeriod";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,7 +16,9 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    const isAdmin = access.role === "admin";
+    const period = operationsPeriod(new URL(request.url).searchParams);
+    if (!period) return NextResponse.json({ error: "Enter a valid date range." }, { status: 400 });
+    const isAdmin = (access.role === "admin" || access.role === "workspace_owner" || access.access_scope === "all");
     const uid = access.user_id;
 
     let hasTeamTable = false;
@@ -28,16 +31,18 @@ export async function GET(request: Request) {
       ? `(j.created_by_user_id = $1 OR EXISTS (SELECT 1 FROM job_team jt WHERE jt.job_id = j.id AND jt.user_id = $1))`
       : `j.created_by_user_id = $1`;
     const jobWhere = isAdmin ? "TRUE" : ownerOrTeam;
-    const params = isAdmin ? [] : [uid];
+    const baseParams: (string | number)[] = isAdmin ? [] : [uid];
+    const applicationParams = [...baseParams];
+    const dateFilter = periodPredicate("a.created_at", period, applicationParams);
 
     // Stage counts
     const stageRes = await query(
       `SELECT a.stage, COUNT(*)::int AS count
        FROM applications a
        JOIN jobs j ON j.id = a.job_id
-       WHERE ${jobWhere}
+       WHERE ${jobWhere} ${dateFilter}
        GROUP BY a.stage`,
-      params
+      applicationParams
     );
     const stageCounts: Record<string, number> = {};
     for (const r of stageRes.rows as Array<{ stage: string; count: number }>) {
@@ -50,10 +55,10 @@ export async function GET(request: Request) {
               AVG(EXTRACT(EPOCH FROM (NOW() - a.updated_at)) / 86400)::numeric(10,1) AS avg_days
        FROM applications a
        JOIN jobs j ON j.id = a.job_id
-       WHERE ${jobWhere}
+       WHERE ${jobWhere} ${dateFilter}
          AND a.stage NOT IN ('Selected', 'Rejected')
        GROUP BY a.stage`,
-      params
+      applicationParams
     );
     const avgTime: Record<string, number> = {};
     for (const r of avgTimeRes.rows as Array<{ stage: string; avg_days: string }>) {
@@ -66,9 +71,9 @@ export async function GET(request: Request) {
               AVG(EXTRACT(EPOCH FROM (a.updated_at - a.created_at)) / 86400)::numeric(10,1) AS avg_days_to_reach
        FROM applications a
        JOIN jobs j ON j.id = a.job_id
-       WHERE ${jobWhere}
+       WHERE ${jobWhere} ${dateFilter}
        GROUP BY a.stage`,
-      params
+      applicationParams
     );
     const velocity: Record<string, number> = {};
     for (const r of velocityRes.rows as Array<{ stage: string; avg_days_to_reach: string }>) {

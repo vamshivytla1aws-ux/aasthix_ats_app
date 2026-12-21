@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { getAuthAccess } from "@/lib/rbac";
+import { operationsPeriod, periodPredicate } from "@/lib/operationsPeriod";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,11 +15,10 @@ export async function GET(request: Request) {
     }
 
     const { searchParams } = new URL(request.url);
-    const from = searchParams.get("from");
-    const to = searchParams.get("to");
+    const period = operationsPeriod(searchParams);
+    if (!period) return NextResponse.json({ error: "Enter a valid date range." }, { status: 400 });
 
-    const dateFilter = buildDateFilter(from, to);
-    const isAdmin = access.role === "admin";
+    const isAdmin = (access.role === "admin" || access.role === "workspace_owner" || access.access_scope === "all");
     const uid = access.user_id;
 
     let hasTeamTable = false;
@@ -31,6 +31,9 @@ export async function GET(request: Request) {
       ? `(j.created_by_user_id = $1 OR EXISTS (SELECT 1 FROM job_team jt WHERE jt.job_id = j.id AND jt.user_id = $1))`
       : `j.created_by_user_id = $1`;
     const jobWhere = isAdmin ? "TRUE" : ownerOrTeam;
+    const baseParams: (string | number)[] = isAdmin ? [] : [uid];
+    const applicationParams = [...baseParams];
+    const dateFilter = periodPredicate("a.created_at", period, applicationParams);
 
     // Summary cards
     const summaryRes = await query(
@@ -43,16 +46,16 @@ export async function GET(request: Request) {
          COUNT(a.id) FILTER (WHERE a.stage = 'Selected')::int AS offers_released,
          COUNT(a.id) FILTER (WHERE a.stage = 'Selected' AND a.updated_at >= date_trunc('month', CURRENT_DATE))::int AS closures_this_month
        FROM jobs j
-       LEFT JOIN applications a ON a.job_id = j.id ${dateFilter.appWhere}
-       WHERE ${jobWhere} ${dateFilter.jobWhere}`,
-      isAdmin ? [...dateFilter.params] : [uid, ...dateFilter.params]
+       LEFT JOIN applications a ON a.job_id = j.id ${dateFilter}
+       WHERE ${jobWhere}`,
+      applicationParams
     );
     const summary = summaryRes.rows[0] as Record<string, number>;
 
     // Interviews today
     let interviewsToday = 0;
     try {
-      const params = isAdmin ? [...dateFilter.params] : [uid];
+      const params = baseParams;
       const itRes = await query(
         `SELECT COUNT(*)::int AS n
          FROM applications a
@@ -66,7 +69,7 @@ export async function GET(request: Request) {
     } catch { /* optional */ }
 
     // Funnel data
-    const funnelParams = isAdmin ? [...dateFilter.params] : [uid, ...dateFilter.params];
+    const funnelParams = applicationParams;
     const funnelRes = await query(
       `SELECT
          COUNT(a.id) FILTER (WHERE a.stage = 'Applied')::int AS applied,
@@ -76,7 +79,7 @@ export async function GET(request: Request) {
          COUNT(a.id) FILTER (WHERE a.stage = 'Rejected')::int AS rejected
        FROM applications a
        JOIN jobs j ON j.id = a.job_id
-       WHERE ${jobWhere} ${dateFilter.appWhere}`,
+       WHERE ${jobWhere} ${dateFilter}`,
       funnelParams
     );
     const funnel = funnelRes.rows[0] as Record<string, number>;
@@ -84,13 +87,13 @@ export async function GET(request: Request) {
     // Activity: pending feedback (interview done, no stage change > 2 days)
     let pendingFeedback = 0;
     try {
-      const pfParams = isAdmin ? [] : [uid];
+      const pfParams = applicationParams;
       const pfRes = await query(
         `SELECT COUNT(*)::int AS n
          FROM applications a
          JOIN jobs j ON j.id = a.job_id
          WHERE ${jobWhere}
-           AND a.stage = 'Interview'
+           AND a.stage = 'Interview' ${dateFilter}
            AND a.updated_at < NOW() - INTERVAL '2 days'`,
         pfParams
       );
@@ -100,13 +103,13 @@ export async function GET(request: Request) {
     // Inactive candidates (no update > 3 days, not in terminal stage)
     let inactiveCandidates = 0;
     try {
-      const icParams = isAdmin ? [] : [uid];
+      const icParams = applicationParams;
       const icRes = await query(
         `SELECT COUNT(*)::int AS n
          FROM applications a
          JOIN jobs j ON j.id = a.job_id
          WHERE ${jobWhere}
-           AND a.stage NOT IN ('Selected', 'Rejected')
+           AND a.stage NOT IN ('Selected', 'Rejected') ${dateFilter}
            AND a.updated_at < NOW() - INTERVAL '3 days'`,
         icParams
       );
@@ -114,7 +117,7 @@ export async function GET(request: Request) {
     } catch { /* optional */ }
 
     // Trend: applications created per day (last 30 days)
-    const trendParams = isAdmin ? [] : [uid];
+    const trendParams = applicationParams;
     let trend: Array<{ date: string; count: number }> = [];
     try {
       const trendRes = await query(
@@ -122,7 +125,7 @@ export async function GET(request: Request) {
          FROM applications a
          JOIN jobs j ON j.id = a.job_id
          WHERE ${jobWhere}
-           AND a.created_at >= CURRENT_DATE - INTERVAL '30 days'
+           ${dateFilter || "AND a.created_at >= CURRENT_DATE - INTERVAL '30 days'"}
          GROUP BY a.created_at::date
          ORDER BY date`,
         trendParams
@@ -157,23 +160,6 @@ export async function GET(request: Request) {
     console.error("analytics/overview GET", error);
     return NextResponse.json({ error: "Failed to load overview" }, { status: 500 });
   }
-}
-
-function buildDateFilter(from: string | null, to: string | null) {
-  const params: (string | number)[] = [];
-  let jobWhere = "";
-  let appWhere = "";
-  if (from) {
-    params.push(from);
-    jobWhere += ` AND j.created_at >= $${params.length + 1}::timestamptz`;
-    appWhere += ` AND a.created_at >= $${params.length}::timestamptz`;
-  }
-  if (to) {
-    params.push(to);
-    jobWhere += ` AND j.created_at <= $${params.length + 1}::timestamptz`;
-    appWhere += ` AND a.created_at <= $${params.length}::timestamptz`;
-  }
-  return { params, jobWhere, appWhere };
 }
 
 type InsightMsg = { type: "warning" | "success" | "info"; message: string };

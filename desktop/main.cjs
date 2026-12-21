@@ -12,13 +12,14 @@ const SETTINGS_KEY = "desktop-settings";
 const HEALTH_PATH = "/api/desktop/health";
 const UPDATE_CHECK_INTERVAL_MS = 1000 * 60 * 30;
 const IN_APP_PATH_PREFIXES = ["/chat-app", "/login", "/employee/login", "/signup", "/invite/accept", "/api", "/_next", "/uploads", "/favicon.ico"];
+const WORKSPACE_LANDINGS = new Set(["/dashboard", "/hrms"]);
 
 function isAllowedInAppUrl(url) {
   try {
     const safeOrigin = new URL(TARGET_URL).origin;
     const parsed = new URL(url);
     if (parsed.origin !== safeOrigin) return false;
-    return IN_APP_PATH_PREFIXES.some((prefix) => parsed.pathname.startsWith(prefix));
+    return IN_APP_PATH_PREFIXES.some((prefix) => parsed.pathname === prefix || parsed.pathname.startsWith(`${prefix}/`));
   } catch {
     return false;
   }
@@ -30,6 +31,18 @@ let didQuit = false;
 let updateCheckTimer = null;
 let healthRetryTimer = null;
 let store = null;
+
+function openChat() {
+  return mainWindow?.loadURL(CHAT_ENTRY_URL).catch(() => loadFallbackPage("Initial connection failed"));
+}
+
+function openExternal(url) {
+  try {
+    if (["https:", "http:", "mailto:", "tel:"].includes(new URL(url).protocol)) {
+      void shell.openExternal(url).catch((error) => console.error("Could not open link", error));
+    }
+  } catch {}
+}
 
 function safeStore() {
   if (store) return store;
@@ -140,20 +153,19 @@ function loadFallbackPage(reason) {
 
 async function validateHealth() {
   const url = `${TARGET_URL.replace(/\/+$/, "")}${HEALTH_PATH}`;
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.webContents.getURL().startsWith("file:")) return;
+  const ctrl = new AbortController();
+  const timeout = setTimeout(() => ctrl.abort(), 7000);
   try {
-    const ctrl = new AbortController();
-    const timeout = setTimeout(() => ctrl.abort(), 7000);
     const resp = await fetch(url, { method: "GET", signal: ctrl.signal });
-    clearTimeout(timeout);
     if (!resp.ok) throw new Error(`Health check returned ${resp.status}`);
-    if (mainWindow && mainWindow.webContents.getURL().includes("offline.html")) {
-      mainWindow.loadURL(CHAT_ENTRY_URL);
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.getURL().includes("offline.html")) {
+      await openChat();
     }
   } catch (error) {
     console.error("health check failed", error);
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      loadFallbackPage("ATS service unreachable");
-    }
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
@@ -229,11 +241,12 @@ function createMainWindow() {
       preload,
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       devTools: true,
       spellcheck: true,
     },
   });
+  mainWindow.on("closed", () => { mainWindow = null; });
 
   mainWindow.once("ready-to-show", () => {
     if (!mainWindow) return;
@@ -259,24 +272,32 @@ function createMainWindow() {
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (!isAllowedInAppUrl(url)) {
-      shell.openExternal(url);
+      openExternal(url);
       return { action: "deny" };
     }
     return { action: "allow" };
   });
 
-  mainWindow.webContents.on("will-navigate", (event, url) => {
+  function guardNavigation(event, url, _isInPlace, isMainFrame = true) {
+    if (!isMainFrame) return;
     if (!isAllowedInAppUrl(url)) {
       event.preventDefault();
-      shell.openExternal(url);
+      const destination = new URL(url);
+      if (destination.origin === new URL(TARGET_URL).origin && WORKSPACE_LANDINGS.has(destination.pathname)) {
+        void openChat();
+      } else {
+        openExternal(url);
+      }
     }
-  });
+  }
+  mainWindow.webContents.on("will-navigate", guardNavigation);
+  mainWindow.webContents.on("will-redirect", guardNavigation);
 
-  mainWindow.webContents.on("did-fail-load", () => loadFallbackPage("Unable to load ATS"));
-  mainWindow.loadURL(CHAT_ENTRY_URL).catch((err) => {
-    console.error("initial load failed", err);
-    loadFallbackPage("Initial connection failed");
+  mainWindow.webContents.on("did-fail-load", (_event, code, _description, url, isMainFrame) => {
+    if (isMainFrame && code !== -3 && isAllowedInAppUrl(url)) loadFallbackPage("Unable to open Aasthix Chat.");
   });
+  mainWindow.webContents.on("render-process-gone", () => loadFallbackPage("The chat window stopped. Retry to reconnect."));
+  void openChat();
 }
 
 function quitApp() {
@@ -412,7 +433,8 @@ ipcMain.handle("desktop:menuAction", (_evt, action) => {
   const wc = mainWindow.webContents;
   switch (action) {
     case "reload":
-      wc.reload();
+      if (wc.getURL().includes("offline.html")) void openChat();
+      else wc.reload();
       return { ok: true };
     case "hardReload":
       wc.reloadIgnoringCache();

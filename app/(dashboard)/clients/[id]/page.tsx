@@ -5,6 +5,9 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import ModulePageFrame from "@/components/enterprise/ModulePageFrame";
 import { UI } from "@/lib/ui";
+import ClientModal, { type ClientRow } from "@/components/ClientModal";
+import useSWR from "swr";
+import { dashboardFetcher } from "@/lib/swrFetcher";
 import { apiFetchJson } from "@/lib/apiClient";
 
 function formatClientDate(iso: string | null | undefined): string {
@@ -32,24 +35,31 @@ export default function ClientDetailPage() {
   const clientId = Number(params?.id);
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [editing, setEditing] = useState(false);
+  const { data: session } = useSWR<{ permissions?: Record<string, boolean> }>("/api/auth/me", dashboardFetcher);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setError("");
     try {
       const res = await apiFetchJson<any>(`/api/clients/${clientId}`);
       setData(res);
+    } catch (problem) {
+      setData(null);
+      setError(problem instanceof Error ? problem.message : "Could not load client.");
     } finally {
       setLoading(false);
     }
   }, [clientId]);
 
   useEffect(() => {
-    if (Number.isFinite(clientId)) void load();
+    if (Number.isSafeInteger(clientId) && clientId > 0) void load();
   }, [clientId, load]);
 
   const contacts = useMemo(() => data?.client?.contacts || [], [data?.client?.contacts]);
 
-  if (!Number.isFinite(clientId)) {
+  if (!Number.isSafeInteger(clientId) || clientId < 1) {
     return (
       <ModulePageFrame title="Client" subtitle="Invalid client id">
         <div className={`${UI.enterprise.elevatedCard} p-6 text-sm text-[var(--ats-text-muted)]`}>Invalid client id.</div>
@@ -70,8 +80,10 @@ export default function ClientDetailPage() {
 
   if (!data?.client) {
     return (
-      <ModulePageFrame title="Client" subtitle="Client not found">
+      <ModulePageFrame title="Client" subtitle="Could not open this client">
         <div className={`${UI.enterprise.elevatedCard} p-6`}>
+          <p role="alert" className="mb-3 text-sm">{error || "Client unavailable."}</p>
+          <button type="button" className={UI.secondaryButton + " mr-3"} onClick={() => void load()}>Retry</button>
           <Link href="/clients" className="text-sm font-semibold text-[var(--ats-primary)] hover:underline">
             Back to clients
           </Link>
@@ -97,11 +109,13 @@ export default function ClientDetailPage() {
         </div>
       }
       actions={
-        <Link href="/clients" className={UI.secondaryButton + " py-2 text-sm"}>
-          Back to clients
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          {session?.permissions?.["vendors.manage"] && <button type="button" className={UI.primaryButton} onClick={() => setEditing(true)}>Edit client</button>}
+          <Link href="/clients" className={UI.secondaryButton + " py-2 text-sm"}>Back to clients</Link>
+        </div>
       }
     >
+      <ClientModal open={editing} mode="edit" initial={c as ClientRow} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); void load(); }} />
       <div className="space-y-5">
         <div className="grid gap-4 lg:grid-cols-4">
           <MetricTile label="Website" value={c.website ? "Available" : "Not set"} />
@@ -143,7 +157,7 @@ export default function ClientDetailPage() {
             </dl>
           </section>
 
-          <section className={`${UI.enterprise.elevatedCard} p-6`}>
+          <section id="agreement" className={`${UI.enterprise.elevatedCard} p-6`}>
             <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[var(--ats-text-soft)]">
               Agreement window
             </div>
@@ -189,6 +203,17 @@ export default function ClientDetailPage() {
               ))
             )}
           </div>
+        </section>
+        <section className={`${UI.enterprise.elevatedCard} p-6`}>
+          <h2 className="font-semibold">Related jobs</h2>
+          {data.jobs?.length ? <ul className="mt-3 divide-y divide-[var(--ats-border)]">
+            {data.jobs.map((job: { id: number; title: string; status: string; location: string }) => (
+              <li key={job.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                <Link className="font-medium text-[var(--ats-primary)] hover:underline" href={`/jobs/${job.id}`}>{job.title}</Link>
+                <span>{[job.status, job.location].filter(Boolean).join(" · ")}</span>
+              </li>
+            ))}
+          </ul> : <p className="mt-2 text-sm text-[var(--ats-text-muted)]">No visible jobs are linked to this client.</p>}
         </section>
       </div>
     </ModulePageFrame>

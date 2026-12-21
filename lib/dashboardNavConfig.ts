@@ -41,7 +41,7 @@ export const DASHBOARD_PRIMARY_NAV: DashboardNavItem[] = [
 export const DASHBOARD_MORE_NAV: DashboardNavItem[] = [
   { id: "analytics", label: "Analytics", href: "/analytics", permissionKey: "analytics.view" },
   { id: "alerts", label: "Alerts", href: "/alerts", permissionKey: "alerts.view" },
-  { id: "activity", label: "Activity Center", href: "/activity-center", permissionKey: "dashboard.view" },
+  { id: "activity", label: "Activity Center", href: "/activity-center", permissionKey: "pipeline.view" },
   { id: "screening", label: "Screening", href: "/screening", permissionKey: "pipeline.view" },
   { id: "training", label: "Training", href: "/training/manage", permissionKey: "jobs.view" },
   { id: "audit", label: "Audit trail", href: "/audit", permissionKey: "audit.view" },
@@ -99,7 +99,7 @@ export const DASHBOARD_DOMAIN_ITEMS: Record<DashboardDomain, DashboardNavItem[]>
   delivery: [
     { id: "clients", label: "Clients", href: "/clients", permissionKey: "vendors.view" },
     { id: "workload", label: "Recruiter Workload", href: "/recruiter/workload", permissionKey: "jobs.view" },
-    { id: "activity", label: "Activity Center", href: "/activity-center", permissionKey: "dashboard.view" },
+    { id: "activity", label: "Activity Center", href: "/activity-center", permissionKey: "pipeline.view" },
   ],
   collaboration: [
     { id: "chat", label: "Chat", href: "/chat", permissionKey: "chat.view" },

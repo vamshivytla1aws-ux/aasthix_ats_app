@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { getAuthAccess } from "@/lib/rbac";
+import { operationsPeriod, periodPredicate, type OperationsPeriod } from "@/lib/operationsPeriod";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -109,10 +110,12 @@ export async function GET(request: Request) {
     }
 
     const isLeadOrAdmin =
-      access.role === "admin" || access.permissions["hiring_manager.view"] === true;
+      (access.role === "admin" || access.role === "workspace_owner" || access.access_scope === "all") || access.permissions["hiring_manager.view"] === true;
 
     const { searchParams } = new URL(request.url);
     const drillUserId = searchParams.get("user_id");
+    const period = operationsPeriod(searchParams);
+    if (!period) return NextResponse.json({ error: "Enter a valid date range." }, { status: 400 });
 
     const hasTeamTable = await detectJobTeamTable();
     const useAssignedRecruiter = await detectAssignedRecruiterColumn();
@@ -131,6 +134,8 @@ export async function GET(request: Request) {
 
       const joinCond = useAssignedRecruiter ? `a.job_id = j.id AND (${appMatch})` : `a.job_id = j.id`;
 
+      const params: (string | number)[] = [uid];
+      const dateFilter = periodPredicate("a.created_at", period, params);
       const jobsRes = await query(
         `SELECT
            j.id AS job_id,
@@ -146,11 +151,11 @@ export async function GET(request: Request) {
            MAX(a.updated_at) AS last_activity_at,
            ${teamRoleSql} AS team_role
          FROM jobs j
-         LEFT JOIN applications a ON ${joinCond}
+         LEFT JOIN applications a ON ${joinCond} ${dateFilter}
          WHERE ${jobScope}
          GROUP BY j.id, j.title, j.company, j.status
          ORDER BY j.created_at DESC NULLS LAST`,
-        [uid]
+        params
       );
 
       return NextResponse.json({ jobs: jobsRes.rows as RecruiterJobRow[] });
@@ -158,8 +163,8 @@ export async function GET(request: Request) {
 
     // Aggregate view: one row per recruiter
     if (!isLeadOrAdmin) {
-      const ownRes = await buildRecruiterRow(access.user_id, hasTeamTable, useAssignedRecruiter);
-      return NextResponse.json({ recruiters: ownRes ? [ownRes] : [] });
+      const ownRes = await buildRecruiterRow(access.user_id, hasTeamTable, useAssignedRecruiter, period);
+      return NextResponse.json({ recruiters: ownRes ? [{ ...ownRes, full_name: ownRes.full_name, email: access.email }] : [] });
     }
 
     const usersRes = await query(`SELECT id, full_name, email FROM users ORDER BY full_name, id`);
@@ -167,7 +172,7 @@ export async function GET(request: Request) {
 
     const recruiters: RecruiterRow[] = [];
     for (const u of allUsers) {
-      const row = await buildRecruiterRow(u.id, hasTeamTable, useAssignedRecruiter);
+      const row = await buildRecruiterRow(u.id, hasTeamTable, useAssignedRecruiter, period);
       if (row && row.assigned_jds > 0) {
         recruiters.push({ ...row, email: u.email, full_name: u.full_name });
       }
@@ -185,14 +190,18 @@ export async function GET(request: Request) {
 async function buildRecruiterRow(
   userId: number,
   hasTeamTable: boolean,
-  useAssignedRecruiter: boolean
+  useAssignedRecruiter: boolean,
+  period: OperationsPeriod
 ): Promise<RecruiterRow | null> {
   const jobScope = jobInScopeSql(hasTeamTable, useAssignedRecruiter);
   const appMatch = applicationMatchesRecruiterSql(hasTeamTable, useAssignedRecruiter);
   const joinCond = useAssignedRecruiter ? `a.job_id = j.id AND (${appMatch})` : `a.job_id = j.id`;
 
+  const params: (string | number)[] = [userId];
+  const dateFilter = periodPredicate("a.created_at", period, params);
   const res = await query(
     `SELECT
+       (SELECT full_name FROM users WHERE id = $1) AS full_name,
        COUNT(DISTINCT j.id)::int AS assigned_jds,
        COUNT(DISTINCT j.id) FILTER (WHERE LOWER(COALESCE(j.status, 'open')) IN ('open', 'pending approval'))::int AS active_jds,
        COUNT(a.id)::int AS total_applications,
@@ -203,9 +212,9 @@ async function buildRecruiterRow(
        COUNT(a.id) FILTER (WHERE a.stage = 'Rejected')::int AS rejected,
        MAX(a.updated_at) AS last_activity_at
      FROM jobs j
-     LEFT JOIN applications a ON ${joinCond}
+     LEFT JOIN applications a ON ${joinCond} ${dateFilter}
      WHERE ${jobScope}`,
-    [userId]
+    params
   );
 
   const r = res.rows[0] as RecruiterRow | undefined;
@@ -237,7 +246,7 @@ async function buildRecruiterRow(
   return {
     user_id: userId,
     email: "",
-    full_name: "",
+    full_name: r.full_name ?? "",
     assigned_jds: r.assigned_jds,
     active_jds: r.active_jds,
     total_applications: r.total_applications,

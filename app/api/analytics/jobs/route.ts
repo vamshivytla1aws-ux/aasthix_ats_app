@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { getAuthAccess } from "@/lib/rbac";
+import { operationsPeriod, periodPredicate } from "@/lib/operationsPeriod";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,10 +16,10 @@ export async function GET(request: Request) {
 
     const { searchParams } = new URL(request.url);
     const jobId = searchParams.get("job_id");
-    const from = searchParams.get("from");
-    const to = searchParams.get("to");
+    const period = operationsPeriod(searchParams);
+    if (!period) return NextResponse.json({ error: "Enter a valid date range." }, { status: 400 });
 
-    const isAdmin = access.role === "admin";
+    const isAdmin = (access.role === "admin" || access.role === "workspace_owner" || access.access_scope === "all");
     const uid = access.user_id;
 
     let hasTeamTable = false;
@@ -31,18 +32,16 @@ export async function GET(request: Request) {
       ? `(j.created_by_user_id = $1 OR EXISTS (SELECT 1 FROM job_team jt WHERE jt.job_id = j.id AND jt.user_id = $1))`
       : `j.created_by_user_id = $1`;
     const jobWhere = isAdmin ? "TRUE" : ownerOrTeam;
-
-    let dateFilter = "";
     const baseParams: (string | number)[] = isAdmin ? [] : [uid];
-    if (from) { baseParams.push(from); dateFilter += ` AND a.created_at >= $${baseParams.length}::timestamptz`; }
-    if (to) { baseParams.push(to); dateFilter += ` AND a.created_at <= $${baseParams.length}::timestamptz`; }
+    const applicationParams = [...baseParams];
+    const dateFilter = periodPredicate("a.created_at", period, applicationParams);
 
     if (jobId) {
       // Single job detail
       const jid = Number(jobId);
       if (!Number.isFinite(jid)) return NextResponse.json({ error: "Invalid job_id" }, { status: 400 });
 
-      const params = [...baseParams, jid];
+      const params = [...applicationParams, jid];
       const idx = params.length;
 
       const res = await query(
@@ -109,7 +108,7 @@ export async function GET(request: Request) {
        WHERE ${jobWhere}
        GROUP BY j.id, j.title, j.company, j.status, j.created_at
        ORDER BY j.created_at DESC NULLS LAST`,
-      baseParams
+      applicationParams
     );
 
     const jobs = (res.rows as Array<Record<string, unknown>>).map((row) => {

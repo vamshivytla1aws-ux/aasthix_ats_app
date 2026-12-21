@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { CAREERS_APPLICATION_SOURCE } from "@/lib/careersPublisher";
+import { currentInterviewAlert } from "@/lib/currentInterviewAlert";
 import { applicationAccessPredicate, hasJobTeamTable } from "@/lib/applicationVisibility";
 
 export const runtime = "nodejs";
@@ -47,7 +48,7 @@ export async function GET(request: Request) {
     const hasTeam = await hasJobTeamTable();
 
     const careersVisibility =
-      user.role === "admin"
+      (user.role === "admin" || user.role === "workspace_owner" || user.access_scope === "all")
         ? "TRUE"
         : applicationAccessPredicate("a", "$1", hasTeam);
 
@@ -73,13 +74,14 @@ export async function GET(request: Request) {
             AND existing.application_id = a.id
             AND existing.type = 'careers_apply'
         )
+      ON CONFLICT (user_id, application_id, type) DO NOTHING
       `,
       [user.user_id, CAREERS_APPLICATION_SOURCE]
     );
 
     // Generate (upsert) interview alerts for the next +/- 1 hour window.
     const interviewVisibility =
-      user.role === "admin"
+      (user.role === "admin" || user.role === "workspace_owner" || user.access_scope === "all")
         ? "TRUE"
         : applicationAccessPredicate("a", "$1", hasTeam);
 
@@ -132,6 +134,9 @@ export async function GET(request: Request) {
         ON CONFLICT (user_id, application_id, type)
         DO UPDATE SET
           message = EXCLUDED.message,
+          status = CASE WHEN alerts.expires_at IS DISTINCT FROM EXCLUDED.expires_at THEN 'unread' ELSE alerts.status END,
+          read_at = CASE WHEN alerts.expires_at IS DISTINCT FROM EXCLUDED.expires_at THEN NULL ELSE alerts.read_at END,
+          created_at = CASE WHEN alerts.expires_at IS DISTINCT FROM EXCLUDED.expires_at THEN NOW() ELSE alerts.created_at END,
           expires_at = EXCLUDED.expires_at
         `,
         [user.user_id, row.application_id, row.type, message, row.interview_datetime]
@@ -139,19 +144,22 @@ export async function GET(request: Request) {
     }
 
     const url = new URL(request.url);
-    const statusParam = (url.searchParams.get("status") || "unread").trim().toLowerCase();
+    const requestedStatus = (url.searchParams.get("status") || "unread").trim().toLowerCase();
+    const statusParam = ["all", "read", "expired"].includes(requestedStatus) ? requestedStatus : "unread";
     const typeParam = (url.searchParams.get("type") || "").trim().toLowerCase();
     const qParam = (url.searchParams.get("q") || "").trim().toLowerCase();
     const limitRaw = Number(url.searchParams.get("limit") || 50);
-    const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 200) : 50;
+    const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(Math.trunc(limitRaw), 1), 200) : 50;
 
     const unreadCountRes = await query(
       `
       SELECT COUNT(*)::int AS count
-      FROM alerts
-      WHERE user_id = $1
-        AND status = 'unread'
-        AND (expires_at IS NULL OR expires_at > NOW())
+      FROM alerts al
+      LEFT JOIN applications app ON app.id = al.application_id
+      WHERE al.user_id = $1
+        AND al.status = 'unread'
+        AND (al.expires_at IS NULL OR al.expires_at > NOW())
+        AND ${currentInterviewAlert("al", "app")}
       `,
       [user.user_id]
     );
@@ -169,14 +177,10 @@ export async function GET(request: Request) {
 
     // Qualify with al.* — JOIN applications also has status (and other overlapping names).
     const where: string[] = ["al.user_id = $1"];
+    if (statusParam === "unread") where.push(currentInterviewAlert("al", "app"));
     const params: any[] = [user.user_id];
-    if (statusParam === "unread" || statusParam === "read" || statusParam === "expired" || statusParam === "all") {
-      if (statusParam !== "all") {
-        params.push(statusParam);
-        where.push(`al.status = $${params.length}`);
-      }
-    } else {
-      params.push("unread");
+    if (statusParam !== "all") {
+      params.push(statusParam);
       where.push(`al.status = $${params.length}`);
     }
     if (typeParam === "ongoing" || typeParam === "upcoming" || typeParam === "careers_apply" || typeParam === "interview_complete" || typeParam === "renewal") {
@@ -202,7 +206,8 @@ export async function GET(request: Request) {
         al.status,
         al.expires_at,
         al.application_id,
-        app.candidate_id
+        app.candidate_id,
+        NULL::bigint AS client_id
       FROM alerts al
       LEFT JOIN applications app
         ON app.id = al.application_id
@@ -212,7 +217,7 @@ export async function GET(request: Request) {
       `,
       params
     );
-    const renewalRes = await query(
+    const renewalRes = typeParam && typeParam !== "renewal" ? { rows: [] } : await query(
       `
       SELECT
         id + 1000000000 AS id,
@@ -222,14 +227,16 @@ export async function GET(request: Request) {
         status,
         NULL::timestamptz AS expires_at,
         NULL::bigint AS application_id,
-        NULL::bigint AS candidate_id
+        NULL::bigint AS candidate_id,
+        client_id
       FROM client_renewal_alerts
       WHERE user_id = $1
         AND ($2 = 'all' OR status = $2)
+        AND ($4 = '' OR message ILIKE '%' || $4 || '%')
       ORDER BY created_at DESC
       LIMIT $3
       `,
-      [user.user_id, statusParam === "all" ? "all" : statusParam, limit]
+      [user.user_id, statusParam, limit, qParam]
     );
     const merged = [...(alertsRes.rows as AlertRow[]), ...(renewalRes.rows as AlertRow[])]
       .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())

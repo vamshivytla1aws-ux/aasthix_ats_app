@@ -1,6 +1,25 @@
-FROM node:20-bookworm-slim
+FROM node:20-bookworm-slim AS build
 WORKDIR /app
 COPY package*.json ./
-RUN npm install
+RUN npm ci
 COPY . .
-CMD ["sh", "-lc", "PORT=${PORT:-3000} node scripts/runMigrations.mjs && npm run build && npx next start -H 0.0.0.0 -p $PORT"]
+ARG NEXT_PUBLIC_APP_URL
+ARG NEXT_PUBLIC_CHAT_ICE_SERVERS
+ARG NEXT_PUBLIC_MATCH_BULK_UI
+ARG NEXT_PUBLIC_SUPPORT_EMAIL
+ARG NEXT_PUBLIC_SUPPORT_REQUEST_URL
+ENV NEXT_TELEMETRY_DISABLED=1
+RUN npm run build && test -s .next/BUILD_ID
+RUN npm prune --omit=dev
+
+FROM node:20-bookworm-slim
+WORKDIR /app
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
+COPY --from=build /app/package*.json ./
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/.next ./.next
+COPY --from=build /app/public ./public
+COPY --from=build /app/next.config.mjs ./
+COPY --from=build /app/scripts ./scripts
+COPY --from=build /app/migrations ./migrations
+CMD ["npm", "start"]

@@ -32,6 +32,8 @@ export type ClientRow = {
   agreement_start_date?: string | null;
   agreement_end_date?: string | null;
   renewal_notice_days?: number | null;
+  agreement_status?: string;
+  agreement_days_left?: number | null;
   contacts?: ClientContact[];
   created_at?: string;
 };

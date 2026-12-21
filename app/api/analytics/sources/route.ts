@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { getAuthAccess } from "@/lib/rbac";
+import { operationsPeriod, periodPredicate } from "@/lib/operationsPeriod";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,7 +14,9 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    const isAdmin = access.role === "admin";
+    const period = operationsPeriod(new URL(request.url).searchParams);
+    if (!period) return NextResponse.json({ error: "Enter a valid date range." }, { status: 400 });
+    const isAdmin = (access.role === "admin" || access.role === "workspace_owner" || access.access_scope === "all");
     const uid = access.user_id;
 
     let hasTeamTable = false;
@@ -26,7 +29,9 @@ export async function GET(request: Request) {
       ? `(j.created_by_user_id = $1 OR EXISTS (SELECT 1 FROM job_team jt WHERE jt.job_id = j.id AND jt.user_id = $1))`
       : `j.created_by_user_id = $1`;
     const jobWhere = isAdmin ? "TRUE" : ownerOrTeam;
-    const params = isAdmin ? [] : [uid];
+    const baseParams: (string | number)[] = isAdmin ? [] : [uid];
+    const applicationParams = [...baseParams];
+    const dateFilter = periodPredicate("a.created_at", period, applicationParams);
 
     // Application source breakdown
     const srcRes = await query(
@@ -39,10 +44,10 @@ export async function GET(request: Request) {
          COUNT(*) FILTER (WHERE a.stage = 'Rejected')::int AS rejected
        FROM applications a
        JOIN jobs j ON j.id = a.job_id
-       WHERE ${jobWhere}
+       WHERE ${jobWhere} ${dateFilter}
        GROUP BY COALESCE(NULLIF(TRIM(a.source), ''), 'Unknown')
        ORDER BY total DESC`,
-      params
+      applicationParams
     );
 
     const sources = (srcRes.rows as Array<Record<string, unknown>>).map((r) => {
@@ -61,19 +66,16 @@ export async function GET(request: Request) {
       };
     });
 
-    // Candidate source breakdown (separate from application source)
-    let candidateSources: Array<{ source: string; count: number }> = [];
-    try {
-      const cRes = await query(
-        `SELECT COALESCE(NULLIF(TRIM(c.source), ''), 'Unknown') AS source, COUNT(*)::int AS count
-         FROM candidates c
-         GROUP BY COALESCE(NULLIF(TRIM(c.source), ''), 'Unknown')
-         ORDER BY count DESC`
-      );
-      candidateSources = cRes.rows as Array<{ source: string; count: number }>;
-    } catch { /* optional */ }
+    const candidateRows = await query(
+      `SELECT COALESCE(NULLIF(TRIM(c.source), ''), 'Unknown') AS source, COUNT(DISTINCT c.id)::int AS count
+       FROM candidates c JOIN applications a ON a.candidate_id = c.id JOIN jobs j ON j.id = a.job_id
+       WHERE ${jobWhere} ${dateFilter}
+       GROUP BY COALESCE(NULLIF(TRIM(c.source), ''), 'Unknown')
+       ORDER BY count DESC`,
+      applicationParams
+    );
 
-    return NextResponse.json({ sources, candidate_sources: candidateSources });
+    return NextResponse.json({ sources, candidate_sources: candidateRows.rows });
   } catch (error) {
     console.error("analytics/sources GET", error);
     return NextResponse.json({ error: "Failed to load source analytics" }, { status: 500 });

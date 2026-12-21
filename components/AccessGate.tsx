@@ -89,7 +89,7 @@ export default function AccessGate({
     const permissionLabel = humanizePermissionKey(permissionKey);
 
     return (
-      <div className="rounded-2xl border border-amber-200/90 bg-gradient-to-br from-amber-50 to-white p-8 shadow-sm dark:border-amber-900/50 dark:from-amber-950/40 dark:to-slate-900">
+      <div data-chat-recovery={standaloneChat || undefined} className="rounded-2xl border border-amber-200/90 bg-gradient-to-br from-amber-50 to-white p-8 shadow-sm dark:border-amber-900/50 dark:from-amber-950/40 dark:to-slate-900">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
           <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200">
             <ShieldAlert className="h-6 w-6" aria-hidden />
