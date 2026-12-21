@@ -51,6 +51,8 @@ export async function GET(request: Request) {
          LEFT JOIN messages m
            ON m.conversation_id = mc.id
           AND m.created_at > mc.last_read_at
+          AND m.sender_id <> $1
+          AND m.parent_message_id IS NULL
          GROUP BY mc.id
        ),
        pin_counts AS (

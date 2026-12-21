@@ -13,6 +13,7 @@ import { dashboardFetcher } from "@/lib/swrFetcher";
 import { callStateReducer, type CallUiState } from "@/lib/chat/callStateReducer";
 import DesktopTitlebar from "@/components/chat/DesktopTitlebar";
 import ChatAppRail from "@/components/chat/ChatAppRail";
+import MemberProfileModal from "@/components/chat/MemberProfileModal";
 import {
   getDesktopBridge,
   sendChatDesktopNotification,
@@ -27,18 +28,22 @@ import {
   ChevronLeft,
   Clock3,
   Download,
+  ExternalLink,
   File,
   FileText,
   Image as ImageIcon,
+  ImageOff,
   Info,
   MessageSquare,
   MonitorUp,
+  MoreVertical,
   Mic,
   MicOff,
   Paperclip,
   Pin,
   Plus,
   Phone,
+  RefreshCw,
   Search,
   Send,
   Smile,
@@ -487,6 +492,27 @@ function avatarColor(seed: number) {
   return AVATAR_COLORS[Math.abs(seed) % AVATAR_COLORS.length];
 }
 
+function otherDirectMember(conv: Conversation, currentUserId: number | null): Member | null {
+  if (conv.type !== "direct") return null;
+  const members = Array.isArray(conv.members) ? conv.members : [];
+  return members.find((m) => Number(m.user_id) !== Number(currentUserId ?? 0)) ?? members[0] ?? null;
+}
+
+function conversationAvatarSeed(conv: Conversation, currentUserId: number | null): number {
+  const peer = otherDirectMember(conv, currentUserId);
+  return peer ? Number(peer.user_id) : Number(conv.id);
+}
+
+type AndroidChatBridgeApi = {
+  reload?: () => void;
+  openInBrowser?: () => void;
+};
+
+function getAndroidChatBridge(): AndroidChatBridgeApi | null {
+  if (typeof window === "undefined") return null;
+  return (window as unknown as { atsAndroid?: AndroidChatBridgeApi }).atsAndroid ?? null;
+}
+
 function playTone(kind: "message" | "ring", durationMs = 180, volume = 1) {
   if (typeof window === "undefined") return;
   const Ctx = (window as typeof window & { webkitAudioContext?: typeof AudioContext }).AudioContext ||
@@ -637,14 +663,24 @@ function ChatContent({ standalone }: { standalone: boolean }) {
   const [showComposeMenu, setShowComposeMenu] = useState(false);
   const [showQuickCalendar, setShowQuickCalendar] = useState(false);
   const [showTempChatModal, setShowTempChatModal] = useState(false);
+  const [profileTarget, setProfileTarget] = useState<{ userId: number; name: string } | null>(null);
+  const [isAndroidApp, setIsAndroidApp] = useState(false);
+  const [showAndroidMenu, setShowAndroidMenu] = useState(false);
   const [toast, setToast] = useState<{ message: string; tone: ToastTone } | null>(null);
   const [desktopFullscreenFit, setDesktopFullscreenFit] = useState(false);
   const [chatTheme, setChatTheme] = useState<"dark" | "light">("dark");
   const [ringVolume, setRingVolume] = useState(0.85);
   const sidebarSearchRef = useRef<HTMLInputElement | null>(null);
+  const workspaceBackRef = useRef<(() => boolean) | null>(null);
+  const pushedHistoryConvRef = useRef(false);
   const globalUnreadSnapshotRef = useRef<Map<number, { unread: number; lastMessageId: number }>>(new Map());
   const lastGlobalDesktopNotifiedRef = useRef<number>(0);
   const pendingConversationRefreshRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    setIsAndroidApp(Boolean(getAndroidChatBridge()) || /\bAasthixAndroid\//i.test(navigator.userAgent));
+  }, []);
 
   useEffect(() => {
     apiFetchJson<{ user: { id?: number; role?: string } }>("/api/auth/me")
@@ -875,12 +911,122 @@ function ChatContent({ standalone }: { standalone: boolean }) {
     };
   }, []);
 
+  const selectConversation = useCallback(
+    (convId: number, pushHistory = true) => {
+      setShowComposeMenu(false);
+      setShowAndroidMenu(false);
+      setActiveConvId(convId);
+      const target = conversations.find((c) => c.id === convId);
+      if ((target?.unread_count ?? 0) > 0) {
+        patchConversationSidebar({ conversationId: convId, unreadCount: 0, markRead: true });
+        void apiFetchJson(`/api/chat/conversations/${convId}/read`, { method: "PATCH" })
+          .then(() => queueConversationRefresh(1200))
+          .catch(() => {});
+      }
+      if (
+        pushHistory &&
+        typeof window !== "undefined" &&
+        !window.matchMedia("(min-width: 768px)").matches
+      ) {
+        try {
+          window.history.pushState({ chatConvId: convId }, "");
+          pushedHistoryConvRef.current = true;
+        } catch {
+          // ignore restricted history API
+        }
+      }
+    },
+    [conversations, patchConversationSidebar, queueConversationRefresh]
+  );
+
+  const goBackToList = useCallback(() => {
+    setShowAndroidMenu(false);
+    setActiveConvId(null);
+    if (pushedHistoryConvRef.current && typeof window !== "undefined") {
+      pushedHistoryConvRef.current = false;
+      try {
+        if ((window.history.state as { chatConvId?: number } | null)?.chatConvId != null) {
+          window.history.back();
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPopState = (event: PopStateEvent) => {
+      const state = event.state as { chatConvId?: number } | null;
+      if (state && typeof state.chatConvId === "number") {
+        setActiveConvId(state.chatConvId);
+        pushedHistoryConvRef.current = true;
+      } else {
+        pushedHistoryConvRef.current = false;
+        setActiveConvId(null);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const win = window as unknown as { __atsChatBack?: () => boolean };
+    win.__atsChatBack = () => {
+      if (profileTarget) {
+        setProfileTarget(null);
+        return true;
+      }
+      if (showAndroidMenu) {
+        setShowAndroidMenu(false);
+        return true;
+      }
+      if (showComposeMenu) {
+        setShowComposeMenu(false);
+        return true;
+      }
+      if (showNewChat) {
+        setShowNewChat(false);
+        return true;
+      }
+      if (showQuickCalendar) {
+        setShowQuickCalendar(false);
+        return true;
+      }
+      if (showTempChatModal) {
+        setShowTempChatModal(false);
+        return true;
+      }
+      if (workspaceBackRef.current?.()) {
+        return true;
+      }
+      if (activeConvId != null && !window.matchMedia("(min-width: 768px)").matches) {
+        goBackToList();
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete win.__atsChatBack;
+    };
+  }, [
+    activeConvId,
+    goBackToList,
+    profileTarget,
+    showAndroidMenu,
+    showComposeMenu,
+    showNewChat,
+    showQuickCalendar,
+    showTempChatModal,
+  ]);
+
   useEffect(() => {
     if (!convData || !requestedConversationId) return;
     const match = conversations.find((conv) => conv.id === requestedConversationId);
-    if (match) setActiveConvId(match.id);
+    if (match) selectConversation(match.id, false);
     setRequestedConversationId(null);
-  }, [convData, conversations, requestedConversationId]);
+  }, [convData, conversations, requestedConversationId, selectConversation]);
 
   useEffect(() => {
     if (!conversations.length || activeConvId || requestedConversationId || !window.matchMedia("(min-width: 768px)").matches) return;
@@ -971,23 +1117,77 @@ function ChatContent({ standalone }: { standalone: boolean }) {
         <aside
           className={[
             CHAT_UI_V2_ENABLED ? styles.sidebar : "w-80 shrink-0 border-r border-slate-700 bg-[#1f2430] text-slate-100",
-            activeConversation ? "hidden md:flex md:flex-col" : "flex flex-col",
+            activeConversation ? styles.sidebarHiddenMobile : "",
+            "flex flex-col",
           ].join(" ")}
         >
           <div className={CHAT_UI_V2_ENABLED ? styles.sidebarHeader : "border-b border-slate-700 px-4 py-3"}>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2.5">
               <span className="grid h-9 w-9 place-items-center rounded-xl bg-[var(--chat-surface-teal)] text-[var(--chat-primary)]">
                 <MessageSquare className="h-[18px] w-[18px]" />
               </span>
-              <h2 data-chat-visible className={CHAT_UI_V2_ENABLED ? styles.sidebarTitle : "text-sm font-semibold tracking-wide text-slate-100"}>Messages</h2>
+              <h2 data-chat-visible className={CHAT_UI_V2_ENABLED ? styles.sidebarTitle : "text-sm font-semibold tracking-wide text-slate-100"}>
+                Messages
+              </h2>
               {unreadTotal > 0 ? (
-                <span className="rounded-full bg-[var(--chat-primary)] px-2 py-0.5 text-[11px] font-bold text-white">{unreadTotal}</span>
+                <span className="rounded-full bg-[var(--chat-primary)] px-2 py-0.5 text-[11px] font-bold text-white shadow-sm">
+                  {unreadTotal > 99 ? "99+" : unreadTotal}
+                </span>
               ) : null}
               <div className="ml-auto flex items-center gap-1.5">
+                {isAndroidApp ? (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAndroidMenu((v) => !v);
+                        setShowComposeMenu(false);
+                      }}
+                      className="grid h-9 w-9 place-items-center rounded-xl border border-[var(--chat-border)] bg-[var(--chat-surface)] text-[var(--chat-muted)] transition hover:text-[var(--chat-text)]"
+                      aria-label="App options"
+                      title="App options"
+                    >
+                      <MoreVertical className="h-4 w-4" />
+                    </button>
+                    {showAndroidMenu ? (
+                      <div className="absolute right-0 z-30 mt-2 w-48 rounded-xl border border-[var(--chat-border-strong)] bg-[var(--chat-surface)] p-1.5 text-[var(--chat-text)] shadow-2xl">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowAndroidMenu(false);
+                            const bridge = getAndroidChatBridge();
+                            if (bridge?.reload) bridge.reload();
+                            else window.location.reload();
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition hover:bg-[var(--chat-surface-teal)]"
+                        >
+                          <RefreshCw className="h-4 w-4 text-[var(--chat-muted)]" />
+                          Reload chat
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowAndroidMenu(false);
+                            const bridge = getAndroidChatBridge();
+                            if (bridge?.openInBrowser) bridge.openInBrowser();
+                            else window.open(window.location.href, "_blank");
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition hover:bg-[var(--chat-surface-teal)]"
+                        >
+                          <ExternalLink className="h-4 w-4 text-[var(--chat-muted)]" />
+                          Open in browser
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
                 <div className="relative">
                 <button
                   type="button"
-                  onClick={() => setShowComposeMenu((v) => !v)}
+                  onClick={() => {
+                    setShowComposeMenu((v) => !v);
+                    setShowAndroidMenu(false);
+                  }}
                   className="grid h-9 w-9 place-items-center rounded-xl bg-[var(--chat-primary)] text-white shadow-sm transition hover:bg-[var(--chat-primary-strong)]"
                   title="Create"
                   aria-label="Create conversation or event"
@@ -1161,7 +1361,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
                 statusKind={statusMap.get(conv.id) || "none"}
                 isActive={conv.id === activeConvId}
                 currentUserId={currentUserId}
-                onClick={() => setActiveConvId(conv.id)}
+                onClick={() => selectConversation(conv.id)}
                 isFavorite
                 onToggleFavorite={() => setFavoriteConversationIds((ids) => ids.filter((id) => id !== conv.id))}
               />
@@ -1179,7 +1379,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
                 statusKind={statusMap.get(conv.id) || "none"}
                 isActive={conv.id === activeConvId}
                 currentUserId={currentUserId}
-                onClick={() => setActiveConvId(conv.id)}
+                onClick={() => selectConversation(conv.id)}
                 isFavorite={false}
                 onToggleFavorite={() => setFavoriteConversationIds((ids) => [...new Set([...ids, conv.id])])}
               />
@@ -1190,7 +1390,8 @@ function ChatContent({ standalone }: { standalone: boolean }) {
         <main
           className={[
             CHAT_UI_V2_ENABLED ? styles.workspace : "min-w-0 flex-1 bg-[radial-gradient(circle_at_20%_0%,#10193a_0%,#0b1126_35%,#080d1d_100%)]",
-            activeConversation ? "flex" : "hidden md:flex",
+            activeConversation ? styles.workspaceOpenMobile : "",
+            "flex",
           ].join(" ")}
         >
           {activeConversation ? (
@@ -1200,7 +1401,12 @@ function ChatContent({ standalone }: { standalone: boolean }) {
               currentUserId={currentUserId}
               currentUserRole={currentUserRole}
               initialRoomId={queryRoomId}
-              onBack={() => setActiveConvId(null)}
+              isAndroidApp={isAndroidApp}
+              onBack={goBackToList}
+              onOpenProfile={(userId, name) => setProfileTarget({ userId, name })}
+              onRegisterBackHandler={(handler) => {
+                workspaceBackRef.current = handler;
+              }}
               onMutateConversations={queueConversationRefresh}
               onPatchConversation={patchConversationSidebar}
               onToast={(message, tone = "success") => setToast({ message, tone })}
@@ -1208,8 +1414,10 @@ function ChatContent({ standalone }: { standalone: boolean }) {
           ) : (
             <div className="flex w-full items-center justify-center">
               <div className="text-center">
-                <span className="mx-auto grid h-16 w-16 place-items-center rounded-2xl border border-[var(--chat-border)] bg-white text-[var(--chat-primary)] shadow-sm"><MessageSquare className="h-7 w-7" /></span>
-                <p className="mt-4 font-[var(--font-ats-heading)] text-lg font-bold text-[var(--chat-text)]">Your conversations, in one calm workspace</p>
+                <span className="mx-auto grid h-16 w-16 place-items-center rounded-2xl border border-[var(--chat-border)] bg-[var(--chat-surface)] text-[var(--chat-primary)] shadow-sm">
+                  <MessageSquare className="h-7 w-7" />
+                </span>
+                <p className="mt-4 font-display text-lg font-bold text-[var(--chat-text)]">Your conversations, in one calm workspace</p>
                 <p className="mt-1 text-sm text-[var(--chat-muted)]">Choose a conversation or start a new one.</p>
               </div>
             </div>
@@ -1222,7 +1430,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
           onClose={() => setShowNewChat(false)}
           onCreate={(id) => {
             setShowNewChat(false);
-            setActiveConvId(id);
+            selectConversation(id);
             void mutateConvs();
           }}
           currentUserId={currentUserId}
@@ -1234,7 +1442,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
           onClose={() => setShowQuickCalendar(false)}
           onScheduled={(conversationId) => {
             setShowQuickCalendar(false);
-            setActiveConvId(conversationId);
+            selectConversation(conversationId);
           }}
           currentUserId={currentUserId}
           conversations={conversations}
@@ -1247,11 +1455,17 @@ function ChatContent({ standalone }: { standalone: boolean }) {
           conversations={conversations}
           onDone={(conversationId) => {
             setShowTempChatModal(false);
-            setActiveConvId(conversationId);
+            selectConversation(conversationId);
           }}
           onToast={(message, tone = "success") => setToast({ message, tone })}
         />
       ) : null}
+      <MemberProfileModal
+        userId={profileTarget?.userId ?? null}
+        fallbackName={profileTarget?.name}
+        avatarClassName={profileTarget ? avatarColor(profileTarget.userId) : undefined}
+        onClose={() => setProfileTarget(null)}
+      />
       </div>
   );
 }
@@ -1275,32 +1489,46 @@ function ConversationRow({
 }) {
   const label = convLabel(conv, currentUserId);
   const unread = conv.unread_count ?? 0;
+  const isUnread = unread > 0 && !isActive;
   const last = conv.last_message;
   const badge = statusLabel(statusKind);
   return (
-    <div className={[CHAT_UI_V2_ENABLED ? styles.conversationRow : "relative w-full px-4 py-2.5", CHAT_UI_V2_ENABLED && isActive ? styles.conversationActive : "", "group/conv"].join(" ")}>
+    <div
+      className={[
+        CHAT_UI_V2_ENABLED ? styles.conversationRow : "relative w-full px-4 py-2.5",
+        CHAT_UI_V2_ENABLED && isActive ? styles.conversationActive : "",
+        CHAT_UI_V2_ENABLED && isUnread ? styles.conversationUnread : "",
+        "group/conv",
+      ].join(" ")}
+    >
       <button type="button" onClick={onClick} className="w-full text-left" aria-current={isActive ? "page" : undefined}>
       <div className="flex items-start gap-2.5">
-        <div className={`relative grid h-10 w-10 shrink-0 place-items-center rounded-xl text-xs font-bold text-white ${avatarColor(conv.id)}`}>
+        <div className={`relative grid h-10 w-10 shrink-0 place-items-center rounded-xl text-xs font-bold text-white ${avatarColor(conversationAvatarSeed(conv, currentUserId))}`}>
           {conv.type === "group" ? <Users className="h-4 w-4" /> : initials(label)}
           {statusKind === "active_now" ? <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-[var(--chat-sidebar)] bg-emerald-500" /> : null}
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
-            <span className={`truncate ${styles.conversationName} ${unread > 0 ? "font-extrabold" : ""}`}>{label}</span>
-            {last ? <span className="pr-5 text-[11px] text-[var(--chat-soft)]">{formatTime(last.created_at)}</span> : null}
+            <span className={`truncate ${styles.conversationName} ${isUnread ? "font-bold text-[#fafafa]" : ""}`}>{label}</span>
+            {last ? (
+              <span className={`shrink-0 pr-5 text-[11px] ${isUnread ? "font-semibold text-[#60a5fa]" : "text-[var(--chat-soft)]"}`}>
+                {formatTime(last.created_at)}
+              </span>
+            ) : null}
           </div>
           <div className="mt-0.5 flex items-center gap-2">
-            <span className={`truncate ${styles.conversationPreview}`}>
-              {last ? (last.is_system ? last.content : `${last.sender_name.split(" ")[0]}: ${last.content}`) : "No messages yet"}
+            <span className={`flex-1 truncate ${styles.conversationPreview} ${isUnread ? "font-semibold text-[#e4e4e7]" : ""}`}>
+              {last ? (last.is_system ? last.content : `${last.sender_name.split(" ")[0]}: ${last.content || "Attachment"}`) : "No messages yet"}
             </span>
             {badge ? (
               <span className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold ${statusClasses(statusKind)}`}>
                 {badge}
               </span>
             ) : null}
-            {unread > 0 ? (
-              <span className="shrink-0 rounded-full bg-[var(--chat-primary)] px-1.5 py-0.5 text-[10px] font-bold text-white">{unread}</span>
+            {isUnread ? (
+              <span className="grid h-5 min-w-[20px] shrink-0 place-items-center rounded-full bg-[#2563eb] px-1.5 text-[10px] font-bold text-white shadow-sm">
+                {unread > 99 ? "99+" : unread}
+              </span>
             ) : null}
           </div>
         </div>
@@ -1309,7 +1537,7 @@ function ConversationRow({
       <button
         type="button"
         onClick={(event) => { event.stopPropagation(); onToggleFavorite(); }}
-        className={`absolute right-2 top-2 grid h-7 w-7 place-items-center rounded-lg transition ${isFavorite ? "text-amber-600" : "text-[var(--chat-soft)] opacity-0 hover:bg-white group-hover/conv:opacity-100 focus:opacity-100"}`}
+        className={`absolute right-2 top-2 grid h-7 w-7 place-items-center rounded-lg transition ${isFavorite ? "text-amber-500" : "text-[var(--chat-soft)] opacity-0 hover:bg-white/10 group-hover/conv:opacity-100 focus:opacity-100"}`}
         aria-label={isFavorite ? `Remove ${label} from favorites` : `Add ${label} to favorites`}
         title={isFavorite ? "Remove from favorites" : "Add to favorites"}
       >
@@ -1324,7 +1552,10 @@ function ChatWorkspace({
   currentUserId,
   currentUserRole,
   initialRoomId,
+  isAndroidApp,
   onBack,
+  onOpenProfile,
+  onRegisterBackHandler,
   onMutateConversations,
   onPatchConversation,
   onToast,
@@ -1333,7 +1564,10 @@ function ChatWorkspace({
   currentUserId: number | null;
   currentUserRole: string;
   initialRoomId: number | null;
+  isAndroidApp: boolean;
   onBack: () => void;
+  onOpenProfile: (userId: number, name: string) => void;
+  onRegisterBackHandler: (handler: (() => boolean) | null) => void;
   onMutateConversations: (delayMs?: number) => void;
   onPatchConversation: (patch: ConversationSidebarPatch) => void;
   onToast: (message: string, tone?: ToastTone) => void;
@@ -1343,6 +1577,8 @@ function ChatWorkspace({
   const [messageInput, setMessageInput] = useState("");
   const [showEmoji, setShowEmoji] = useState(false);
   const [showGif, setShowGif] = useState(false);
+  const [showAttachMenu, setShowAttachMenu] = useState(false);
+  const [showWorkspaceAndroidMenu, setShowWorkspaceAndroidMenu] = useState(false);
   const [threadParent, setThreadParent] = useState<Message | null>(null);
   const [searchQ, setSearchQ] = useState("");
   const [searchScope, setSearchScope] = useState<"all" | "conversation">("conversation");
@@ -1370,6 +1606,51 @@ function ChatWorkspace({
   const [nowTick, setNowTick] = useState(Date.now());
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const timelineRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    onRegisterBackHandler(() => {
+      if (showWorkspaceAndroidMenu) {
+        setShowWorkspaceAndroidMenu(false);
+        return true;
+      }
+      if (showAttachMenu) {
+        setShowAttachMenu(false);
+        return true;
+      }
+      if (showEmoji) {
+        setShowEmoji(false);
+        return true;
+      }
+      if (showGif) {
+        setShowGif(false);
+        return true;
+      }
+      if (mobileSearchOpen) {
+        setMobileSearchOpen(false);
+        setSearchQ("");
+        return true;
+      }
+      if (threadParent) {
+        setThreadParent(null);
+        return true;
+      }
+      if (drawerView) {
+        setDrawerView(null);
+        return true;
+      }
+      return false;
+    });
+    return () => onRegisterBackHandler(null);
+  }, [
+    drawerView,
+    mobileSearchOpen,
+    onRegisterBackHandler,
+    showAttachMenu,
+    showEmoji,
+    showGif,
+    showWorkspaceAndroidMenu,
+    threadParent,
+  ]);
   const initialScrollDoneRef = useRef(false);
   const stickToBottomRef = useRef(true);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -3732,28 +4013,123 @@ function ChatWorkspace({
       <section className="flex min-w-0 flex-1 flex-col">
         <header className={CHAT_UI_V2_ENABLED ? styles.workspaceHeader : "border-b border-[#2b3346] bg-[#10172b]/95 px-5 py-3 backdrop-blur"}>
           <div className="flex items-center gap-2">
-            <button data-chat-visible type="button" aria-label="Back to conversations" onClick={onBack} className="rounded p-1 hover:bg-slate-100 md:hidden">
-              <ChevronLeft className="h-4 w-4 text-slate-600" />
+            <button
+              data-chat-visible
+              type="button"
+              aria-label="Back to conversations"
+              onClick={onBack}
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-[var(--chat-muted)] transition hover:bg-white/10 hover:text-[var(--chat-text)] md:hidden"
+            >
+              <ChevronLeft className="h-5 w-5" />
             </button>
-            <div className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl text-xs font-bold text-white shadow-sm ${avatarColor(conversation.id)}`}>
-              {conversation.type === "group" ? <Users className="h-4 w-4" /> : initials(convLabel(conversation, currentUserId))}
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className={[CHAT_UI_V2_ENABLED ? styles.conversationTitle : "truncate text-base font-bold tracking-tight text-slate-100", "truncate"].join(" ")}>{convLabel(conversation, currentUserId)}</p>
-              <p className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-[var(--chat-muted)]">
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
-                <span className="truncate">{conversation.type === "group" ? `${safeConversationMembers.length} members` : "Direct message · Available"}</span>
-              </p>
-            </div>
             <button
               type="button"
-              onClick={() => setMobileSearchOpen((v) => !v)}
-              className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-[var(--chat-border)] bg-[var(--chat-surface)] text-[var(--chat-muted)] md:hidden"
+              onClick={() => {
+                const peer = otherDirectMember(conversation, currentUserId);
+                if (peer) {
+                  onOpenProfile(Number(peer.user_id), peer.full_name);
+                } else {
+                  setDrawerView((v) => (v === "details" ? null : "details"));
+                }
+              }}
+              className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl p-1 -ml-1 text-left transition hover:bg-white/5"
+              title={conversation.type === "direct" ? "View profile" : "View group details"}
+            >
+              <div className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl text-xs font-bold text-white shadow-sm ${avatarColor(conversationAvatarSeed(conversation, currentUserId))}`}>
+                {conversation.type === "group" ? <Users className="h-4 w-4" /> : initials(convLabel(conversation, currentUserId))}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className={[CHAT_UI_V2_ENABLED ? styles.conversationTitle : "truncate text-base font-bold tracking-tight text-slate-100", "truncate"].join(" ")}>
+                  {convLabel(conversation, currentUserId)}
+                </p>
+                <p className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-[var(--chat-muted)]">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#10b981]" />
+                  <span className="truncate">
+                    {conversation.type === "group" ? `${safeConversationMembers.length} members · Tap for info` : "Available · Tap for profile"}
+                  </span>
+                </p>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileSearchOpen((v) => !v);
+                setShowWorkspaceAndroidMenu(false);
+              }}
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-[var(--chat-border)] bg-[var(--chat-surface)] text-[var(--chat-muted)] transition hover:text-[var(--chat-text)] md:hidden"
               aria-label="Search in chat"
               title="Search in chat"
             >
               {mobileSearchOpen ? <X className="h-4 w-4" /> : <Search className="h-4 w-4" />}
             </button>
+            {isAndroidApp ? (
+              <div className="relative md:hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowWorkspaceAndroidMenu((v) => !v)}
+                  className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-[var(--chat-border)] bg-[var(--chat-surface)] text-[var(--chat-muted)] transition hover:text-[var(--chat-text)]"
+                  aria-label="App options"
+                  title="App options"
+                >
+                  <MoreVertical className="h-4 w-4" />
+                </button>
+                {showWorkspaceAndroidMenu ? (
+                  <div className="absolute right-0 z-30 mt-2 w-48 rounded-xl border border-[var(--chat-border-strong)] bg-[var(--chat-surface)] p-1.5 text-[var(--chat-text)] shadow-2xl">
+                    {conversation.type === "direct" && otherDirectMember(conversation, currentUserId) ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowWorkspaceAndroidMenu(false);
+                          const peer = otherDirectMember(conversation, currentUserId);
+                          if (peer) onOpenProfile(Number(peer.user_id), peer.full_name);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition hover:bg-[var(--chat-surface-teal)]"
+                      >
+                        <Info className="h-4 w-4 text-[var(--chat-muted)]" />
+                        View profile
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowWorkspaceAndroidMenu(false);
+                        setDrawerView((v) => (v === "details" ? null : "details"));
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition hover:bg-[var(--chat-surface-teal)]"
+                    >
+                      <Users className="h-4 w-4 text-[var(--chat-muted)]" />
+                      Chat details
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowWorkspaceAndroidMenu(false);
+                        const bridge = getAndroidChatBridge();
+                        if (bridge?.reload) bridge.reload();
+                        else window.location.reload();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition hover:bg-[var(--chat-surface-teal)]"
+                    >
+                      <RefreshCw className="h-4 w-4 text-[var(--chat-muted)]" />
+                      Reload chat
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowWorkspaceAndroidMenu(false);
+                        const bridge = getAndroidChatBridge();
+                        if (bridge?.openInBrowser) bridge.openInBrowser();
+                        else window.open(window.location.href, "_blank");
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition hover:bg-[var(--chat-surface-teal)]"
+                    >
+                      <ExternalLink className="h-4 w-4 text-[var(--chat-muted)]" />
+                      Open in browser
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             <div className="hidden shrink-0 items-center gap-1 whitespace-nowrap md:flex">
               <button
                 type="button"
@@ -3926,6 +4302,7 @@ function ChatWorkspace({
                   isMe={item.message.sender_id === currentUserId}
                   currentUserId={currentUserId}
                   showSender={item.showSender}
+                  onOpenProfile={onOpenProfile}
                   onOpenThread={() => setThreadParent(item.message)}
                   onMutateMessages={() => {
                     void mutateMessages();
@@ -3958,58 +4335,90 @@ function ChatWorkspace({
           ) : null}
 
           <div className={CHAT_UI_V2_ENABLED ? styles.composer : ""}>
-          <div className="mb-0.5 flex items-center gap-0.5 md:mb-1 md:gap-1">
-            <div className="relative">
+          <input
+            ref={fileInputRef}
+            type="file"
+            className="hidden"
+            multiple
+            onChange={async (e) => {
+              if (e.target.files?.length) await uploadFiles(e.target.files);
+              e.target.value = "";
+            }}
+          />
+
+          <div className="relative flex items-end gap-2">
+            <div className="relative shrink-0 pb-0.5">
               <button
                 type="button"
                 onClick={() => {
-                  setShowEmoji((v) => !v);
+                  setShowAttachMenu((v) => !v);
+                  setShowEmoji(false);
                   setShowGif(false);
                 }}
-                className="rounded-lg p-1.5 text-slate-400 transition hover:bg-indigo-500/15 hover:text-indigo-300 md:p-2"
-                aria-label="Emoji"
+                className={`grid h-9 w-9 place-items-center rounded-full border border-[var(--chat-border)] bg-[var(--chat-surface-soft)] text-[var(--chat-muted)] transition hover:border-[var(--chat-primary)] hover:text-[var(--chat-text)] ${
+                  showAttachMenu ? "rotate-45 border-[var(--chat-primary)] text-[var(--chat-primary)]" : ""
+                }`}
+                aria-label="Add attachment, emoji, or GIF"
+                title="Add attachment, emoji, or GIF"
               >
-                <Smile className="h-4 w-4" />
+                <Plus className="h-4 w-4 transition-transform" />
               </button>
-              {showEmoji ? <EmojiPicker onClose={() => setShowEmoji(false)} onSelect={(emoji) => setMessageInput((prev) => prev + emoji)} /> : null}
-            </div>
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowGif((v) => !v);
-                  setShowEmoji(false);
-                }}
-                className="rounded-lg px-2 py-1 text-xs font-semibold text-slate-300 transition hover:bg-indigo-500/15 hover:text-indigo-300 md:px-2.5"
-              >
-                GIF
-              </button>
+              {showAttachMenu ? (
+                <div className="absolute bottom-12 left-0 z-30 w-44 rounded-2xl border border-[var(--chat-border-strong)] bg-[var(--chat-surface)] p-1.5 text-[var(--chat-text)] shadow-2xl">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAttachMenu(false);
+                      fileInputRef.current?.click();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition hover:bg-[var(--chat-surface-teal)]"
+                  >
+                    <Paperclip className="h-4 w-4 text-[#60a5fa]" />
+                    Attach file
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAttachMenu(false);
+                      setShowEmoji(true);
+                      setShowGif(false);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition hover:bg-[var(--chat-surface-teal)]"
+                  >
+                    <Smile className="h-4 w-4 text-amber-400" />
+                    Emoji
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAttachMenu(false);
+                      setShowGif(true);
+                      setShowEmoji(false);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition hover:bg-[var(--chat-surface-teal)]"
+                  >
+                    <ImageIcon className="h-4 w-4 text-[#34d399]" />
+                    Send GIF
+                  </button>
+                </div>
+              ) : null}
+              {showEmoji ? (
+                <div className="absolute bottom-12 left-0 z-30">
+                  <EmojiPicker onClose={() => setShowEmoji(false)} onSelect={(emoji) => setMessageInput((prev) => prev + emoji)} />
+                </div>
+              ) : null}
               {showGif ? (
-                <GifPicker
-                  onClose={() => setShowGif(false)}
-                  onSelect={async (gifUrl) => {
-                    setShowGif(false);
-                    await sendMessage("", { type: "image", url: gifUrl, name: "GIF", size: 0 });
-                  }}
-                />
+                <div className="absolute bottom-12 left-0 z-30">
+                  <GifPicker
+                    onClose={() => setShowGif(false)}
+                    onSelect={async (gifUrl) => {
+                      setShowGif(false);
+                      await sendMessage("", { type: "image", url: gifUrl, name: "GIF", size: 0 });
+                    }}
+                  />
+                </div>
               ) : null}
             </div>
-            <button type="button" onClick={() => fileInputRef.current?.click()} className="rounded-lg p-1.5 text-slate-400 transition hover:bg-indigo-500/15 hover:text-indigo-300 md:p-2" aria-label="Attach file">
-              <Paperclip className="h-4 w-4" />
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              className="hidden"
-              multiple
-              onChange={async (e) => {
-                if (e.target.files?.length) await uploadFiles(e.target.files);
-                e.target.value = "";
-              }}
-            />
-          </div>
-
-          <div className="flex items-end gap-2">
             <textarea
               ref={textareaRef}
               rows={1}
@@ -4167,6 +4576,7 @@ function ChatWorkspace({
           parent={threadData?.parent_message ?? threadParent}
           replies={threadData?.replies ?? []}
           currentUserId={currentUserId}
+          onOpenProfile={onOpenProfile}
           onClose={() => setThreadParent(null)}
           onSendReply={sendThreadReply}
         />
@@ -4177,6 +4587,7 @@ function ChatWorkspace({
           view={drawerView}
           onClose={() => setDrawerView(null)}
           details={detailsData}
+          onOpenProfile={onOpenProfile}
           pins={pinData?.pins ?? []}
           conversationId={conversation.id}
           preferences={prefData}
@@ -4524,11 +4935,75 @@ function buildChatAttachmentUrl(url: string, name?: string | null, download = fa
   return qs ? `${url}${url.includes("?") ? "&" : "?"}${qs}` : url;
 }
 
+function ChatImageAttachment({
+  url,
+  name,
+  size,
+  isMe,
+}: {
+  url: string;
+  name?: string | null;
+  size?: number | null;
+  isMe: boolean;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  if (failed) {
+    return (
+      <div className={`mt-1 flex max-w-xs items-center gap-2.5 rounded-2xl border border-[var(--chat-border)] bg-[var(--chat-surface-soft)] px-3 py-2.5 text-[var(--chat-text)] ${isMe ? "self-end" : "self-start"}`}>
+        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-white/5 text-[var(--chat-muted)]">
+          <ImageOff className="h-4 w-4" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-xs font-medium text-[var(--chat-text)]">{name || "Image"}</p>
+          <p className="text-[10px] text-[var(--chat-muted)]">
+            Preview unavailable{size ? ` · ${formatFileSize(size)}` : ""}
+          </p>
+        </div>
+        <a
+          href={buildChatAttachmentUrl(url, name, true)}
+          download={name || undefined}
+          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-[var(--chat-border)] bg-[var(--chat-surface)] text-[var(--chat-muted)] transition hover:border-[var(--chat-primary)] hover:text-[var(--chat-primary)]"
+          title={`Download ${name || "image"}`}
+          aria-label={`Download ${name || "image"}`}
+        >
+          <Download className="h-3.5 w-3.5" />
+        </a>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`group/img relative mt-1 inline-block ${isMe ? "self-end" : "self-start"}`}>
+      <a href={buildChatAttachmentUrl(url, name, false)} target="_blank" rel="noopener noreferrer">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={url}
+          alt={name || "Attachment"}
+          onError={() => setFailed(true)}
+          className="max-h-80 rounded-2xl border border-[var(--chat-border)] bg-[var(--chat-surface-soft)] object-contain shadow-sm"
+        />
+      </a>
+      <a
+        href={buildChatAttachmentUrl(url, name, true)}
+        download={name || undefined}
+        onClick={(e) => e.stopPropagation()}
+        className="absolute right-2 top-2 grid h-8 w-8 place-items-center rounded-lg bg-black/75 text-white opacity-90 shadow transition hover:bg-black md:opacity-0 md:group-hover/img:opacity-100"
+        title={`Download ${name || "image"}`}
+        aria-label={`Download ${name || "image"}`}
+      >
+        <Download className="h-3.5 w-3.5" />
+      </a>
+    </div>
+  );
+}
+
 function MessageBubble({
   message,
   isMe,
   currentUserId,
   showSender,
+  onOpenProfile,
   onOpenThread,
   onMutateMessages,
 }: {
@@ -4536,6 +5011,7 @@ function MessageBubble({
   isMe: boolean;
   currentUserId: number | null;
   showSender: boolean;
+  onOpenProfile: (userId: number, name: string) => void;
   onOpenThread: () => void;
   onMutateMessages: () => void;
 }) {
@@ -4596,9 +5072,14 @@ function MessageBubble({
       {!isMe ? (
         <div className="w-9 shrink-0">
           {showSender ? (
-            <div className={`grid h-9 w-9 place-items-center rounded-xl text-[11px] font-bold text-white shadow-sm ${avatarColor(message.sender_id)}`}>
+            <button
+              type="button"
+              onClick={() => onOpenProfile(Number(message.sender_id), message.sender_name)}
+              title={`View ${message.sender_name}'s profile`}
+              className={`grid h-9 w-9 place-items-center rounded-xl text-[11px] font-bold text-white shadow-sm transition hover:opacity-90 ${avatarColor(message.sender_id)}`}
+            >
               {initials(message.sender_name)}
-            </div>
+            </button>
           ) : null}
         </div>
       ) : null}
@@ -4609,30 +5090,30 @@ function MessageBubble({
       >
         {showSender ? (
           <div className={`mb-0.5 flex items-baseline gap-2 ${isMe ? "justify-end" : ""}`}>
-            <p className={CHAT_UI_V2_ENABLED ? styles.messageSender : "text-[11px] font-semibold text-slate-300"}>{isMe ? "You" : message.sender_name}</p>
+            {isMe ? (
+              <p className={CHAT_UI_V2_ENABLED ? styles.messageSender : "text-[11px] font-semibold text-slate-300"}>You</p>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onOpenProfile(Number(message.sender_id), message.sender_name)}
+                className={`${CHAT_UI_V2_ENABLED ? styles.messageSender : "text-[11px] font-semibold text-slate-300"} hover:underline`}
+              >
+                {message.sender_name}
+              </button>
+            )}
             <span className={CHAT_UI_V2_ENABLED ? styles.messageMeta : "text-[10px] text-slate-400"}>{formatTime(message.created_at)}</span>
           </div>
         ) : null}
         {message.attachment_url && isImageAttachment(message) ? (
-          <div className={`group/img relative mt-1 inline-block ${isMe ? "self-end" : "self-start"}`}>
-            <a href={buildChatAttachmentUrl(message.attachment_url, message.attachment_name, false)} target="_blank" rel="noopener noreferrer">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={message.attachment_url} alt={message.attachment_name || "Attachment"} className="max-h-80 rounded-xl border border-[var(--chat-border)] object-contain shadow-sm" />
-            </a>
-            <a
-              href={buildChatAttachmentUrl(message.attachment_url, message.attachment_name, true)}
-              download={message.attachment_name || undefined}
-              onClick={(e) => e.stopPropagation()}
-              className="absolute right-2 top-2 grid h-8 w-8 place-items-center rounded-lg bg-slate-900/75 text-white opacity-90 shadow transition hover:bg-slate-900 md:opacity-0 md:group-hover/img:opacity-100"
-              title={`Download ${message.attachment_name || "image"}`}
-              aria-label={`Download ${message.attachment_name || "image"}`}
-            >
-              <Download className="h-3.5 w-3.5" />
-            </a>
-          </div>
+          <ChatImageAttachment
+            url={message.attachment_url}
+            name={message.attachment_name}
+            size={message.attachment_size}
+            isMe={isMe}
+          />
         ) : null}
         {message.attachment_url && message.attachment_type === "file" ? (
-          <div className="mt-1 flex items-center gap-2 rounded-xl border border-[var(--chat-border)] bg-[var(--chat-surface-soft)] px-3 py-2 text-[var(--chat-text)]">
+          <div className="mt-1 flex w-full max-w-full items-center gap-2 overflow-hidden rounded-2xl border border-[var(--chat-border)] bg-[var(--chat-surface-soft)] px-3 py-2 text-[var(--chat-text)]">
             <a
               href={buildChatAttachmentUrl(message.attachment_url, message.attachment_name, false)}
               target="_blank"
@@ -4640,7 +5121,7 @@ function MessageBubble({
               className="flex min-w-0 flex-1 items-center gap-2"
             >
               <FileBadge name={message.attachment_name || ""} />
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <p className="truncate text-xs font-medium text-[var(--chat-text)]">{message.attachment_name || "Attachment"}</p>
                 <p className="text-[10px] text-[var(--chat-muted)]">{formatFileSize(message.attachment_size)}</p>
               </div>
@@ -4771,6 +5252,7 @@ function ChatContextDrawer({
   view,
   onClose,
   details,
+  onOpenProfile,
   pins,
   conversationId,
   preferences,
@@ -4787,6 +5269,7 @@ function ChatContextDrawer({
   view: DrawerView;
   onClose: () => void;
   details?: ConversationDetails;
+  onOpenProfile: (userId: number, name: string) => void;
   pins: PinnedMessageItem[];
   conversationId: number;
   preferences?: {
@@ -4962,10 +5445,20 @@ function ChatContextDrawer({
               <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Members</p>
               <div className="space-y-1">
                 {(details?.members ?? []).map((m) => (
-                  <div key={m.user_id} className="rounded-lg border border-[#33405d] bg-[#121a30] px-2 py-1.5">
-                    <p className="text-sm font-medium text-slate-100">{m.full_name}</p>
-                    <p className="text-xs text-slate-400">{m.email}</p>
-                  </div>
+                  <button
+                    key={m.user_id}
+                    type="button"
+                    onClick={() => onOpenProfile(Number(m.user_id), m.full_name)}
+                    className="flex w-full items-center gap-2.5 rounded-xl border border-[var(--chat-border)] bg-[var(--chat-surface-soft)] px-2.5 py-2 text-left transition hover:border-[var(--chat-primary)]"
+                  >
+                    <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[10px] font-bold text-white ${avatarColor(Number(m.user_id))}`}>
+                      {initials(m.full_name)}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium text-[var(--chat-text)]">{m.full_name}</span>
+                      <span className="block truncate text-xs text-[var(--chat-muted)]">{m.email}</span>
+                    </span>
+                  </button>
                 ))}
               </div>
             </div>
@@ -5186,6 +5679,7 @@ function ThreadPanel({
   parent,
   replies,
   currentUserId,
+  onOpenProfile,
   onClose,
   onSendReply,
 }: {
@@ -5193,6 +5687,7 @@ function ThreadPanel({
   parent: Message;
   replies: Message[];
   currentUserId: number | null;
+  onOpenProfile: (userId: number, name: string) => void;
   onClose: () => void;
   onSendReply: (content: string) => Promise<void>;
 }) {
@@ -5201,7 +5696,7 @@ function ThreadPanel({
   return (
     <aside className={CHAT_UI_V2_ENABLED ? styles.threadPanel : "w-[400px] shrink-0 border-l border-[#2e3a56] bg-[#121a30] text-slate-100"}>
       <div className="flex min-h-16 items-center justify-between border-b border-[var(--chat-border)] px-4 py-3">
-        <div><p className="font-[var(--font-ats-heading)] text-base font-bold text-[var(--chat-text)]">Thread</p><p className="text-xs text-[var(--chat-muted)]">{replies.length} repl{replies.length === 1 ? "y" : "ies"}</p></div>
+        <div><p className="font-display text-base font-bold text-[var(--chat-text)]">Thread</p><p className="text-xs text-[var(--chat-muted)]">{replies.length} repl{replies.length === 1 ? "y" : "ies"}</p></div>
         <button type="button" onClick={onClose} className="grid h-9 w-9 place-items-center rounded-lg hover:bg-[var(--chat-surface-teal)]" aria-label="Close thread">
           <X className="h-4 w-4 text-[var(--chat-muted)]" />
         </button>
@@ -5215,6 +5710,7 @@ function ThreadPanel({
           isMe={parent.sender_id === currentUserId}
           currentUserId={currentUserId}
           showSender
+          onOpenProfile={onOpenProfile}
           onOpenThread={() => {}}
           onMutateMessages={() => {}}
         />
@@ -5227,6 +5723,7 @@ function ThreadPanel({
               isMe={reply.sender_id === currentUserId}
               currentUserId={currentUserId}
               showSender
+              onOpenProfile={onOpenProfile}
               onOpenThread={() => {}}
               onMutateMessages={() => {}}
             />

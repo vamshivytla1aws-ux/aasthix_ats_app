@@ -158,7 +158,7 @@ class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
 
-    val darkBg = Color.parseColor("#0F141C")
+    val darkBg = Color.parseColor("#09090B")
     enableEdgeToEdge(
       statusBarStyle = SystemBarStyle.dark(darkBg),
       navigationBarStyle = SystemBarStyle.dark(darkBg),
@@ -176,48 +176,40 @@ class MainActivity : ComponentActivity() {
       object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
           val wv = webView
-          if (wv != null && wv.canGoBack()) {
-            wv.goBack()
-          } else {
+          if (wv == null) {
             isEnabled = false
             onBackPressedDispatcher.onBackPressed()
+            return
+          }
+          wv.evaluateJavascript("(function(){try{return !!(window.__atsChatBack && window.__atsChatBack());}catch(e){return false;}})()") { result ->
+            if (result == "true") return@evaluateJavascript
+            if (wv.canGoBack()) {
+              val currentUrl = wv.url ?: ""
+              if (currentUrl.contains("/chat-app")) {
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
+                isEnabled = true
+              } else {
+                wv.goBack()
+              }
+            } else {
+              isEnabled = false
+              onBackPressedDispatcher.onBackPressed()
+              isEnabled = true
+            }
           }
         }
       },
     )
 
     setContent {
-      var showOptions by remember { mutableStateOf(false) }
-      Column(
+      Box(
         modifier = Modifier
           .fillMaxSize()
-          .background(ComposeColor(0xFF0F141C))
+          .background(ComposeColor(0xFF09090B))
           .systemBarsPadding()
           .imePadding(),
       ) {
-        Row(
-          modifier = Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 12.dp),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text("Aasthix Chat", color = ComposeColor(0xFFE8EEF5), fontSize = 15.sp, fontWeight = FontWeight.Bold)
-          Box {
-            TextButton(onClick = { showOptions = true }) {
-              Text("Options", color = ComposeColor(0xFF5EEAD4), fontSize = 13.sp)
-            }
-            DropdownMenu(expanded = showOptions, onDismissRequest = { showOptions = false }) {
-              DropdownMenuItem(text = { Text("Reload chat") }, onClick = {
-                showOptions = false
-                openChat(CHAT_ENTRY_URL)
-              })
-              DropdownMenuItem(text = { Text("Open chat in browser") }, onClick = {
-                showOptions = false
-                openExternalUri(Uri.parse(CHAT_ENTRY_URL))
-              })
-            }
-          }
-        }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
         if (rendererAvailable) key(webViewGeneration) {
           AndroidView(
             modifier = Modifier.fillMaxSize(),
@@ -250,7 +242,7 @@ class MainActivity : ComponentActivity() {
             modifier = Modifier
               .fillMaxSize()
               .zIndex(1f)
-              .background(ComposeColor(0xFF0F141C))
+              .background(ComposeColor(0xFF09090B))
               .padding(24.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -261,24 +253,25 @@ class MainActivity : ComponentActivity() {
               modifier = Modifier.size(84.dp),
             )
             if (loadProblem == null) {
-              CircularProgressIndicator(color = ComposeColor(0xFF14B8A6))
+              Spacer(modifier = Modifier.height(16.dp))
+              CircularProgressIndicator(color = ComposeColor(0xFF2563EB))
               Spacer(modifier = Modifier.height(18.dp))
             }
             Text(
               text = if (loadProblem == null) "Opening Aasthix Chat…" else "Aasthix Chat couldn’t open",
-              color = ComposeColor(0xFFE8EEF5),
+              color = ComposeColor(0xFFFAFAFA),
               fontSize = 20.sp,
               fontWeight = FontWeight.Bold,
             )
             loadProblem?.let { problem ->
               Spacer(modifier = Modifier.height(8.dp))
-              Text(problem, color = ComposeColor(0xFF94A3B8), fontSize = 14.sp)
+              Text(problem, color = ComposeColor(0xFFA1A1AA), fontSize = 14.sp)
             }
             Spacer(modifier = Modifier.height(20.dp))
             Button(
               onClick = { openChat(CHAT_ENTRY_URL) },
               colors = ButtonDefaults.buttonColors(
-                containerColor = ComposeColor(0xFF14B8A6),
+                containerColor = ComposeColor(0xFF2563EB),
                 contentColor = ComposeColor.White,
               ),
             ) {
@@ -289,7 +282,6 @@ class MainActivity : ComponentActivity() {
               Button(onClick = { openExternalUri(Uri.parse(CHAT_ENTRY_URL)) }) { Text("Open chat in browser") }
             }
           }
-        }
         }
       }
     }
@@ -390,7 +382,7 @@ class MainActivity : ComponentActivity() {
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.MATCH_PARENT,
       )
-      setBackgroundColor(Color.parseColor("#0F141C"))
+      setBackgroundColor(Color.parseColor("#09090B"))
 
       val cookieManager = CookieManager.getInstance()
       cookieManager.setAcceptCookie(true)
@@ -400,7 +392,7 @@ class MainActivity : ComponentActivity() {
         javaScriptEnabled = true
         domStorageEnabled = true
         allowFileAccess = false
-        userAgentString += " AasthixAndroid/1.0.6"
+        userAgentString += " AasthixAndroid/1.0.7"
         mediaPlaybackRequiresUserGesture = false
         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         useWideViewPort = true
@@ -614,6 +606,20 @@ class MainActivity : ComponentActivity() {
         }
       }
       ChatNotificationWorker.showChatNotification(this@MainActivity, title, body, conversationId)
+    }
+
+    @JavascriptInterface
+    fun reload() {
+      runOnUiThread {
+        openChat(CHAT_ENTRY_URL)
+      }
+    }
+
+    @JavascriptInterface
+    fun openInBrowser() {
+      runOnUiThread {
+        openExternalUri(Uri.parse(CHAT_ENTRY_URL))
+      }
     }
   }
 }
