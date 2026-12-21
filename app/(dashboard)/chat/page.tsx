@@ -29,12 +29,17 @@ import {
   Clock3,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   File,
   FileText,
   Image as ImageIcon,
   ImageOff,
   Info,
+  Maximize2,
   MessageSquare,
+  Minimize2,
+  MonitorOff,
   MonitorUp,
   MoreVertical,
   Mic,
@@ -1597,6 +1602,27 @@ function ChatWorkspace({
   const [micEnabled, setMicEnabled] = useState(true);
   const [cameraEnabled, setCameraEnabled] = useState(false);
   const [isPresenting, setIsPresenting] = useState(false);
+  const [remoteScreenShares, setRemoteScreenShares] = useState<
+    Array<{ key: string; track: any; participantIdentity: string; participantName: string }>
+  >([]);
+  const [localScreenTrack, setLocalScreenTrack] = useState<any | null>(null);
+  const [activeScreenShareKey, setActiveScreenShareKey] = useState<string | null>(null);
+  const [showLocalScreenPreview, setShowLocalScreenPreview] = useState(false);
+  const [screenStageExpanded, setScreenStageExpanded] = useState(false);
+  const activeRoomIdRef = useRef<number | null>(null);
+  const toggleScreenShareRef = useRef<((roomId: number, forceEnabled?: boolean) => Promise<boolean>) | null>(null);
+  const sendSignalRef = useRef<
+    | ((
+        roomId: number,
+        signalType: "offer" | "answer" | "ice" | "leave" | "presenting" | "media_repair",
+        payload: Record<string, unknown>,
+        toUserId?: number,
+      ) => Promise<void>)
+    | null
+  >(null);
+  useEffect(() => {
+    activeRoomIdRef.current = activeRoomId;
+  }, [activeRoomId]);
   const [moderationBusy, setModerationBusy] = useState<null | "mute" | "unmute" | "remove" | "end_all">(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [audioLevel, setAudioLevel] = useState(0);
@@ -2497,6 +2523,11 @@ function ChatWorkspace({
 
   const stopMediaSession = useCallback(() => {
     setIsPresenting(false);
+    setRemoteScreenShares([]);
+    setLocalScreenTrack(null);
+    setActiveScreenShareKey(null);
+    setShowLocalScreenPreview(false);
+    setScreenStageExpanded(false);
     setCameraEnabled(false);
     if (liveKitRoomRef.current) {
       disconnectingRef.current = true;
@@ -3115,6 +3146,50 @@ function ChatWorkspace({
             setMediaError("Unable to attach remote audio track.");
           }
         };
+        const isScreenSharePublication = (publication: any) => {
+          const src = String(publication?.source || "").toLowerCase();
+          return src.includes("screen") || publication?.source === livekit.Track?.Source?.ScreenShare;
+        };
+        const syncScreenShares = () => {
+          try {
+            const nextRemote: Array<{ key: string; track: any; participantIdentity: string; participantName: string }> = [];
+            for (const participant of Array.from(room.remoteParticipants.values()) as any[]) {
+              const pubs = Array.from(
+                (participant?.videoTrackPublications?.values?.() || participant?.trackPublications?.values?.() || []),
+              ) as any[];
+              for (const publication of pubs) {
+                if (!publication?.track || publication.track.kind !== "video") continue;
+                if (!isScreenSharePublication(publication)) continue;
+                const key = String(publication.trackSid || `${participant?.identity || "remote"}-screen`);
+                nextRemote.push({
+                  key,
+                  track: publication.track,
+                  participantIdentity: String(participant?.identity || ""),
+                  participantName: String(participant?.name || participant?.identity || "Participant"),
+                });
+              }
+            }
+            setRemoteScreenShares(nextRemote);
+            setActiveScreenShareKey((prev) =>
+              prev && nextRemote.some((item) => item.key === prev) ? prev : (nextRemote[0]?.key ?? null),
+            );
+
+            let localShareTrack: any | null = null;
+            const localPubs = Array.from(
+              (room.localParticipant?.videoTrackPublications?.values?.() || room.localParticipant?.trackPublications?.values?.() || []),
+            ) as any[];
+            for (const publication of localPubs) {
+              if (!publication?.track || publication.track.kind !== "video") continue;
+              if (!isScreenSharePublication(publication)) continue;
+              localShareTrack = publication.track;
+              break;
+            }
+            setLocalScreenTrack(localShareTrack);
+            setIsPresenting(Boolean(localShareTrack));
+          } catch {
+            // no-op
+          }
+        };
         const scanRemoteAudioTracks = () => {
           for (const participant of Array.from(room.remoteParticipants.values()) as any[]) {
             for (const publication of Array.from(participant?.audioTrackPublications?.values?.() || []) as any[]) {
@@ -3129,6 +3204,7 @@ function ChatWorkspace({
         room.on(livekit.RoomEvent.Reconnected, () => {
           lastLiveKitEventRef.current = "reconnected";
           scanRemoteAudioTracks();
+          syncScreenShares();
           const hasRemote = liveKitAudioRef.current.size > 0;
           setConnectionState("connected");
           if (hasRemote) setMediaError(null);
@@ -3136,6 +3212,11 @@ function ChatWorkspace({
         room.on(livekit.RoomEvent.Disconnected, () => {
           lastLiveKitEventRef.current = "disconnected";
           liveKitConnectedRef.current = false;
+          setRemoteScreenShares([]);
+          setLocalScreenTrack(null);
+          setActiveScreenShareKey(null);
+          setShowLocalScreenPreview(false);
+          setIsPresenting(false);
           if (disconnectingRef.current || callStateRef.current === "idle") {
             setConnectionState("idle");
             return;
@@ -3145,16 +3226,22 @@ function ChatWorkspace({
         });
         room.on(livekit.RoomEvent.LocalTrackUnpublished, (publication: any) => {
           lastLiveKitEventRef.current = "local_track_unpublished";
-          const src = String(publication?.source || "").toLowerCase();
-          if (src.includes("screen")) {
+          if (isScreenSharePublication(publication)) {
             setIsPresenting(false);
+            setLocalScreenTrack(null);
+            setShowLocalScreenPreview(false);
+            if (activeRoomIdRef.current) {
+              void sendSignalRef.current?.(activeRoomIdRef.current, "presenting", { enabled: false }).catch(() => {});
+            }
           }
+          syncScreenShares();
           const { localAudioPublished } = readLiveKitAudioState();
           setLocalAudioTrackPresent(localAudioPublished);
           void pushCallTelemetry("state_change");
         });
         room.on(livekit.RoomEvent.LocalTrackPublished, () => {
           lastLiveKitEventRef.current = "local_track_published";
+          syncScreenShares();
           const { localAudioPublished } = readLiveKitAudioState();
           setLocalAudioTrackPresent(localAudioPublished);
           if (localAudioPublished) {
@@ -3180,14 +3267,31 @@ function ChatWorkspace({
         });
         room.on(livekit.RoomEvent.ParticipantConnected, () => {
           lastLiveKitEventRef.current = "participant_connected";
-          window.setTimeout(scanRemoteAudioTracks, 250);
+          window.setTimeout(() => {
+            scanRemoteAudioTracks();
+            syncScreenShares();
+          }, 250);
+          void pushCallTelemetry("state_change");
+        });
+        room.on(livekit.RoomEvent.ParticipantDisconnected, () => {
+          lastLiveKitEventRef.current = "participant_disconnected";
+          syncScreenShares();
           void pushCallTelemetry("state_change");
         });
         room.on(livekit.RoomEvent.TrackSubscribed, (track: any, publication: any, participant: any) => {
+          if (track?.kind === "video" && isScreenSharePublication(publication)) {
+            syncScreenShares();
+            return;
+          }
           attachRemoteAudioTrack(track, publication, participant);
         });
         room.on(livekit.RoomEvent.TrackUnsubscribed, (track: any, publication: any) => {
           lastLiveKitEventRef.current = "track_unsubscribed";
+          if (track?.kind === "video" && isScreenSharePublication(publication)) {
+            syncScreenShares();
+            void pushCallTelemetry("state_change");
+            return;
+          }
           try {
             const key = String(publication?.trackSid || "");
             const mediaEl = key ? liveKitAudioRef.current.get(key) : null;
@@ -3209,6 +3313,8 @@ function ChatWorkspace({
           }
           void pushCallTelemetry("state_change");
         });
+        room.on(livekit.RoomEvent.TrackMuted, () => syncScreenShares());
+        room.on(livekit.RoomEvent.TrackUnmuted, () => syncScreenShares());
         await room.connect(tokenData.livekit_url, tokenData.token, {
           autoSubscribe: true,
         });
@@ -3222,7 +3328,11 @@ function ChatWorkspace({
         setCameraEnabled(false);
         setConnectionState("connected");
         scanRemoteAudioTracks();
-        window.setTimeout(scanRemoteAudioTracks, 800);
+        syncScreenShares();
+        window.setTimeout(() => {
+          scanRemoteAudioTracks();
+          syncScreenShares();
+        }, 800);
         reconnectAttemptedRef.current = false;
         window.setTimeout(() => {
           if (liveKitAudioRef.current.size === 0 && (callStateRef.current === "connected" || callStateRef.current === "connecting")) {
@@ -3269,6 +3379,9 @@ function ChatWorkspace({
     },
     []
   );
+  useEffect(() => {
+    sendSignalRef.current = sendSignal;
+  }, [sendSignal]);
 
   const ensureLocalMedia = useCallback(async () => {
     if (localStreamRef.current) return localStreamRef.current;
@@ -3400,6 +3513,10 @@ function ChatWorkspace({
         }
         setMediaError(null);
         onToast("Voice repair requested. Re-publishing microphone…", "info");
+        return;
+      }
+      if (signal.signal_type === "presenting") {
+        // Screen-share media is driven directly by LiveKit video tracks.
         return;
       }
       const pc = await ensurePeerConnection(roomId, fromUserId);
@@ -3549,7 +3666,14 @@ function ChatWorkspace({
           setConnectionState("connected");
           setMediaError(null);
           void pushCallTelemetry("state_change");
-          onToast(joinRes.user_message || "Joined active call.", "success");
+          if (mode === "screenshare") {
+            const shareStarted = await toggleScreenShareRef.current?.(activeCall.id, true);
+            if (!shareStarted) {
+              onToast("Joined call — click Share Screen to choose a screen or window.", "info");
+            }
+          } else {
+            onToast(joinRes.user_message || "Joined active call.", "success");
+          }
         } catch (connectError) {
           setCallState("connecting");
           setConnectionState("reconnecting");
@@ -3574,6 +3698,7 @@ function ChatWorkspace({
         );
         const roomIdFromCreate = Number(data?.room?.id || 0);
         const roomId = roomIdFromCreate > 0 ? roomIdFromCreate : null;
+        let shareStartedFromLaunch = false;
         if (roomId) {
           await apiFetchJson(`/api/chat/calls/${roomId}/join`, {
             method: "POST",
@@ -3590,6 +3715,9 @@ function ChatWorkspace({
             setConnectionState("connected");
             setMediaError(null);
             void pushCallTelemetry("state_change");
+            if (mode === "screenshare") {
+              shareStartedFromLaunch = Boolean(await toggleScreenShareRef.current?.(roomId, true));
+            }
           } catch (connectError) {
             setCallState("connecting");
             setConnectionState("reconnecting");
@@ -3601,7 +3729,13 @@ function ChatWorkspace({
           }
           await apiFetchJson(`/api/chat/conversations/${conversation.id}/calls/ring`, { method: "POST" }).catch(() => {});
         }
-        onToast(data.user_message || (mode === "screenshare" ? "Screen share started." : "Call started."), "success");
+        if (mode === "screenshare") {
+          if (!shareStartedFromLaunch) {
+            onToast("Call started — click Share Screen to choose a screen or window.", "info");
+          }
+        } else {
+          onToast(data.user_message || "Call started.", "success");
+        }
         void mutateCalendar();
         void mutateCallState();
         void mutateMessages();
@@ -3946,15 +4080,29 @@ function ChatWorkspace({
   );
 
   const toggleScreenShare = useCallback(
-    async (roomId: number) => {
-      if (callActionRef.current.sharing || !liveKitRoomRef.current?.localParticipant) return;
+    async (roomId: number, forceEnabled?: boolean): Promise<boolean> => {
+      if (callActionRef.current.sharing || !liveKitRoomRef.current?.localParticipant) return false;
       try {
         callActionRef.current.sharing = true;
-        const next = !isPresenting;
-        await liveKitRoomRef.current.localParticipant.setScreenShareEnabled(next);
+        const next = typeof forceEnabled === "boolean" ? forceEnabled : !isPresenting;
+        const publication = await liveKitRoomRef.current.localParticipant.setScreenShareEnabled(
+          next,
+          next ? { audio: true } : undefined,
+        );
+        if (next && !publication?.track) {
+          setIsPresenting(false);
+          setLocalScreenTrack(null);
+          setShowLocalScreenPreview(false);
+          await sendSignal(roomId, "presenting", { enabled: false }).catch(() => {});
+          onToast("Screen share selection was cancelled.", "info");
+          return false;
+        }
         await sendSignal(roomId, "presenting", { enabled: next }).catch(() => {});
         setIsPresenting(next);
+        setLocalScreenTrack(next ? publication?.track ?? null : null);
+        if (!next) setShowLocalScreenPreview(false);
         onToast(next ? "Screen sharing started." : "Screen sharing stopped.", "success");
+        return next;
       } catch (error) {
         const raw = error instanceof Error ? error.message : "Screen share unavailable.";
         let msg = raw;
@@ -3967,13 +4115,19 @@ function ChatWorkspace({
         }
         onToast(msg, "error");
         setIsPresenting(false);
+        setLocalScreenTrack(null);
+        setShowLocalScreenPreview(false);
         await sendSignal(roomId, "presenting", { enabled: false }).catch(() => {});
+        return false;
       } finally {
         callActionRef.current.sharing = false;
       }
     },
     [isPresenting, onToast, sendSignal]
   );
+  useEffect(() => {
+    toggleScreenShareRef.current = toggleScreenShare;
+  }, [toggleScreenShare]);
 
   const setManualPresence = useCallback(
     async (manualPresence: "available" | "busy") => {
@@ -4245,6 +4399,24 @@ function ChatWorkspace({
             </div>
           ) : null}
         </header>
+
+        {(remoteScreenShares.length > 0 || (isPresenting && localScreenTrack)) ? (
+          <ScreenShareStage
+            remoteShares={remoteScreenShares}
+            activeShareKey={activeScreenShareKey}
+            onSelectShare={setActiveScreenShareKey}
+            isPresenting={isPresenting}
+            localTrack={localScreenTrack}
+            showLocalPreview={showLocalScreenPreview}
+            onToggleLocalPreview={() => setShowLocalScreenPreview((v) => !v)}
+            expanded={screenStageExpanded}
+            onToggleExpanded={() => setScreenStageExpanded((v) => !v)}
+            onStopSharing={() => {
+              const targetRoom = activeRoomId ?? activeCall?.id ?? null;
+              if (targetRoom) void toggleScreenShare(targetRoom, false);
+            }}
+          />
+        ) : null}
 
         <div
           ref={timelineRef}
@@ -4922,6 +5094,174 @@ function ChatWorkspace({
           </div>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function ScreenShareVideo({ track, muted = false }: { track: any; muted?: boolean }) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !track) return;
+    try {
+      track.attach(el);
+      void el.play?.().catch(() => {});
+    } catch {
+      // no-op
+    }
+    return () => {
+      try {
+        track.detach(el);
+      } catch {
+        // no-op
+      }
+    };
+  }, [track]);
+
+  return (
+    <video
+      ref={videoRef}
+      autoPlay
+      playsInline
+      muted={muted}
+      className="h-full w-full bg-black object-contain"
+    />
+  );
+}
+
+function ScreenShareStage({
+  remoteShares,
+  activeShareKey,
+  onSelectShare,
+  isPresenting,
+  localTrack,
+  showLocalPreview,
+  onToggleLocalPreview,
+  expanded,
+  onToggleExpanded,
+  onStopSharing,
+}: {
+  remoteShares: Array<{ key: string; track: any; participantIdentity: string; participantName: string }>;
+  activeShareKey: string | null;
+  onSelectShare: (key: string) => void;
+  isPresenting: boolean;
+  localTrack: any | null;
+  showLocalPreview: boolean;
+  onToggleLocalPreview: () => void;
+  expanded: boolean;
+  onToggleExpanded: () => void;
+  onStopSharing: () => void;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const activeRemote =
+    remoteShares.find((item) => item.key === activeShareKey) ?? remoteShares[0] ?? null;
+
+  const handleFullscreen = () => {
+    const el = containerRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    } else {
+      void el.requestFullscreen?.().catch(() => {});
+    }
+  };
+
+  const showingVideo = Boolean(activeRemote) || Boolean(isPresenting && localTrack && showLocalPreview);
+
+  return (
+    <div
+      ref={containerRef}
+      className="shrink-0 border-b border-[#27272a] bg-[#09090b] px-4 py-2.5"
+    >
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="inline-flex h-2 w-2 shrink-0 animate-pulse rounded-full bg-[#2563eb]" />
+          <span className="truncate text-xs font-semibold text-[#fafafa]">
+            {activeRemote
+              ? `${activeRemote.participantName} is sharing their screen`
+              : "You are sharing your screen"}
+          </span>
+          {remoteShares.length > 1 ? (
+            <div className="flex items-center gap-1">
+              {remoteShares.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => onSelectShare(item.key)}
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-medium transition ${
+                    item.key === activeRemote?.key
+                      ? "bg-[#2563eb] text-white"
+                      : "border border-[#27272a] bg-[#18181b] text-[#a1a1aa] hover:text-white"
+                  }`}
+                >
+                  {item.participantName}
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-1.5">
+          {!activeRemote && isPresenting && localTrack ? (
+            <button
+              type="button"
+              onClick={onToggleLocalPreview}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#27272a] bg-[#121214] px-2.5 py-1 text-[11px] font-medium text-[#fafafa] transition hover:bg-[#1e1e24]"
+            >
+              {showLocalPreview ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              {showLocalPreview ? "Hide preview" : "Preview"}
+            </button>
+          ) : null}
+          {showingVideo ? (
+            <>
+              <button
+                type="button"
+                onClick={onToggleExpanded}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#27272a] bg-[#121214] px-2.5 py-1 text-[11px] font-medium text-[#fafafa] transition hover:bg-[#1e1e24]"
+                title={expanded ? "Compact view" : "Expand view"}
+              >
+                {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+                {expanded ? "Compact" : "Expand"}
+              </button>
+              <button
+                type="button"
+                onClick={handleFullscreen}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#27272a] bg-[#121214] px-2.5 py-1 text-[11px] font-medium text-[#fafafa] transition hover:bg-[#1e1e24]"
+                title="Fullscreen"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Fullscreen
+              </button>
+            </>
+          ) : null}
+          {isPresenting ? (
+            <button
+              type="button"
+              onClick={onStopSharing}
+              className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-semibold text-rose-200 transition hover:bg-rose-500/25"
+            >
+              <MonitorOff className="h-3.5 w-3.5" />
+              Stop sharing
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {showingVideo ? (
+        <div
+          className={`relative w-full overflow-hidden rounded-xl border border-[#27272a] bg-black ${
+            expanded ? "h-[60vh]" : "h-[320px]"
+          }`}
+        >
+          <ScreenShareVideo
+            track={activeRemote ? activeRemote.track : localTrack}
+            muted
+          />
+        </div>
+      ) : (
+        <div className="flex items-center justify-between rounded-xl border border-[#27272a] bg-[#121214] px-4 py-3 text-xs text-[#a1a1aa]">
+          <span>Your screen is live in this call. Preview is hidden to prevent mirror feedback.</span>
+        </div>
+      )}
     </div>
   );
 }

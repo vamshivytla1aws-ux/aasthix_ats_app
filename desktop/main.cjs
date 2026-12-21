@@ -1,5 +1,5 @@
 const path = require("path");
-const { app, BrowserWindow, Menu, shell, Tray, nativeImage, ipcMain, Notification, session } = require("electron");
+const { app, BrowserWindow, Menu, shell, Tray, nativeImage, ipcMain, Notification, session, desktopCapturer } = require("electron");
 const { autoUpdater } = require("electron-updater");
 
 const APP_NAME = "Aasthix chat";
@@ -13,6 +13,16 @@ const HEALTH_PATH = "/api/desktop/health";
 const UPDATE_CHECK_INTERVAL_MS = 1000 * 60 * 30;
 const IN_APP_PATH_PREFIXES = ["/chat-app", "/login", "/employee/login", "/signup", "/invite/accept", "/api", "/_next", "/uploads", "/favicon.ico"];
 const WORKSPACE_LANDINGS = new Set(["/dashboard", "/hrms"]);
+const ALLOWED_MEDIA_PERMISSIONS = new Set(["media", "display-capture", "notifications", "clipboard-read", "clipboard-sanitized-write"]);
+
+function isAllowedMediaOrigin(rawUrl) {
+  if (!rawUrl) return false;
+  try {
+    return new URL(rawUrl).origin === new URL(TARGET_URL).origin;
+  } catch {
+    return false;
+  }
+}
 
 function isAllowedInAppUrl(url) {
   try {
@@ -27,6 +37,8 @@ function isAllowedInAppUrl(url) {
 
 let tray = null;
 let mainWindow = null;
+let screenPickerWindow = null;
+let pendingScreenPicker = null;
 let didQuit = false;
 let updateCheckTimer = null;
 let healthRetryTimer = null;
@@ -468,6 +480,159 @@ ipcMain.handle("desktop:menuAction", (_evt, action) => {
   }
 });
 
+function settlePendingScreenPicker(streams = {}) {
+  const pending = pendingScreenPicker;
+  pendingScreenPicker = null;
+  if (pending && !pending.settled) {
+    pending.settled = true;
+    try {
+      pending.callback(streams);
+    } catch (error) {
+      console.error("display media callback failed", error);
+    }
+  }
+  const win = screenPickerWindow;
+  screenPickerWindow = null;
+  if (win && !win.isDestroyed()) {
+    win.removeAllListeners("closed");
+    win.close();
+  }
+}
+
+function registerMediaHandlers() {
+  session.defaultSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin) => {
+    if (!ALLOWED_MEDIA_PERMISSIONS.has(permission)) return false;
+    return isAllowedMediaOrigin(requestingOrigin || TARGET_URL);
+  });
+
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    if (!ALLOWED_MEDIA_PERMISSIONS.has(permission)) {
+      callback(false);
+      return;
+    }
+    const origin = (details && (details.requestingUrl || details.embeddingOrigin)) || webContents?.getURL?.() || "";
+    callback(isAllowedMediaOrigin(origin));
+  });
+
+  session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
+    if (!request.videoRequested) {
+      callback({});
+      return;
+    }
+    const frameUrl = request.securityOrigin || request.frame?.url || "";
+    if (!isAllowedMediaOrigin(frameUrl)) {
+      callback({});
+      return;
+    }
+    settlePendingScreenPicker({});
+
+    let rawSources = [];
+    try {
+      rawSources = await desktopCapturer.getSources({
+        types: ["screen", "window"],
+        thumbnailSize: { width: 384, height: 216 },
+        fetchWindowIcons: true,
+      });
+    } catch (error) {
+      console.error("desktopCapturer.getSources failed", error);
+      callback({});
+      return;
+    }
+
+    if (!rawSources.length) {
+      callback({});
+      return;
+    }
+
+    const canShareAudio = process.platform === "win32";
+    const serializedSources = rawSources.map((src) => ({
+      id: src.id,
+      name: src.name,
+      type: src.id.startsWith("screen:") ? "screen" : "window",
+      thumbnail: src.thumbnail && !src.thumbnail.isEmpty() ? src.thumbnail.toDataURL() : "",
+      appIcon: src.appIcon && !src.appIcon.isEmpty() ? src.appIcon.toDataURL() : "",
+    }));
+    const sourceMap = new Map(rawSources.map((src) => [src.id, src]));
+
+    pendingScreenPicker = {
+      callback,
+      settled: false,
+      sources: serializedSources,
+      sourceMap,
+      canShareAudio,
+      audioRequested: Boolean(request.audioRequested),
+    };
+
+    const picker = new BrowserWindow({
+      width: 680,
+      height: 520,
+      minWidth: 520,
+      minHeight: 400,
+      parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+      modal: Boolean(mainWindow && !mainWindow.isDestroyed()),
+      resizable: true,
+      minimizable: false,
+      maximizable: false,
+      title: "Share your screen",
+      icon: iconPath(),
+      frame: false,
+      backgroundColor: "#09090b",
+      webPreferences: {
+        preload: path.join(__dirname, "screen-picker-preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        devTools: false,
+      },
+    });
+    screenPickerWindow = picker;
+    picker.on("closed", () => {
+      if (screenPickerWindow === picker) {
+        screenPickerWindow = null;
+      }
+      settlePendingScreenPicker({});
+    });
+    picker.loadFile(path.join(__dirname, "screen-picker.html")).catch((error) => {
+      console.error("screen picker load failed", error);
+      settlePendingScreenPicker({});
+    });
+  });
+}
+
+ipcMain.handle("desktop:screenPicker:getSources", (event) => {
+  if (!screenPickerWindow || event.sender !== screenPickerWindow.webContents || !pendingScreenPicker) {
+    return { sources: [], canShareAudio: false, audioRequested: false };
+  }
+  return {
+    sources: pendingScreenPicker.sources,
+    canShareAudio: pendingScreenPicker.canShareAudio,
+    audioRequested: pendingScreenPicker.audioRequested,
+  };
+});
+
+ipcMain.handle("desktop:screenPicker:select", (event, payload) => {
+  if (!screenPickerWindow || event.sender !== screenPickerWindow.webContents || !pendingScreenPicker) {
+    return { ok: false };
+  }
+  const sourceId = typeof payload?.sourceId === "string" ? payload.sourceId : "";
+  const chosen = pendingScreenPicker.sourceMap.get(sourceId);
+  if (!chosen) {
+    settlePendingScreenPicker({});
+    return { ok: false };
+  }
+  const includeAudio = Boolean(payload?.includeAudio && pendingScreenPicker.canShareAudio);
+  settlePendingScreenPicker(includeAudio ? { video: chosen, audio: "loopback" } : { video: chosen });
+  return { ok: true };
+});
+
+ipcMain.handle("desktop:screenPicker:cancel", (event) => {
+  if (!screenPickerWindow || event.sender !== screenPickerWindow.webContents) {
+    return { ok: false };
+  }
+  settlePendingScreenPicker({});
+  return { ok: true };
+});
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
@@ -477,6 +642,7 @@ if (!gotLock) {
     if (process.platform === "win32") {
       app.setAppUserModelId("com.aasthix.ats.desktop");
     }
+    registerMediaHandlers();
     session.defaultSession.on("will-download", (_event, item) => {
       try {
         const parsed = new URL(item.getURL());
@@ -505,6 +671,7 @@ if (!gotLock) {
 
 app.on("before-quit", () => {
   didQuit = true;
+  settlePendingScreenPicker({});
 });
 
 app.on("activate", () => showMainWindow());
