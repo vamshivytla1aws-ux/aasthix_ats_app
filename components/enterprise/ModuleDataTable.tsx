@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Download, EyeOff, RotateCcw } from "lucide-react";
+import { csvSafeCell } from "@/lib/security";
 import type { Density } from "@/lib/useDensity";
 import { UI } from "@/lib/ui";
 
@@ -62,9 +63,7 @@ type TablePrefsV2 = {
 };
 
 function escapeCsvCell(value: string) {
-  const s = String(value ?? "");
-  if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
-  return s;
+  return csvSafeCell(value);
 }
 
 function parsePrefs(raw: string | null, columns: ModuleDataTableColumn<unknown>[]): TablePrefsV2 | null {

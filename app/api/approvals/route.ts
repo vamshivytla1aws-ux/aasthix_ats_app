@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { jobAccessPredicate } from "@/lib/dataScope";
+import { parsePositiveInt } from "@/lib/security";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -40,12 +42,14 @@ export async function GET(request: Request) {
         req.email AS requester_email,
         appr.email AS approver_email
       FROM approval_requests ar
-      JOIN jobs j ON j.id = ar.job_id AND j.created_by_user_id = $1
+      JOIN jobs j ON j.id = ar.job_id
       JOIN users req ON req.id = ar.requester_id
       LEFT JOIN users appr ON appr.id = ar.approver_id
     `;
     const vals: unknown[] = [user.user_id];
-    const wheres: string[] = [];
+    const wheres: string[] = [
+      `(${jobAccessPredicate("j", "$1")} OR ar.approver_id = $1::bigint OR ar.requester_id = $1::bigint)`,
+    ];
 
     if (jobId) {
       vals.push(Number(jobId));
@@ -86,13 +90,14 @@ export async function POST(request: Request) {
       notes?: string;
     };
 
-    if (!job_id || !Number.isFinite(job_id)) {
+    const parsedJobId = parsePositiveInt(job_id);
+    if (!parsedJobId) {
       return NextResponse.json({ error: "job_id is required" }, { status: 400 });
     }
 
     const jobRes = await query(
-      `SELECT id, status FROM jobs WHERE id = $1 AND created_by_user_id = $2 LIMIT 1`,
-      [job_id, user.user_id]
+      `SELECT id, status FROM jobs WHERE id = $1 AND ${jobAccessPredicate("jobs", "$2")} LIMIT 1`,
+      [parsedJobId, user.user_id]
     );
     if (!jobRes.rowCount) {
       return NextResponse.json({ error: "Job not found" }, { status: 404 });
@@ -196,7 +201,7 @@ export async function PATCH(request: Request) {
     }
 
     if (action === "cancel") {
-      if (ar.requester_id !== user.user_id && user.role !== "admin") {
+      if (ar.requester_id !== user.user_id && user.role !== "admin" && user.role !== "workspace_owner") {
         return NextResponse.json({ error: "Only the requester or admin can cancel" }, { status: 403 });
       }
     }

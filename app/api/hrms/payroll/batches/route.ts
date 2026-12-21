@@ -84,14 +84,14 @@ export async function GET(request: Request) {
       toCsv(
         items.map((i) => ({
           EmployeeId: i.employee_id,
-          Employee: String(i.full_name).replace(/^[=+@\-\t\r]/, "'"),
+          Employee: String(i.full_name || ""),
           Status: i.status,
           Gross: i.gross_monthly ?? "",
           Deductions: i.total_deductions ?? "",
           Net: i.net_salary ?? "",
           PaidDays: i.result_snapshot?.paid_days ?? "",
           UnpaidDays: i.result_snapshot?.lop_days ?? "",
-          Error: String(i.error || "").replace(/^[=+@\-\t\r]/, "'"),
+          Error: String(i.error || ""),
         })),
       ),
       {

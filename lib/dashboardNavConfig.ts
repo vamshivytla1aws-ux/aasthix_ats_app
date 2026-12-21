@@ -126,7 +126,7 @@ export function isNavItemVisible(
 ): boolean {
   void role;
   if (!item.permissionKey) return true;
-  return permissions[item.permissionKey] !== false;
+  return permissions[item.permissionKey] === true;
 }
 
 export function getDashboardDomainItemsForRole(

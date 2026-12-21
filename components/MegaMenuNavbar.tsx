@@ -28,6 +28,7 @@ import {
 import BrandLogo from "@/components/BrandLogo";
 import { IA_V2_ENABLED } from "@/lib/featureFlags";
 import EmployeeNavbar from "@/components/hrms/EmployeeNavbar";
+import { useAuthSession } from "@/lib/useAuthSession";
 
 const ADMIN_LINKS = [
   { label: "Access control", href: "/admin/permissions" },
@@ -42,31 +43,15 @@ export default function MegaMenuNavbar() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [userName, setUserName] = useState<string | null>(null);
-  const [userEmail, setUserEmail] = useState<string | null>(null);
-  const [role, setRole] = useState<string>("user");
-  const [permissions, setPermissions] = useState<Record<string, boolean>>({});
-  const [sessionLoaded, setSessionLoaded] = useState(false);
+  const { data: sessionData, isLoading: sessionLoading } = useAuthSession();
+  const userName = sessionData?.user?.full_name || null;
+  const userEmail = sessionData?.user?.email || null;
+  const role = (sessionData?.user?.role || "user").toLowerCase();
+  const permissions = useMemo(() => sessionData?.permissions || {}, [sessionData?.permissions]);
+  const sessionLoaded = !sessionLoading || Boolean(sessionData);
   const moreRef = useRef<HTMLDivElement | null>(null);
   const quickRef = useRef<HTMLDivElement | null>(null);
   const profileRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    apiFetchJson<{ user: { full_name: string; email?: string; role?: string }; permissions?: Record<string, boolean> }>("/api/auth/me")
-      .then((data) => {
-        if (!cancelled) {
-          setUserName(data.user?.full_name || null);
-          setUserEmail(data.user?.email || null);
-          setRole((data.user?.role || "user").toLowerCase());
-          setPermissions(data.permissions || {});
-        }
-      })
-      .catch(() => {}).finally(() => { if (!cancelled) setSessionLoaded(true); });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   useEffect(() => {
     if (!moreOpen && !profileOpen && !quickOpen) return;

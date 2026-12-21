@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { pool, query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { jobAccessPredicate } from "@/lib/dataScope";
+import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
 
@@ -18,9 +20,17 @@ export async function GET(_request: Request, { params }: { params: { id: string 
     const auth = await requirePermission("jobs.view");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
-    const jobId = Number(params.id);
-    if (!Number.isFinite(jobId) || jobId <= 0) {
+    const jobId = parsePositiveInt(params.id);
+    if (!jobId) {
       return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
+    }
+
+    const accessCheck = await query(
+      `SELECT j.id FROM jobs j WHERE j.id = $1 AND ${jobAccessPredicate("j", "$2")} LIMIT 1`,
+      [jobId, auth.access.user_id]
+    );
+    if (accessCheck.rowCount === 0) {
+      return NextResponse.json({ error: "Job not found" }, { status: 404 });
     }
 
     const result = await query(
@@ -50,9 +60,17 @@ export async function PUT(request: Request, { params }: { params: { id: string }
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
     const user = auth.access;
 
-    const jobId = Number(params.id);
-    if (!Number.isFinite(jobId) || jobId <= 0) {
+    const jobId = parsePositiveInt(params.id);
+    if (!jobId) {
       return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
+    }
+
+    const accessCheck = await query(
+      `SELECT j.id FROM jobs j WHERE j.id = $1 AND ${jobAccessPredicate("j", "$2")} LIMIT 1`,
+      [jobId, auth.access.user_id]
+    );
+    if (accessCheck.rowCount === 0) {
+      return NextResponse.json({ error: "Job not found" }, { status: 404 });
     }
 
     const body = await request.json();

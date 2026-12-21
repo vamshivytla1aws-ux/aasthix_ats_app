@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
+import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { toCsv } from "@/lib/hrms/csv";
 import {
   approvePayrollRun,
   createOrUpdatePayrollRun,
@@ -12,24 +14,6 @@ import {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-function toCsv(rows: Array<Record<string, string | number | null>>) {
-  if (rows.length === 0) return "";
-  const headers = Object.keys(rows[0]);
-  const lines = [headers.join(",")];
-  for (const row of rows) {
-    lines.push(
-      headers
-        .map((header) => {
-          const value = row[header] == null ? "" : String(row[header]);
-          const escaped = value.replaceAll('"', '""');
-          return `"${escaped}"`;
-        })
-        .join(","),
-    );
-  }
-  return lines.join("\n");
-}
 
 export async function GET(request: Request) {
   const auth = await requirePermission("payroll.run");
@@ -63,6 +47,56 @@ export async function GET(request: Request) {
       : Promise.resolve([]),
   ]);
   if (format === "csv") {
+    if (
+      Number.isInteger(month) &&
+      Number.isInteger(year) &&
+      month >= 1 &&
+      month <= 12 &&
+      year >= 2000 &&
+      year <= 9999
+    ) {
+      const slipRes = await query(
+        `
+          SELECT
+            p.id,
+            p.employee_id,
+            COALESCE(u.full_name, '') AS employee_name,
+            COALESCE(u.email, '') AS employee_email,
+            p.month,
+            p.year,
+            p.gross_monthly,
+            p.total_deductions,
+            p.net_salary,
+            p.generated_at
+          FROM payslips p
+          JOIN users u ON u.id = p.employee_id
+          WHERE p.month = $1 AND p.year = $2
+          ORDER BY LOWER(u.full_name) ASC, p.employee_id ASC
+        `,
+        [month, year],
+      );
+      const csv = toCsv(
+        (slipRes.rows || []).map((row: any) => ({
+          payslip_id: Number(row.id),
+          employee_id: Number(row.employee_id),
+          employee_name: String(row.employee_name || ""),
+          employee_email: String(row.employee_email || ""),
+          month: Number(row.month),
+          year: Number(row.year),
+          gross_monthly: Number(row.gross_monthly || 0),
+          total_deductions: Number(row.total_deductions || 0),
+          net_salary: Number(row.net_salary || 0),
+          generated_at: row.generated_at ? new Date(row.generated_at).toISOString() : "",
+        })),
+      );
+      return new NextResponse(csv, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": `attachment; filename="payroll-${year}-${String(month).padStart(2, "0")}.csv"`,
+        },
+      });
+    }
     const csv = toCsv(
       runs.map((run: any) => ({
         id: Number(run.id),

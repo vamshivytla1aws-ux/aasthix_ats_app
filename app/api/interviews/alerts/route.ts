@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { applicationAccessPredicate, hasJobTeamTable } from "@/lib/applicationVisibility";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -34,6 +35,7 @@ export async function GET() {
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
     const user = auth.access;
 
+    const hasTeam = await hasJobTeamTable();
     const result = await query(
       `
       SELECT
@@ -48,7 +50,7 @@ export async function GET() {
       FROM applications a
       JOIN candidates c ON c.id = a.candidate_id
       JOIN jobs j ON j.id = a.job_id
-      WHERE a.created_by_user_id = $1
+      WHERE ${applicationAccessPredicate("a", "$1", hasTeam)}
         AND a.stage = 'Interview'
         AND a.interview_scheduled = true
         AND a.interview_datetime IS NOT NULL

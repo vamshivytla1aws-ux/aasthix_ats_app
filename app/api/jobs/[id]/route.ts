@@ -7,6 +7,8 @@ import {
   validateDispositionReason,
 } from "@/lib/dispositionAudit";
 import { validateStatusTransition } from "@/lib/jobStatusTransitions";
+import { jobAccessPredicate } from "@/lib/dataScope";
+import { parsePositiveInt } from "@/lib/security";
 
 export async function GET(
   _request: Request,
@@ -16,8 +18,8 @@ export async function GET(
     const auth = await requirePermission("jobs.view");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
-    const id = Number(params.id);
-    if (!Number.isFinite(id)) {
+    const id = parsePositiveInt(params.id);
+    if (!id) {
       return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
     }
 
@@ -40,9 +42,10 @@ export async function GET(
       FROM jobs j
       LEFT JOIN vendors v ON v.id = j.vendor_id
       WHERE j.id = $1
+        AND ${jobAccessPredicate("j", "$2")}
       LIMIT 1
       `,
-      [id]
+      [id, auth.access.user_id]
     );
 
     if (result.rows.length === 0) {
@@ -64,8 +67,8 @@ export async function PUT(
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
     const user = auth.access;
 
-    const id = Number(params.id);
-    if (!Number.isFinite(id)) {
+    const id = parsePositiveInt(params.id);
+    if (!id) {
       return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
     }
 
@@ -90,7 +93,10 @@ export async function PUT(
       return NextResponse.json({ error: "open_positions must be at least 1" }, { status: 400 });
     }
 
-    const prevPut = await query(`SELECT status FROM jobs WHERE id = $1 LIMIT 1`, [id]);
+    const prevPut = await query(
+      `SELECT status FROM jobs j WHERE j.id = $1 AND ${jobAccessPredicate("j", "$2")} LIMIT 1`,
+      [id, user.user_id]
+    );
     if (prevPut.rowCount === 0) {
       return NextResponse.json({ error: "Job not found" }, { status: 404 });
     }
@@ -141,6 +147,7 @@ export async function PUT(
         employment_type = $8,
         experience_requirement = $9
       WHERE id = $10
+        AND ${jobAccessPredicate("jobs", "$11")}
       RETURNING id, title, company, location, status, open_positions, employment_type, experience_requirement, description, created_at, vendor_id
       `,
       [
@@ -154,6 +161,7 @@ export async function PUT(
         String(employment_type || "Full Time"),
         typeof experience_requirement === "string" ? experience_requirement : null,
         id,
+        user.user_id,
       ]
     );
 
@@ -193,8 +201,8 @@ export async function PATCH(
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
     const user = auth.access;
 
-    const id = Number(params.id);
-    if (!Number.isFinite(id)) {
+    const id = parsePositiveInt(params.id);
+    if (!id) {
       return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
     }
 
@@ -207,7 +215,10 @@ export async function PATCH(
       pipeline_wip_limits?: Record<string, number | null> | null;
     };
 
-    const prevRes = await query(`SELECT status FROM jobs WHERE id = $1 LIMIT 1`, [id]);
+    const prevRes = await query(
+      `SELECT status FROM jobs j WHERE j.id = $1 AND ${jobAccessPredicate("j", "$2")} LIMIT 1`,
+      [id, user.user_id]
+    );
     if (prevRes.rowCount === 0) {
       return NextResponse.json({ error: "Job not found" }, { status: 404 });
     }
@@ -283,12 +294,15 @@ export async function PATCH(
 
     vals.push(id);
     const idPh = `$${vals.length}`;
+    vals.push(user.user_id);
+    const userPh = `$${vals.length}`;
 
     const result = await query(
       `
       UPDATE jobs
       SET ${sets.join(", ")}, updated_at = NOW()
       WHERE id = ${idPh}
+        AND ${jobAccessPredicate("jobs", userPh)}
       RETURNING id, title, company, location, status, open_positions, employment_type, experience_requirement, description, created_at, vendor_id, pipeline_wip_limits
       `,
       vals
@@ -328,8 +342,8 @@ export async function DELETE(
     const auth = await requirePermission("jobs.manage");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
-    const id = Number(params.id);
-    if (!Number.isFinite(id)) {
+    const id = parsePositiveInt(params.id);
+    if (!id) {
       return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
     }
 
@@ -337,9 +351,10 @@ export async function DELETE(
       `
       DELETE FROM jobs
       WHERE id = $1
+        AND ${jobAccessPredicate("jobs", "$2")}
       RETURNING id
       `,
-      [id]
+      [id, auth.access.user_id]
     );
 
     if (result.rows.length === 0) {

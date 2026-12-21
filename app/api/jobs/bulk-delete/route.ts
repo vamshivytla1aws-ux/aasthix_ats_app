@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { jobAccessPredicate } from "@/lib/dataScope";
+import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -26,7 +28,7 @@ export async function POST(request: Request) {
 
     const raw = body && typeof body === "object" && "ids" in body ? (body as { ids?: unknown }).ids : undefined;
     const ids = Array.isArray(raw)
-      ? [...new Set(raw.map((x) => Number(x)).filter((n) => Number.isFinite(n) && n > 0))].slice(0, MAX_IDS)
+      ? [...new Set(raw.map((x) => parsePositiveInt(x)).filter((n): n is number => n !== null))].slice(0, MAX_IDS)
       : [];
 
     if (ids.length === 0) {
@@ -34,8 +36,8 @@ export async function POST(request: Request) {
     }
 
     const result = await query(
-      `DELETE FROM jobs WHERE id = ANY($1::bigint[]) RETURNING id`,
-      [ids]
+      `DELETE FROM jobs WHERE id = ANY($1::bigint[]) AND ${jobAccessPredicate("jobs", "$2")} RETURNING id`,
+      [ids, auth.access.user_id]
     );
 
     const deletedIds = (result.rows as { id: string | number }[]).map((r) => Number(r.id));

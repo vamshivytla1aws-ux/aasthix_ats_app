@@ -53,8 +53,9 @@ export function toCsv(rows: Array<Record<string, string | number | null | undefi
     lines.push(
       headers
         .map((header) => {
-          const value = row[header] == null ? "" : String(row[header]);
-          const escaped = value.replaceAll('"', '""');
+          const raw = row[header] == null ? "" : String(row[header]);
+          const safe = /^[\s]*[=+@-]|^[\t\r\n]/.test(raw) ? `'${raw}` : raw;
+          const escaped = safe.replaceAll('"', '""');
           return `"${escaped}"`;
         })
         .join(","),

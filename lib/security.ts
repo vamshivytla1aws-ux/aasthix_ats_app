@@ -10,6 +10,12 @@ export function escapeHtml(value: unknown): string {
   return String(value ?? "").replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch] || ch);
 }
 
+export function csvSafeCell(value: unknown): string {
+  const raw = value == null ? "" : String(value);
+  const safe = /^[\s]*[=+@-]|^[\t\r\n]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replaceAll('"', '""')}"`;
+}
+
 export function parsePositiveInt(raw: unknown): number | null {
   if (raw === null || raw === undefined || raw === "") return null;
   const num = Number(raw);

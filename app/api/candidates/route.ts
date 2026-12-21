@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
-import { query } from "@/lib/db";
+import { pool, query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { refreshResumeEmbeddingForCandidate } from "@/lib/candidates/refreshResumeEmbedding";
 import { persistCandidateDerivedProfile } from "@/lib/candidateDerivedProfileDb";
 import { parseResumeBuffer } from "@/lib/resumeParser";
 import { buildResumeBlobRecord } from "@/lib/resumeStorage";
 import { candidateAccessPredicate } from "@/lib/dataScope";
+import { parsePositiveInt } from "@/lib/security";
 
 async function parseCandidatePayload(request: Request) {
   const contentType = request.headers.get("content-type") || "";
@@ -380,7 +381,8 @@ export async function PUT(request: Request) {
       resume_blob,
     } = body ?? {};
 
-    if (!id || !Number.isFinite(Number(id))) {
+    const candidateId = parsePositiveInt(id);
+    if (!candidateId) {
       return NextResponse.json({ error: "id is required" }, { status: 400 });
     }
 
@@ -421,6 +423,7 @@ export async function PUT(request: Request) {
           source = COALESCE($19, source),
           updated_at = NOW()
         WHERE id = $1
+          AND ${candidateAccessPredicate("candidates", "$20")}
       RETURNING
         id,
         full_name,
@@ -440,7 +443,7 @@ export async function PUT(request: Request) {
           location_source
         `,
         [
-          Number(id),
+          candidateId,
           full_name,
           email,
           phone ?? null,
@@ -459,6 +462,7 @@ export async function PUT(request: Request) {
           expected_salary ?? null,
           typeof experience_summary === "string" ? experience_summary : null,
           typeof source === "string" && source.trim().length > 0 ? source.trim().slice(0, 80) : null,
+          user.user_id,
         ]
       );
     } catch (error: any) {
@@ -484,6 +488,7 @@ export async function PUT(request: Request) {
           expected_salary = $11,
           updated_at = NOW()
         WHERE id = $1
+          AND ${candidateAccessPredicate("candidates", "$12")}
       RETURNING
         id,
         full_name,
@@ -500,7 +505,7 @@ export async function PUT(request: Request) {
           location_source
         `,
         [
-          Number(id),
+          candidateId,
           full_name,
           email,
           phone ?? null,
@@ -511,6 +516,7 @@ export async function PUT(request: Request) {
           typeof skills === "string" ? skills : null,
           current_salary ?? null,
           expected_salary ?? null,
+          user.user_id,
         ]
       );
     }
@@ -519,8 +525,8 @@ export async function PUT(request: Request) {
       return NextResponse.json({ error: "Candidate not found" }, { status: 404 });
     }
 
-    void persistCandidateDerivedProfile(Number(id)).catch(() => {});
-    void refreshResumeEmbeddingForCandidate(Number(id), user.user_id).catch(() => {});
+    void persistCandidateDerivedProfile(candidateId).catch(() => {});
+    void refreshResumeEmbeddingForCandidate(candidateId, user.user_id).catch(() => {});
 
     return NextResponse.json(updated.rows[0]);
   } catch (error) {
@@ -535,35 +541,55 @@ export async function DELETE(request: Request) {
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
     const body = await request.json().catch(() => null);
-    const id = body?.id;
+    const candidateId = parsePositiveInt(body?.id);
 
-    if (!id || !Number.isFinite(Number(id))) {
+    if (!candidateId) {
       return NextResponse.json({ error: "id is required" }, { status: 400 });
     }
 
-    // Clean up dependent rows for safety where FK isn't cascading.
-    await query(
-      `
-      DELETE FROM applications
-      WHERE candidate_id = $1
-      `,
-      [Number(id)]
-    );
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const allowed = await client.query(
+        `
+        SELECT c.id
+        FROM candidates c
+        WHERE c.id = $1
+          AND ${candidateAccessPredicate("c", "$2")}
+        LIMIT 1
+        `,
+        [candidateId, auth.access.user_id]
+      );
+      if (allowed.rowCount === 0) {
+        await client.query("ROLLBACK");
+        return NextResponse.json({ error: "Candidate not found" }, { status: 404 });
+      }
 
-    const deleted = await query(
-      `
-      DELETE FROM candidates
-      WHERE id = $1
-      RETURNING id
-      `,
-      [Number(id)]
-    );
+      // Clean up dependent rows for safety where FK isn't cascading.
+      await client.query(
+        `
+        DELETE FROM applications
+        WHERE candidate_id = $1
+        `,
+        [candidateId]
+      );
 
-    if (deleted.rowCount === 0) {
-      return NextResponse.json({ error: "Candidate not found" }, { status: 404 });
+      await client.query(
+        `
+        DELETE FROM candidates
+        WHERE id = $1
+        `,
+        [candidateId]
+      );
+      await client.query("COMMIT");
+    } catch (e) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw e;
+    } finally {
+      client.release();
     }
 
-    return NextResponse.json({ ok: true, id: Number(id) });
+    return NextResponse.json({ ok: true, id: candidateId });
   } catch (error) {
     console.error("Error deleting candidate", error);
     return NextResponse.json({ error: "Failed to delete candidate" }, { status: 500 });

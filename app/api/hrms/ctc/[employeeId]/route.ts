@@ -50,10 +50,10 @@ export async function PATCH(request: Request, { params }: { params: { employeeId
     if (!body || !Number.isFinite(Number(body.ctcAnnual)) || Number(body.ctcAnnual) <= 0) {
       return NextResponse.json({ operation_status: "blocked", user_message: "Valid CTC annual amount is required." }, { status: 400 });
     }
-    const existing = (await query("SELECT employee_id, effective_from::text, agreed_breakup, package_review FROM salary_structures WHERE id = $1", [versionId])).rows[0];
+    const existing = (await query("SELECT employee_id, effective_from::text, agreed_breakup, package_review, payroll_package FROM salary_structures WHERE id = $1", [versionId])).rows[0];
     if (!existing) return NextResponse.json({ error: "CTC version not found." }, { status: 404 });
     if (!await canAccessSalaryEmployee(auth.access, Number(existing.employee_id))) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-    if (existing.agreed_breakup || existing.package_review) {
+    if (existing.agreed_breakup || existing.package_review || existing.payroll_package) {
       return NextResponse.json({ error: "Edit the agreed or reviewed breakup in the employee’s Salary & Payslips tab." }, { status: 409 });
     }
     const effectiveFrom = body.effectiveFrom ? String(body.effectiveFrom) : null;

@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { fetchSimilarJobsByEmbedding } from "@/lib/matchJobs/similarJobsByEmbedding";
+import { candidateAccessPredicate } from "@/lib/dataScope";
+import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -131,8 +133,8 @@ export async function GET(
     const auth = await requirePermission("candidates.view");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
-    const candidateId = Number(params.id);
-    if (!Number.isFinite(candidateId)) {
+    const candidateId = parsePositiveInt(params.id);
+    if (!candidateId) {
       return NextResponse.json({ error: "Invalid candidate id" }, { status: 400 });
     }
 
@@ -166,6 +168,9 @@ export async function GET(
         ORDER BY a.updated_at DESC NULLS LAST, a.id DESC
         LIMIT 1`;
     }
+
+    sqlParams.push(auth.access.user_id);
+    const userScopeParam = `$${sqlParams.length}`;
 
     const candidateRes = await query(
       `
@@ -236,6 +241,7 @@ export async function GET(
         WHERE jr.job_id = latest.job_id
       ) jrc ON true
       WHERE c.id = $1
+        AND ${candidateAccessPredicate("c", userScopeParam)}
       LIMIT 1
       `,
       sqlParams
@@ -562,8 +568,8 @@ export async function PATCH(request: Request, { params }: { params: { id: string
     const auth = await requirePermission("candidates.manage");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
-    const candidateId = Number(params.id);
-    if (!Number.isFinite(candidateId)) {
+    const candidateId = parsePositiveInt(params.id);
+    if (!candidateId) {
       return NextResponse.json({ error: "Invalid candidate id" }, { status: 400 });
     }
 
@@ -580,9 +586,10 @@ export async function PATCH(request: Request, { params }: { params: { id: string
         location_source = $3,
         updated_at = NOW()
       WHERE id = $1
+        AND ${candidateAccessPredicate("candidates", "$4")}
       RETURNING id, location, location_source
       `,
-      [candidateId, location, locationSource]
+      [candidateId, location, locationSource, auth.access.user_id]
     );
 
     if (result.rowCount === 0) {

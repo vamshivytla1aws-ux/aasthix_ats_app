@@ -14,7 +14,7 @@ import { apiFetchJson, ApiError } from "@/lib/apiClient";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { UI } from "@/lib/ui";
 import { normalizeResumeLink } from "@/lib/resumeLink";
-import { sanitizeHttpUrl } from "@/lib/security";
+import { csvSafeCell, sanitizeHttpUrl } from "@/lib/security";
 import { ATS_TIMEZONE, ATS_TIMEZONE_LABEL, kolkataLocalToUtcIso } from "@/lib/timezones";
 import { useDensity } from "@/lib/useDensity";
 import DensityToggle from "@/components/ui/DensityToggle";
@@ -437,7 +437,7 @@ function InterviewWorkspace() {
       if (columns.company) row.push(r.job_company || "");
       if (columns.scheduled) row.push(getInterviewOutcome(r).label);
       if (columns.dateTime) row.push(formatDateTime(r.interview_datetime));
-      lines.push(row.map((x) => `"${String(x).replace(/"/g, '""')}"`).join(","));
+      lines.push(row.map((x) => csvSafeCell(x)).join(","));
     }
     const csv = lines.join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });

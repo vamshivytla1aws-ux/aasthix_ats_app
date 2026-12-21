@@ -13,6 +13,22 @@ import { dashboardFetcher } from "@/lib/swrFetcher";
 import { UI } from "@/lib/ui";
 import { DatePicker, DateTimePicker, TimePicker } from "@/components/ui/DateTimeFields";
 import { downloadHrmsCsv } from "@/lib/hrms/csv";
+import { atsIsoDate, kolkataLocalToUtcIso } from "@/lib/timezones";
+
+function utcIsoToKolkataDateTimeInput(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "";
+  const ist = new Date(dt.getTime() + (5 * 60 + 30) * 60 * 1000);
+  return ist.toISOString().slice(0, 16);
+}
+
+function kolkataDateTimeInputToUtcIso(value: string): string | null {
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(String(value || "").trim());
+  if (m) return kolkataLocalToUtcIso(m[1], m[2]);
+  const fallback = new Date(value);
+  return Number.isNaN(fallback.getTime()) ? null : fallback.toISOString();
+}
 
 type AttendanceSettings = {
   company_timezone: string;
@@ -123,7 +139,7 @@ export default function AttendancePage() {
   const [statusFilter, setStatusFilter] = useState<"all" | "present" | "late" | "absent" | "not_checked_in">("all");
   const [roleFilter, setRoleFilter] = useState("all");
   const [query, setQuery] = useState("");
-  const [dateFilter, setDateFilter] = useState(new Date().toISOString().slice(0, 10));
+  const [dateFilter, setDateFilter] = useState(() => atsIsoDate());
   const [employeeFilter, setEmployeeFilter] = useState("");
   React.useEffect(() => {
     const params = new URLSearchParams(window.location.search), id = params.get("user_id"), date = params.get("date");
@@ -242,8 +258,8 @@ export default function AttendancePage() {
   function openEdit(row: AttendanceRegisterRow) {
     setEditRow(row);
     setEditStatus(row.status === "not_checked_in" ? "absent" : row.status);
-    setEditCheckIn(row.first_check_in_at ? row.first_check_in_at.slice(0, 16) : "");
-    setEditCheckOut(row.last_check_out_at ? row.last_check_out_at.slice(0, 16) : "");
+    setEditCheckIn(utcIsoToKolkataDateTimeInput(row.first_check_in_at));
+    setEditCheckOut(utcIsoToKolkataDateTimeInput(row.last_check_out_at));
     setEditNote(row.admin_note || "");
   }
 
@@ -258,8 +274,8 @@ export default function AttendancePage() {
           user_id: editRow.user_id,
           attendance_date: editRow.attendance_date,
           status: editStatus,
-          first_check_in_at: editCheckIn ? new Date(editCheckIn).toISOString() : null,
-          last_check_out_at: editCheckOut ? new Date(editCheckOut).toISOString() : null,
+          first_check_in_at: editCheckIn ? kolkataDateTimeInputToUtcIso(editCheckIn) : null,
+          last_check_out_at: editCheckOut ? kolkataDateTimeInputToUtcIso(editCheckOut) : null,
           admin_note: editNote || null,
         }),
       });

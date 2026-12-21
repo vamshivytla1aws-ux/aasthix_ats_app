@@ -1,4 +1,4 @@
-import { query } from "@/lib/db";
+import { pool, query } from "@/lib/db";
 
 export type LeaveType = "sick" | "casual";
 export type LeaveStatus = "pending" | "approved" | "rejected" | "cancelled";
@@ -42,11 +42,13 @@ async function getPolicy(): Promise<LeavePolicy> {
     [],
   );
   const row = (res.rows[0] || {}) as Record<string, unknown>;
+  const numOr = (val: unknown, fallback: number) =>
+    val === null || val === undefined || val === "" || !Number.isFinite(Number(val)) ? fallback : Number(val);
   return {
-    sick_accrual_monthly: Number(row.sick_accrual_monthly || 1),
-    casual_accrual_monthly: Number(row.casual_accrual_monthly || 1),
-    sick_carry_forward_cap: Number(row.sick_carry_forward_cap || 12),
-    casual_carry_forward_cap: Number(row.casual_carry_forward_cap || 12),
+    sick_accrual_monthly: numOr(row.sick_accrual_monthly, 1),
+    casual_accrual_monthly: numOr(row.casual_accrual_monthly, 1),
+    sick_carry_forward_cap: numOr(row.sick_carry_forward_cap, 12),
+    casual_carry_forward_cap: numOr(row.casual_carry_forward_cap, 12),
   };
 }
 
@@ -119,16 +121,16 @@ export async function ensureAccrual(userId: number, asOfDate: string) {
     const monthsToAccrue = startAccrualFrom <= asOfMonth ? monthsBetweenInclusive(startAccrualFrom, asOfMonth) : 0;
     if (monthsToAccrue <= 0) continue;
 
-    const nextAccrued = Math.min(cap, accruedDays + monthsToAccrue * accrualMonthly);
+    const currentRemaining = Math.max(0, openingDays + accruedDays - usedDays);
+    const earned = monthsToAccrue * accrualMonthly;
+    const allowableIncrease = Math.max(0, cap - currentRemaining);
+    const nextAccrued = accruedDays + Math.min(earned, allowableIncrease);
     await query(
       `UPDATE employee_leave_balances
        SET accrued_days = $2, last_accrual_month = $3::date, updated_at = NOW()
        WHERE id = $1`,
       [Number(row.id), nextAccrued, toIsoDate(asOfMonth)],
     );
-    // Prevent unused variable warnings in strict builds for future extension.
-    void openingDays;
-    void usedDays;
   }
 }
 
@@ -148,6 +150,10 @@ export async function setManagerMapping(actorUserId: number, userId: number, man
      DO UPDATE SET manager_user_id = EXCLUDED.manager_user_id, updated_by_user_id = EXCLUDED.updated_by_user_id, updated_at = NOW()`,
     [userId, managerUserId, actorUserId],
   );
+  await query(
+    `UPDATE users SET reporting_manager_user_id = $2 WHERE id = $1`,
+    [userId, managerUserId],
+  ).catch(() => {});
 }
 
 export async function getLeaveDashboard(userId: number) {
@@ -217,6 +223,22 @@ export async function createLeaveRequest(input: {
   const managerUserId = await getManagerForUser(input.userId);
   const holidaySet = await getHolidaySet(input.fromDate, input.toDate);
   const totalDays = countChargeableDays(input.fromDate, input.toDate, holidaySet);
+  if (totalDays <= 0) {
+    throw new Error("No working days in the selected leave range (weekends/holidays excluded).");
+  }
+
+  const overlapRes = await query(
+    `SELECT id FROM leave_requests
+     WHERE user_id = $1
+       AND status IN ('pending', 'approved')
+       AND from_date <= $3::date
+       AND to_date >= $2::date
+     LIMIT 1`,
+    [input.userId, input.fromDate, input.toDate],
+  );
+  if (overlapRes.rowCount) {
+    throw new Error("You already have a pending or approved leave request overlapping these dates.");
+  }
 
   const balanceRes = await query(
     `SELECT opening_days, accrued_days, used_days
@@ -259,23 +281,67 @@ export async function decideLeaveRequest(input: {
     Number(request.manager_user_id || 0) === input.actorUserId;
   if (!actorCanApprove) throw new Error("You can only approve your mapped team requests.");
 
-  const decided = await query(
-    `WITH decision AS (
-       UPDATE leave_requests
-       SET status = $2, decision_note = $3, decided_by_user_id = $4, decided_at = NOW(), updated_at = NOW()
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const lockedRes = await client.query(
+      `SELECT * FROM leave_requests WHERE id = $1 AND status = 'pending' FOR UPDATE`,
+      [input.requestId],
+    );
+    if (!lockedRes.rowCount) {
+      await client.query("ROLLBACK");
+      throw new Error("Leave request already decided.");
+    }
+    const lockedReq = lockedRes.rows[0] as any;
+    let paidDays = Number(lockedReq.paid_days || 0);
+    let lopDays = Number(lockedReq.lop_days || 0);
+
+    if (input.decision === "approved") {
+      await client.query(
+        `INSERT INTO employee_leave_balances (user_id, leave_type) VALUES ($1, $2) ON CONFLICT (user_id, leave_type) DO NOTHING`,
+        [lockedReq.user_id, lockedReq.leave_type],
+      );
+      const balRes = await client.query(
+        `SELECT opening_days, accrued_days, used_days
+         FROM employee_leave_balances
+         WHERE user_id = $1 AND leave_type = $2
+         FOR UPDATE`,
+        [lockedReq.user_id, lockedReq.leave_type],
+      );
+      const bal = (balRes.rows[0] || {}) as any;
+      const remaining = Math.max(0, Number(bal.opening_days || 0) + Number(bal.accrued_days || 0) - Number(bal.used_days || 0));
+      const totalDays = Number(lockedReq.total_days || 0);
+      paidDays = Math.min(totalDays, remaining);
+      lopDays = Math.max(0, totalDays - paidDays);
+    }
+
+    const updatedRes = await client.query(
+      `UPDATE leave_requests
+       SET status = $2, decision_note = $3, decided_by_user_id = $4, paid_days = $5, lop_days = $6, decided_at = NOW(), updated_at = NOW()
        WHERE id = $1 AND status = 'pending'
-       RETURNING *
-     ), balance AS (
-       INSERT INTO employee_leave_balances (user_id, leave_type, used_days)
-       SELECT user_id, leave_type, paid_days FROM decision WHERE status = 'approved' AND paid_days > 0
-       ON CONFLICT (user_id, leave_type) DO UPDATE
-       SET used_days = employee_leave_balances.used_days + EXCLUDED.used_days, updated_at = NOW()
-     )
-     SELECT * FROM decision`,
-    [input.requestId, input.decision, input.note || null, input.actorUserId],
-  );
-  if (!decided.rowCount) throw new Error("Leave request already decided.");
-  return decided.rows[0];
+       RETURNING *`,
+      [input.requestId, input.decision, input.note || null, input.actorUserId, paidDays, lopDays],
+    );
+    if (!updatedRes.rowCount) {
+      await client.query("ROLLBACK");
+      throw new Error("Leave request already decided.");
+    }
+    if (input.decision === "approved" && paidDays > 0) {
+      await client.query(
+        `UPDATE employee_leave_balances
+         SET used_days = used_days + $3, updated_at = NOW()
+         WHERE user_id = $1 AND leave_type = $2`,
+        [lockedReq.user_id, lockedReq.leave_type, paidDays],
+      );
+    }
+    await client.query("COMMIT");
+    return updatedRes.rows[0];
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 export async function getLeavePolicies() {
@@ -317,13 +383,31 @@ export async function getMonthlyApprovedLopDays(userId: number, year: number, mo
   const monthStartIso = new Date(Date.UTC(year, month - 1, 1)).toISOString().slice(0, 10);
   const monthEndIso = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
   const res = await query(
-    `SELECT COALESCE(SUM(lop_days), 0) AS total_lop_days
+    `SELECT from_date::text AS from_date, to_date::text AS to_date, total_days, lop_days
      FROM leave_requests
      WHERE user_id = $1
        AND status = 'approved'
+       AND lop_days > 0
        AND from_date <= $3::date
        AND to_date >= $2::date`,
     [userId, monthStartIso, monthEndIso],
   );
-  return Number(res.rows[0]?.total_lop_days || 0);
+  if (!res.rows.length) return 0;
+  const holidaySet = await getHolidaySet(monthStartIso, monthEndIso);
+  let totalLop = 0;
+  for (const row of res.rows as Array<{ from_date: string; to_date: string; total_days: number; lop_days: number }>) {
+    const reqFrom = String(row.from_date).slice(0, 10);
+    const reqTo = String(row.to_date).slice(0, 10);
+    const lop = Number(row.lop_days || 0);
+    if (reqFrom >= monthStartIso && reqTo <= monthEndIso) {
+      totalLop += lop;
+      continue;
+    }
+    const overlapFrom = reqFrom > monthStartIso ? reqFrom : monthStartIso;
+    const overlapTo = reqTo < monthEndIso ? reqTo : monthEndIso;
+    const overlapDays = countChargeableDays(overlapFrom, overlapTo, holidaySet);
+    const reqTotal = Math.max(1, Number(row.total_days || overlapDays || 1));
+    totalLop += Math.min(lop, (lop * overlapDays) / reqTotal);
+  }
+  return Math.round(totalLop * 100) / 100;
 }

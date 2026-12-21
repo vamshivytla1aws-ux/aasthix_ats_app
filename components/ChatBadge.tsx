@@ -5,24 +5,19 @@ import Link from "next/link";
 import { apiFetchJson } from "@/lib/apiClient";
 import { MessageSquare } from "lucide-react";
 import { isNavItemVisible } from "@/lib/dashboardNavConfig";
+import { useAuthSession } from "@/lib/useAuthSession";
 
 export default function ChatBadge({ variant = "default" }: { variant?: "default" | "shell" }) {
   const [count, setCount] = useState(0);
-  const [allowed, setAllowed] = useState(true);
-
-  useEffect(() => {
-    let cancelled = false;
-    apiFetchJson<{ user?: { role?: string }; permissions?: Record<string, boolean> }>("/api/auth/me")
-      .then((me) => {
-        if (cancelled) return;
-        const role = (me.user?.role || "user").toLowerCase();
-        setAllowed(isNavItemVisible({ permissionKey: "chat.view" }, role, me.permissions || {}));
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const { data: me } = useAuthSession();
+  const allowed = Boolean(
+    me &&
+      isNavItemVisible(
+        { permissionKey: "chat.view" },
+        (me.user?.role || "user").toLowerCase(),
+        me.permissions || {},
+      ),
+  );
 
   useEffect(() => {
     if (!allowed) return;
@@ -53,7 +48,7 @@ export default function ChatBadge({ variant = "default" }: { variant?: "default"
       : "relative rounded-xl border border-gray-200 bg-white px-3 py-2 text-slate-700 shadow-ats-sm transition duration-200 hover:border-slate-300 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-slate-500 dark:hover:bg-slate-700";
 
   return (
-    <Link href="/chat" className={cls} title="Chat">
+    <Link href="/chat" className={cls} title="Chat" aria-label={count > 0 ? `Chat (${count} unread)` : "Chat"}>
       <MessageSquare className="h-4 w-4" />
       {count > 0 && (
         <span className="absolute -right-1 -top-1 min-w-5 rounded-full bg-indigo-500 px-1.5 py-0.5 text-center text-[10px] font-semibold text-white shadow-sm">

@@ -12,7 +12,7 @@ import { apiFetchJson } from "@/lib/apiClient";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { UI } from "@/lib/ui";
 import { toneFromStatus, toToastTone, toastMsForTone } from "@/lib/operationFeedback";
-import { ATS_TIMEZONE_LABEL, formatInAtsTimezone, kolkataLocalToUtcIso } from "@/lib/timezones";
+import { ATS_TIMEZONE_LABEL, atsIsoDate, formatInAtsTimezone, kolkataLocalToUtcIso } from "@/lib/timezones";
 import { DatePicker, TimePicker } from "@/components/ui/DateTimeFields";
 
 type TeamCalendarRecurrence = "none" | "daily" | "weekly" | "monthly";
@@ -47,7 +47,10 @@ function splitEmails(value: string) {
 }
 
 function toDateInput(value: string) {
-  return value.slice(0, 10);
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value || "").slice(0, 10);
+  const local = new Date(d.getTime() + 5.5 * 60 * 60 * 1000);
+  return local.toISOString().slice(0, 10);
 }
 
 function toTimeInput(value: string) {
@@ -65,7 +68,7 @@ export default function TeamCalendarPage() {
 
   const [title, setTitle] = React.useState("");
   const [description, setDescription] = React.useState("");
-  const [meetingDate, setMeetingDate] = React.useState(() => new Date().toISOString().slice(0, 10));
+  const [meetingDate, setMeetingDate] = React.useState(() => atsIsoDate());
   const [meetingTime, setMeetingTime] = React.useState("10:00");
   const [durationMinutes, setDurationMinutes] = React.useState(30);
   const [attendees, setAttendees] = React.useState("");
@@ -84,7 +87,7 @@ export default function TeamCalendarPage() {
     setEditingEventId(null);
     setTitle("");
     setDescription("");
-    setMeetingDate(new Date().toISOString().slice(0, 10));
+    setMeetingDate(atsIsoDate());
     setMeetingTime("10:00");
     setDurationMinutes(30);
     setAttendees("");
