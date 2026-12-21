@@ -1,10 +1,10 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
 import { Calendar, Clock3, MapPin, Send } from "lucide-react";
 import type { PublicCareersJob } from "@/lib/careersPublicJob";
-import BrandLogo from "@/components/BrandLogo";
+import CareersSiteHeader from "@/components/careers/CareersSiteHeader";
+import CareersSiteFooter from "@/components/careers/CareersSiteFooter";
 
 const EMPTY_SINGLE_JOB_FORM = {
   full_name: "",
@@ -17,6 +17,9 @@ const EMPTY_SINGLE_JOB_FORM = {
   location: "",
   consent: false,
 };
+
+const INPUT_CLASS =
+  "w-full rounded-xl border border-[#27272a] bg-[#09090b] px-3.5 py-2.5 text-sm text-[#fafafa] placeholder:text-[#71717a] outline-none transition focus:border-[#2563eb] focus:ring-2 focus:ring-[#2563eb]/25";
 
 function formatPosted(d: string | null) {
   if (!d) return "Recently posted";
@@ -61,9 +64,9 @@ function heroDescription(job: PublicCareersJob) {
 
 function FieldLabel({ children }: { children: React.ReactNode }) {
   return (
-    <span className="inline-flex items-center gap-1 text-slate-300">
+    <span className="inline-flex items-center gap-1 text-xs font-medium text-[#a1a1aa]">
       {children}
-      <span className="text-rose-400" aria-hidden>
+      <span className="text-[#ef4444]" aria-hidden>
         *
       </span>
     </span>
@@ -76,22 +79,25 @@ export default function SingleJobCareersPage({ job }: { job: PublicCareersJob })
   const [resumeName, setResumeName] = useState("");
   const [form, setForm] = useState(EMPTY_SINGLE_JOB_FORM);
 
-  const track = useCallback(async (eventType: string, meta?: Record<string, unknown>) => {
-    try {
-      await fetch("/api/careers/track", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          event_type: eventType,
-          job_id: job.id,
-          session_id: sessionKey(),
-          meta,
-        }),
-      });
-    } catch {
-      // ignore analytics failures on public page
-    }
-  }, [job.id]);
+  const track = useCallback(
+    async (eventType: string, meta?: Record<string, unknown>) => {
+      try {
+        await fetch("/api/careers/track", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            event_type: eventType,
+            job_id: job.id,
+            session_id: sessionKey(),
+            meta,
+          }),
+        });
+      } catch {
+        // ignore analytics failures on public page
+      }
+    },
+    [job.id]
+  );
 
   useEffect(() => {
     void track("open_public_page", { page: "single_job_share" });
@@ -170,99 +176,84 @@ export default function SingleJobCareersPage({ job }: { job: PublicCareersJob })
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 text-slate-100">
-      <header className="border-b border-white/10 bg-slate-950/80 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-5 sm:px-6">
-          <a
-            href="https://www.aasthix.com"
-            onClick={onBrandNavigate}
-            className="flex items-center gap-3 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60"
-          >
-            <BrandLogo
-              size={44}
-              className="shrink-0 rounded-xl bg-slate-950/70 p-1 ring-1 ring-white/10"
-            />
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-300/90">AASTHIX</p>
-              <p className="text-sm text-slate-400">Direct job application</p>
-            </div>
-          </a>
-          <Link
-            href="/careers"
-            className="text-sm font-medium text-slate-300 underline-offset-4 hover:text-white hover:underline"
-          >
-            View all open jobs
-          </Link>
-        </div>
-      </header>
+    <div className="flex min-h-screen flex-col bg-[#09090b] text-[#fafafa]">
+      <CareersSiteHeader
+        onBrandNavigate={onBrandNavigate}
+        secondaryLink={{ label: "View all open jobs", href: "/careers" }}
+      />
 
-      <main className="mx-auto grid max-w-6xl gap-8 px-4 py-10 sm:px-6 lg:grid-cols-[1.2fr_0.8fr] lg:py-14">
+      <main className="mx-auto grid w-full max-w-7xl flex-1 gap-8 px-5 py-12 md:px-10 lg:grid-cols-[1.18fr_0.82fr] lg:py-16">
         <section className="space-y-6">
-          <div className="overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-br from-indigo-600/20 via-slate-900/60 to-violet-600/10 p-8 shadow-2xl">
-            <div className="inline-flex items-center gap-2 rounded-full border border-indigo-400/30 bg-indigo-400/10 px-3 py-1 text-xs font-semibold uppercase tracking-[0.16em] text-indigo-200">
-              Public share link
+          <div className="relative overflow-hidden rounded-3xl border border-[#27272a] bg-[#121214] p-8 sm:p-10">
+            <div className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-[#2563eb]/15 blur-[90px]" />
+            <div className="relative inline-flex items-center gap-2 rounded-full border border-[#2563eb]/35 bg-[#2563eb]/10 px-3 py-1 font-mono text-[11px] font-semibold uppercase tracking-widest text-[#60a5fa]">
+              Direct Application
             </div>
-            <h1 className="mt-5 text-3xl font-bold tracking-tight text-white sm:text-4xl">{job.title}</h1>
-            <p className="mt-4 max-w-3xl text-base leading-relaxed text-slate-300">{summaryLine}</p>
-            <div className="mt-6 flex flex-wrap gap-3 text-sm text-slate-300">
-              <span className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1.5">
-                <MapPin className="h-4 w-4 text-indigo-300" />
+            <h1 className="relative mt-5 font-display text-3xl font-bold tracking-tight text-[#fafafa] sm:text-4xl">
+              {job.title}
+            </h1>
+            <p className="relative mt-4 max-w-3xl text-base leading-relaxed text-[#a1a1aa]">{summaryLine}</p>
+            <div className="relative mt-6 flex flex-wrap gap-2.5 text-sm text-[#d4d4d8]">
+              <span className="inline-flex items-center gap-2 rounded-full border border-[#27272a] bg-[#09090b] px-3.5 py-1.5">
+                <MapPin className="h-4 w-4 text-[#2563eb]" />
                 {job.location}
               </span>
-              <span className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1.5">
-                <Clock3 className="h-4 w-4 text-indigo-300" />
+              <span className="inline-flex items-center gap-2 rounded-full border border-[#27272a] bg-[#09090b] px-3.5 py-1.5">
+                <Clock3 className="h-4 w-4 text-[#2563eb]" />
                 {job.employment_type?.trim() || "Employment type not specified"}
               </span>
-              <span className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1.5">
-                <Calendar className="h-4 w-4 text-indigo-300" />
+              <span className="inline-flex items-center gap-2 rounded-full border border-[#27272a] bg-[#09090b] px-3.5 py-1.5">
+                <Calendar className="h-4 w-4 text-[#2563eb]" />
                 {formatPosted(job.created_at)}
               </span>
             </div>
           </div>
 
-          <div className="rounded-3xl border border-white/10 bg-slate-900/50 p-8 shadow-xl">
-            <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="rounded-3xl border border-[#27272a] bg-[#121214] p-8 sm:p-10">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#27272a] pb-6">
               <div>
-                <h2 className="text-2xl font-semibold text-white">Job description</h2>
-                <p className="mt-1 text-sm text-slate-400">Review the role details and apply directly below.</p>
+                <h2 className="font-display text-2xl font-bold text-[#fafafa]">Job description</h2>
+                <p className="mt-1 text-sm text-[#a1a1aa]">Review the role details and apply directly.</p>
               </div>
               {job.experience_requirement?.trim() ? (
-                <div className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-slate-200">
-                  <span className="block text-xs uppercase tracking-[0.12em] text-slate-500">Experience</span>
+                <div className="rounded-2xl border border-[#27272a] bg-[#09090b] px-4 py-3 text-sm text-[#fafafa]">
+                  <span className="block font-mono text-[10px] uppercase tracking-widest text-[#71717a]">
+                    Experience
+                  </span>
                   {job.experience_requirement}
                 </div>
               ) : null}
             </div>
-            <div className="prose prose-invert mt-6 max-w-none whitespace-pre-wrap text-slate-200 prose-headings:text-white prose-strong:text-white">
+            <div className="mt-6 max-w-none whitespace-pre-wrap text-sm leading-relaxed text-[#d4d4d8] sm:text-base">
               {job.description?.trim() || "The detailed role description will be shared during the application review."}
             </div>
           </div>
         </section>
 
-        <aside className="lg:sticky lg:top-6 lg:self-start">
-          <div className="rounded-3xl border border-white/10 bg-slate-900/60 p-6 shadow-xl backdrop-blur-sm">
+        <aside className="lg:sticky lg:top-24 lg:self-start">
+          <div className="rounded-3xl border border-[#27272a] bg-[#121214] p-6 sm:p-8">
             <div>
-              <h2 className="text-xl font-semibold text-white">Apply for this role</h2>
-              <p className="mt-1 text-sm text-slate-400">Your application goes directly to our recruiting team.</p>
-              <p className="mt-2 text-xs text-slate-500">
-                All fields are required<span className="text-rose-400"> *</span>
+              <h2 className="font-display text-xl font-bold text-[#fafafa]">Apply for this role</h2>
+              <p className="mt-1 text-sm text-[#a1a1aa]">Your application goes directly to our recruiting team.</p>
+              <p className="mt-2 text-xs text-[#71717a]">
+                All fields are required<span className="text-[#ef4444]"> *</span>
               </p>
             </div>
 
             <form className="mt-6 space-y-4" onSubmit={onApplySubmit}>
               <input type="hidden" name="company_site" tabIndex={-1} autoComplete="off" className="hidden" />
               <div className="grid gap-4 sm:grid-cols-2">
-                <label className="space-y-1.5 text-sm">
+                <label className="block space-y-1.5 text-sm">
                   <FieldLabel>Full name</FieldLabel>
                   <input
                     required
                     name="full_name"
                     value={form.full_name}
                     onChange={(e) => setForm((s) => ({ ...s, full_name: e.target.value }))}
-                    className="w-full rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2.5 text-white outline-none ring-0 placeholder:text-slate-500 focus:border-indigo-400"
+                    className={INPUT_CLASS}
                   />
                 </label>
-                <label className="space-y-1.5 text-sm">
+                <label className="block space-y-1.5 text-sm">
                   <FieldLabel>Email</FieldLabel>
                   <input
                     required
@@ -270,35 +261,35 @@ export default function SingleJobCareersPage({ job }: { job: PublicCareersJob })
                     name="email"
                     value={form.email}
                     onChange={(e) => setForm((s) => ({ ...s, email: e.target.value }))}
-                    className="w-full rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2.5 text-white outline-none ring-0 placeholder:text-slate-500 focus:border-indigo-400"
+                    className={INPUT_CLASS}
                   />
                 </label>
               </div>
 
               <div className="grid gap-4 sm:grid-cols-2">
-                <label className="space-y-1.5 text-sm">
+                <label className="block space-y-1.5 text-sm">
                   <FieldLabel>Phone</FieldLabel>
                   <input
                     required
                     name="phone"
                     value={form.phone}
                     onChange={(e) => setForm((s) => ({ ...s, phone: e.target.value }))}
-                    className="w-full rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2.5 text-white outline-none ring-0 placeholder:text-slate-500 focus:border-indigo-400"
+                    className={INPUT_CLASS}
                   />
                 </label>
-                <label className="space-y-1.5 text-sm">
+                <label className="block space-y-1.5 text-sm">
                   <FieldLabel>Current location</FieldLabel>
                   <input
                     required
                     name="location"
                     value={form.location}
                     onChange={(e) => setForm((s) => ({ ...s, location: e.target.value }))}
-                    className="w-full rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2.5 text-white outline-none ring-0 placeholder:text-slate-500 focus:border-indigo-400"
+                    className={INPUT_CLASS}
                   />
                 </label>
               </div>
 
-              <label className="space-y-1.5 text-sm">
+              <label className="block space-y-1.5 text-sm">
                 <FieldLabel>Professional experience</FieldLabel>
                 <textarea
                   required
@@ -308,22 +299,22 @@ export default function SingleJobCareersPage({ job }: { job: PublicCareersJob })
                   value={form.experience}
                   onChange={(e) => setForm((s) => ({ ...s, experience: e.target.value }))}
                   placeholder="Brief overview of your roles, skills, and impact…"
-                  className="w-full rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2.5 text-white outline-none ring-0 placeholder:text-slate-500 focus:border-indigo-400"
+                  className={INPUT_CLASS}
                 />
               </label>
 
               <div className="grid gap-4 sm:grid-cols-2">
-                <label className="space-y-1.5 text-sm">
+                <label className="block space-y-1.5 text-sm">
                   <FieldLabel>Notice period</FieldLabel>
                   <input
                     required
                     name="notice_period"
                     value={form.notice_period}
                     onChange={(e) => setForm((s) => ({ ...s, notice_period: e.target.value }))}
-                    className="w-full rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2.5 text-white outline-none ring-0 placeholder:text-slate-500 focus:border-indigo-400"
+                    className={INPUT_CLASS}
                   />
                 </label>
-                <label className="space-y-1.5 text-sm">
+                <label className="block space-y-1.5 text-sm">
                   <FieldLabel>Resume</FieldLabel>
                   <input
                     required
@@ -335,49 +326,49 @@ export default function SingleJobCareersPage({ job }: { job: PublicCareersJob })
                       setResumeName(file?.name ?? "");
                       void track("resume_file_selected", { page: "single_job_share" });
                     }}
-                    className="block w-full rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2.5 text-sm text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-indigo-500 file:px-3 file:py-2 file:text-sm file:font-semibold file:text-white hover:file:bg-indigo-400"
+                    className="block w-full rounded-xl border border-[#27272a] bg-[#09090b] px-2.5 py-2 text-xs text-[#d4d4d8] file:mr-2.5 file:rounded-full file:border-0 file:bg-[#2563eb] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white hover:file:bg-[#1d4ed8]"
                   />
                 </label>
               </div>
 
               <div className="grid gap-4 sm:grid-cols-2">
-                <label className="space-y-1.5 text-sm">
+                <label className="block space-y-1.5 text-sm">
                   <FieldLabel>Current salary</FieldLabel>
                   <input
                     required
                     name="current_salary"
                     inputMode="decimal"
-                    placeholder="Annual amount, numbers only (e.g. 1200000)"
+                    placeholder="e.g. 1200000"
                     value={form.current_salary}
                     onChange={(e) => setForm((s) => ({ ...s, current_salary: e.target.value }))}
-                    className="w-full rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2.5 text-white outline-none ring-0 placeholder:text-slate-500 focus:border-indigo-400"
+                    className={INPUT_CLASS}
                   />
                 </label>
-                <label className="space-y-1.5 text-sm">
+                <label className="block space-y-1.5 text-sm">
                   <FieldLabel>Expected salary</FieldLabel>
                   <input
                     required
                     name="expected_salary"
                     inputMode="decimal"
-                    placeholder="Annual amount, numbers only (e.g. 1500000)"
+                    placeholder="e.g. 1500000"
                     value={form.expected_salary}
                     onChange={(e) => setForm((s) => ({ ...s, expected_salary: e.target.value }))}
-                    className="w-full rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2.5 text-white outline-none ring-0 placeholder:text-slate-500 focus:border-indigo-400"
+                    className={INPUT_CLASS}
                   />
                 </label>
               </div>
 
-              <label className="flex items-start gap-3 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-slate-300">
+              <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-[#27272a] bg-[#09090b] px-4 py-3 text-xs text-[#d4d4d8]">
                 <input
                   required
                   type="checkbox"
                   name="consent"
                   checked={form.consent}
                   onChange={(e) => setForm((s) => ({ ...s, consent: e.target.checked }))}
-                  className="mt-1 h-4 w-4 rounded border-white/20 bg-slate-950/60 text-indigo-500"
+                  className="mt-0.5 h-4 w-4 rounded border-[#3f3f46] bg-[#121214]"
                 />
                 <span>
-                  <span className="text-rose-400" aria-hidden>
+                  <span className="text-[#ef4444]" aria-hidden>
                     *{" "}
                   </span>
                   I agree to the secure processing of my application data for this hiring process.
@@ -385,7 +376,7 @@ export default function SingleJobCareersPage({ job }: { job: PublicCareersJob })
               </label>
 
               {formError ? (
-                <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-100">
+                <div className="rounded-2xl border border-[#ef4444]/40 bg-[#ef4444]/10 px-4 py-3 text-sm text-red-200">
                   {formError}
                 </div>
               ) : null}
@@ -394,7 +385,7 @@ export default function SingleJobCareersPage({ job }: { job: PublicCareersJob })
                 type="submit"
                 disabled={submitting}
                 onClick={() => void track("apply_submit_click", { page: "single_job_share" })}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-indigo-500 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-indigo-500/20 transition hover:bg-indigo-400 disabled:cursor-not-allowed disabled:opacity-70"
+                className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-full bg-[#2563eb] px-6 text-sm font-semibold text-white shadow-[0_0_24px_rgba(37,99,235,0.28)] transition hover:bg-[#1d4ed8] disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <Send className="h-4 w-4" />
                 {submitting ? "Submitting application..." : "Apply now"}
@@ -403,6 +394,8 @@ export default function SingleJobCareersPage({ job }: { job: PublicCareersJob })
           </div>
         </aside>
       </main>
+
+      <CareersSiteFooter />
     </div>
   );
 }
