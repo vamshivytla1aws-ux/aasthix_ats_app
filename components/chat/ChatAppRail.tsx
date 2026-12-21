@@ -9,7 +9,8 @@ type RailFilter = "all" | "unread" | "direct" | "group";
 type ChatAppRailProps = {
   activeFilter: RailFilter;
   onSelectFilter: (filter: RailFilter) => void;
-  onOpenCalendar: () => void;
+  onOpenCalendar?: () => void;
+  showCalendar?: boolean;
   unreadTotal: number;
   theme: "dark" | "light";
   onToggleTheme: () => void;
@@ -19,6 +20,7 @@ export default function ChatAppRail({
   activeFilter,
   onSelectFilter,
   onOpenCalendar,
+  showCalendar = true,
   unreadTotal,
   theme,
   onToggleTheme,
@@ -60,17 +62,21 @@ export default function ChatAppRail({
           );
         })}
 
-        <div className="my-1 h-px w-6 bg-[var(--chat-border)]" />
+        {showCalendar && onOpenCalendar ? (
+          <>
+            <div className="my-1 h-px w-6 bg-[var(--chat-border)]" />
 
-        <button
-          type="button"
-          onClick={onOpenCalendar}
-          className={styles.appRailButton}
-          title="Calendar"
-          aria-label="Open Calendar"
-        >
-          <CalendarDays className="h-[18px] w-[18px]" />
-        </button>
+            <button
+              type="button"
+              onClick={onOpenCalendar}
+              className={styles.appRailButton}
+              title="Calendar"
+              aria-label="Open Calendar"
+            >
+              <CalendarDays className="h-[18px] w-[18px]" />
+            </button>
+          </>
+        ) : null}
       </div>
 
       <div className="flex flex-col items-center gap-2">

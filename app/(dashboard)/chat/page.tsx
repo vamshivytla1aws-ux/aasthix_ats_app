@@ -19,7 +19,7 @@ import {
   sendChatDesktopNotification,
 } from "@/lib/chat/desktopBridge";
 import { DateTimePicker } from "@/components/ui/DateTimeFields";
-import { CHAT_UI_V2_ENABLED } from "@/lib/featureFlags";
+import { CHAT_CALLS_ENABLED, CHAT_UI_V2_ENABLED } from "@/lib/featureFlags";
 import styles from "./chat-v2.module.css";
 import {
   Bell,
@@ -452,6 +452,7 @@ function formatRelative(iso: string) {
 }
 
 function statusLabel(kind: ConversationLiveStatus["status_kind"]) {
+  if (!CHAT_CALLS_ENABLED && (kind === "presenting" || kind === "in_call" || kind === "in_meeting")) return null;
   if (kind === "presenting") return "Presenting";
   if (kind === "in_call") return "In call";
   if (kind === "in_meeting") return "In meeting";
@@ -875,7 +876,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
   );
   const threadInbox = useMemo(() => threadInboxData?.inbox ?? [], [threadInboxData]);
   const { data: upcomingCalendarData } = useSWR<{ events: ChatCalendarEvent[]; recent_events: ChatCalendarEvent[] }>(
-    "/api/chat/calendar/upcoming?limit=8",
+    CHAT_CALLS_ENABLED ? "/api/chat/calendar/upcoming?limit=8" : null,
     dashboardFetcher,
     { refreshInterval: 20_000 }
   );
@@ -1182,6 +1183,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
             activeFilter={conversationFilter}
             onSelectFilter={setConversationFilter}
             onOpenCalendar={() => setShowQuickCalendar(true)}
+            showCalendar={CHAT_CALLS_ENABLED}
             unreadTotal={unreadTotal}
             theme={chatTheme}
             onToggleTheme={toggleChatTheme}
@@ -1291,16 +1293,18 @@ function ChatContent({ standalone }: { standalone: boolean }) {
                     >
                       Group
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowComposeMenu(false);
-                        setShowQuickCalendar(true);
-                      }}
-                      className="w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-[var(--chat-surface-teal)]"
-                    >
-                      Calendar
-                    </button>
+                    {CHAT_CALLS_ENABLED ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowComposeMenu(false);
+                          setShowQuickCalendar(true);
+                        }}
+                        className="w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-[var(--chat-surface-teal)]"
+                      >
+                        Calendar
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       onClick={() => {
@@ -1362,7 +1366,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
                 </div>
               </div>
             ) : null}
-            {upcomingCalendar.length > 0 ? (
+            {CHAT_CALLS_ENABLED && upcomingCalendar.length > 0 ? (
               <div className="border-b border-[var(--chat-border)] px-3 py-2">
                 <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--chat-muted)]">Calendar</p>
                 <div className="space-y-1.5">
@@ -1384,7 +1388,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
                 </div>
               </div>
             ) : null}
-            {recentCalendar.length > 0 ? (
+            {CHAT_CALLS_ENABLED && recentCalendar.length > 0 ? (
               <div className="border-b border-[var(--chat-border)] px-3 py-2">
                 <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--chat-muted)]">Recent calls</p>
                 <div className="space-y-1.5">
@@ -1516,7 +1520,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
         />
       ) : null}
       {toast ? <Toast message={toast.message} variant={toast.tone} onClose={() => setToast(null)} autoHideMs={2200} /> : null}
-      {showQuickCalendar ? (
+      {CHAT_CALLS_ENABLED && showQuickCalendar ? (
         <QuickCalendarModal
           onClose={() => setShowQuickCalendar(false)}
           onScheduled={(conversationId) => {
@@ -1936,12 +1940,12 @@ function ChatWorkspace({
   const isCallHotPath =
     callState === "incoming-ringing" || callState === "outgoing-ringing" || callState === "connecting";
   const { data: calendarData, mutate: mutateCalendar } = useSWR<{ events: ChatCalendarEvent[] }>(
-    `/api/chat/conversations/${conversation.id}/calendar?limit=40`,
+    CHAT_CALLS_ENABLED ? `/api/chat/conversations/${conversation.id}/calendar?limit=40` : null,
     dashboardFetcher,
     { refreshInterval: callState === "idle" ? 25_000 : isCallHotPath ? 5_000 : 12_000 }
   );
   const { data: callStateData, mutate: mutateCallState } = useSWR<{ operation_status: string; call: ChatCalendarEvent | null }>(
-    `/api/chat/conversations/${conversation.id}/calls/state`,
+    CHAT_CALLS_ENABLED ? `/api/chat/conversations/${conversation.id}/calls/state` : null,
     dashboardFetcher,
     { refreshInterval: callState === "idle" ? 4_000 : isCallHotPath ? 2_000 : 4_000 }
   );
@@ -2453,6 +2457,7 @@ function ChatWorkspace({
   const schemaGateBlocked = activeCall?.signal_schema_ready === false;
 
   useEffect(() => {
+    if (!CHAT_CALLS_ENABLED) return;
     if (!initialRoomId || !activeCall) return;
     if (activeCall.id !== initialRoomId) return;
     if (activeRoomId === initialRoomId) return;
@@ -2486,7 +2491,7 @@ function ChatWorkspace({
       window.clearTimeout(reconcileWatchdogRef.current);
       reconcileWatchdogRef.current = null;
     }
-    if (!activeCall) {
+    if (!CHAT_CALLS_ENABLED || !activeCall) {
       setCallState("idle");
       setActiveRoomId(null);
       setIsPresenting(false);
@@ -2598,6 +2603,7 @@ function ChatWorkspace({
   }, [activeCall, connectionState, mediaError]);
 
   useEffect(() => {
+    if (!CHAT_CALLS_ENABLED) return;
     if (!activeCall) return;
     if (callState !== "incoming-ringing") return;
     if (!(prefData?.user?.desktop_toast ?? true)) return;
@@ -3823,6 +3829,7 @@ function ChatWorkspace({
 
   const launchCall = useCallback(
     async (mode: "call" | "screenshare") => {
+      if (!CHAT_CALLS_ENABLED) return;
       if (callActionRef.current.joining || callActionRef.current.ending) return;
       if (!prejoinBypassRef.current) {
         pendingCallIntentRef.current = { kind: "launch", mode };
@@ -3977,6 +3984,7 @@ function ChatWorkspace({
 
   const joinCallRoom = useCallback(
     async (roomId: number, successMessage = "Joined call.") => {
+      if (!CHAT_CALLS_ENABLED) return;
       if (callActionRef.current.joining) return;
       if (!prejoinBypassRef.current) {
         pendingCallIntentRef.current = { kind: "join", roomId, successMessage };
@@ -4267,6 +4275,7 @@ function ChatWorkspace({
 
   const toggleScreenShare = useCallback(
     async (roomId: number, forceEnabled?: boolean): Promise<boolean> => {
+      if (!CHAT_CALLS_ENABLED) return false;
       if (callActionRef.current.sharing || !liveKitRoomRef.current?.localParticipant) return false;
       try {
         callActionRef.current.sharing = true;
@@ -4497,6 +4506,8 @@ function ChatWorkspace({
               </div>
             ) : null}
             <div className="hidden shrink-0 items-center gap-1 whitespace-nowrap md:flex">
+              {CHAT_CALLS_ENABLED ? (
+                <>
               <button
                 type="button"
                 onClick={async () => launchCall("call")}
@@ -4523,6 +4534,8 @@ function ChatWorkspace({
                 <CalendarDays className="inline h-3.5 w-3.5 xl:mr-1" />
                 <span className="hidden xl:inline">Calendar</span>
               </button>
+                </>
+              ) : null}
               <button
                 type="button"
                 onClick={() => setDrawerView((v) => (v === "details" ? null : "details"))}
@@ -4612,7 +4625,7 @@ function ChatWorkspace({
           ) : null}
         </header>
 
-        {(remoteScreenShares.length > 0 || (isPresenting && localScreenTrack)) ? (
+        {CHAT_CALLS_ENABLED && (remoteScreenShares.length > 0 || (isPresenting && localScreenTrack)) ? (
           <ScreenShareStage
             remoteShares={remoteScreenShares}
             activeShareKey={activeScreenShareKey}
@@ -4969,7 +4982,7 @@ function ChatWorkspace({
         />
       ) : null}
 
-      {drawerView ? (
+      {drawerView && (CHAT_CALLS_ENABLED || drawerView !== "calendar") ? (
         <ChatContextDrawer
           view={drawerView}
           onClose={() => setDrawerView(null)}
@@ -5015,7 +5028,7 @@ function ChatWorkspace({
         </div>
       ) : null}
 
-      {showPrejoin ? (
+      {CHAT_CALLS_ENABLED && showPrejoin ? (
         <div className="absolute inset-0 z-40 grid place-items-center bg-slate-950/65 px-4 backdrop-blur-sm">
           <div className="w-full max-w-lg rounded-2xl border border-[#33405d] bg-[#0f162a] p-5 shadow-2xl">
             <div className="flex items-center justify-between">
@@ -5099,7 +5112,7 @@ function ChatWorkspace({
         </div>
       ) : null}
 
-      {activeCall && !(ringDismissedRoomId === activeCall.id && activeRoomId !== activeCall.id && !shouldForceActiveCallVisibility) ? (
+      {CHAT_CALLS_ENABLED && activeCall && !(ringDismissedRoomId === activeCall.id && activeRoomId !== activeCall.id && !shouldForceActiveCallVisibility) ? (
         <div className="pointer-events-none absolute bottom-24 right-6 z-40">
           <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-emerald-400/50 bg-emerald-500/15 px-3 py-2 shadow-[0_10px_30px_rgba(16,185,129,0.25)] backdrop-blur">
             <span className="inline-flex h-2.5 w-2.5 animate-pulse rounded-full bg-emerald-400" />
@@ -6238,6 +6251,7 @@ function ChatContextDrawer({
               checked={preferences?.user.desktop_sound ?? true}
               onChange={async (checked) => savePreference({ desktop_sound: checked })}
             />
+            {CHAT_CALLS_ENABLED ? (
             <div className="rounded-lg border border-[#33405d] bg-[#121a30] px-3 py-2">
               <div className="mb-1 flex items-center justify-between">
                 <span className="text-sm text-slate-200">Ringtone volume</span>
@@ -6253,6 +6267,7 @@ function ChatContextDrawer({
                 className="w-full accent-indigo-500"
               />
             </div>
+            ) : null}
             <ToggleRow
               label="Email digest"
               checked={preferences?.user.email_digest ?? false}
@@ -6261,7 +6276,7 @@ function ChatContextDrawer({
           </div>
         ) : null}
 
-        {view === "calendar" ? (
+        {CHAT_CALLS_ENABLED && view === "calendar" ? (
           <div className="space-y-3 text-sm text-slate-200">
             <div className="rounded-xl border border-[#33405d] bg-[#121a30] p-3">
               <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Schedule call</p>
