@@ -24,6 +24,7 @@ import styles from "./chat-v2.module.css";
 import {
   Bell,
   CalendarDays,
+  Check,
   ChevronDown,
   ChevronLeft,
   Clock3,
@@ -36,6 +37,7 @@ import {
   Image as ImageIcon,
   ImageOff,
   Info,
+  LogOut,
   Maximize2,
   MessageSquare,
   Minimize2,
@@ -53,11 +55,12 @@ import {
   Send,
   Smile,
   Star,
+  Trash2,
   Users,
   X,
 } from "lucide-react";
 
-type Member = { user_id: number; full_name: string; email: string };
+type Member = { user_id: number; full_name: string; email: string; last_read_at?: string | null };
 type Conversation = {
   id: number;
   name: string | null;
@@ -283,10 +286,50 @@ function convLabel(conv: Conversation, currentUserId: number | null): string {
   const safeMembers = Array.isArray(conv.members) ? conv.members : [];
   if (conv.name) return conv.name;
   if (conv.type === "direct") {
-    const other = safeMembers.find((m) => m.user_id !== currentUserId);
+    if (!currentUserId || Number(currentUserId) <= 0) return "Direct message";
+    const other = safeMembers.find((m) => Number(m.user_id) !== Number(currentUserId));
     return other?.full_name ?? "Direct message";
   }
   return safeMembers.map((m) => m.full_name.split(" ")[0]).join(", ") || "Group chat";
+}
+
+function formatIncomingNotificationTitle(
+  conv: Conversation,
+  senderName: string | null | undefined,
+  currentUserId: number | null
+): string {
+  const cleanSender = String(senderName || "").trim();
+  const validSender =
+    cleanSender && cleanSender !== "Unknown" && cleanSender !== "Team member" && cleanSender !== "You"
+      ? cleanSender
+      : "";
+  if (conv.type === "group") {
+    const groupTitle = conv.name?.trim() || convLabel(conv, currentUserId);
+    return validSender ? `${groupTitle} · ${validSender}` : groupTitle;
+  }
+  return validSender || convLabel(conv, currentUserId);
+}
+
+function getSeenByMembers(
+  message: Message,
+  members: Member[],
+  currentUserId: number | null
+): string[] {
+  if (!currentUserId || Number(currentUserId) <= 0) return [];
+  if (Number(message.sender_id) !== Number(currentUserId)) return [];
+  if (message.is_system || message.deleted_at || message.id <= 0) return [];
+  const msgMs = new Date(message.created_at).getTime();
+  if (!Number.isFinite(msgMs)) return [];
+  const seen: string[] = [];
+  for (const m of members) {
+    if (Number(m.user_id) === Number(currentUserId)) continue;
+    if (!m.last_read_at) continue;
+    const readMs = new Date(m.last_read_at).getTime();
+    if (Number.isFinite(readMs) && readMs >= msgMs) {
+      seen.push(m.full_name);
+    }
+  }
+  return seen;
 }
 
 function normalizeConversation(conv: ConversationLike): Conversation {
@@ -318,6 +361,7 @@ function normalizeConversation(conv: ConversationLike): Conversation {
           user_id: Number(m.user_id ?? 0),
           full_name: String(m.full_name ?? "Unknown user"),
           email: String(m.email ?? ""),
+          last_read_at: (m as Member).last_read_at ? String((m as Member).last_read_at) : null,
         }))
       : [],
   };
@@ -1070,6 +1114,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
   }, [unreadTotal, desktopFullscreenFit]);
 
   useEffect(() => {
+    if (!currentUserId || Number(currentUserId) <= 0) return;
     const next = new Map<number, { unread: number; lastMessageId: number }>();
     let notificationCandidate: Conversation | null = null;
     for (const conv of conversations) {
@@ -1077,7 +1122,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
       const unread = Number(conv.unread_count ?? 0);
       next.set(conv.id, { unread, lastMessageId });
       const previous = globalUnreadSnapshotRef.current.get(conv.id);
-      const isIncoming = Number(conv.last_message?.sender_id ?? 0) !== Number(currentUserId ?? 0);
+      const isIncoming = Number(conv.last_message?.sender_id ?? 0) > 0 && Number(conv.last_message?.sender_id ?? 0) !== Number(currentUserId);
       const conversationMuted = Boolean(globalPrefData?.conversations?.find((pref) => pref.conversation_id === conv.id)?.muted);
       if (
         previous &&
@@ -1102,7 +1147,11 @@ function ChatContent({ standalone }: { standalone: boolean }) {
       ) {
         lastGlobalDesktopNotifiedRef.current = latestMessageId;
         void sendChatDesktopNotification({
-          title: convLabel(notificationCandidate, currentUserId),
+          title: formatIncomingNotificationTitle(
+            notificationCandidate,
+            notificationCandidate.last_message?.sender_name,
+            currentUserId
+          ),
           body: notificationCandidate.last_message?.content?.slice(0, 140) || "New message",
           tag: `chat-sidebar-msg-${notificationCandidate.id}-${latestMessageId}`,
           conversationId: notificationCandidate.id,
@@ -1433,6 +1482,12 @@ function ChatContent({ standalone }: { standalone: boolean }) {
               }}
               onMutateConversations={queueConversationRefresh}
               onPatchConversation={patchConversationSidebar}
+              onConversationRemoved={(message) => {
+                goBackToList();
+                setActiveConvId(null);
+                queueConversationRefresh(0);
+                setToast({ message, tone: "success" });
+              }}
               onToast={(message, tone = "success") => setToast({ message, tone })}
             />
           ) : (
@@ -1582,6 +1637,7 @@ function ChatWorkspace({
   onRegisterBackHandler,
   onMutateConversations,
   onPatchConversation,
+  onConversationRemoved,
   onToast,
 }: {
   conversation: Conversation;
@@ -1594,10 +1650,42 @@ function ChatWorkspace({
   onRegisterBackHandler: (handler: (() => boolean) | null) => void;
   onMutateConversations: (delayMs?: number) => void;
   onPatchConversation: (patch: ConversationSidebarPatch) => void;
+  onConversationRemoved: (message: string) => void;
   onToast: (message: string, tone?: ToastTone) => void;
 }) {
   const liveKitPrimary = true;
   const safeConversationMembers = Array.isArray(conversation.members) ? conversation.members : [];
+  const isChatAdmin = String(currentUserRole || "").toLowerCase() === "admin";
+  const canDeleteGroup =
+    conversation.type === "group" &&
+    (Number(conversation.created_by || 0) === Number(currentUserId || 0) || isChatAdmin);
+  const handleLeaveGroup = useCallback(async () => {
+    if (conversation.type !== "group") return;
+    if (typeof window !== "undefined" && !window.confirm(`Leave "${conversation.name || "this group"}"?`)) return;
+    try {
+      await apiFetchJson(`/api/chat/conversations/${conversation.id}/members`, { method: "DELETE" });
+      onConversationRemoved("Left the group.");
+    } catch (error) {
+      const msg = error instanceof ApiError ? error.message : "Unable to leave group.";
+      onToast(msg, "error");
+    }
+  }, [conversation.id, conversation.name, conversation.type, onConversationRemoved, onToast]);
+  const handleDeleteGroup = useCallback(async () => {
+    if (conversation.type !== "group") return;
+    if (
+      typeof window !== "undefined" &&
+      !window.confirm(`Delete "${conversation.name || "this group"}" for everyone? This cannot be undone.`)
+    ) {
+      return;
+    }
+    try {
+      await apiFetchJson(`/api/chat/conversations/${conversation.id}`, { method: "DELETE" });
+      onConversationRemoved("Group deleted.");
+    } catch (error) {
+      const msg = error instanceof ApiError ? error.message : "Unable to delete group.";
+      onToast(msg, "error");
+    }
+  }, [conversation.id, conversation.name, conversation.type, onConversationRemoved, onToast]);
   const [messageInput, setMessageInput] = useState("");
   const [showEmoji, setShowEmoji] = useState(false);
   const [showGif, setShowGif] = useState(false);
@@ -2011,6 +2099,7 @@ function ChatWorkspace({
   }, []);
 
   useEffect(() => {
+    if (!currentUserId || Number(currentUserId) <= 0) return;
     const latestId = messages[messages.length - 1]?.id || 0;
     const previous = lastSeenMessageIdRef.current;
     if (latestId <= previous) return;
@@ -2018,7 +2107,7 @@ function ChatWorkspace({
       prefData?.conversations?.find((pref) => pref.conversation_id === conversation.id)?.muted,
     );
     const latestMessage = messages[messages.length - 1];
-    const isIncoming = Number(latestMessage?.sender_id || 0) !== Number(currentUserId || 0);
+    const isIncoming = Number(latestMessage?.sender_id || 0) > 0 && Number(latestMessage?.sender_id || 0) !== Number(currentUserId);
     if (previous > 0 && prefData?.user?.desktop_sound && !conversationMuted && isIncoming) {
       playTone("message", 120, Math.max(0.4, ringVolume * 0.6));
     }
@@ -2032,7 +2121,7 @@ function ChatWorkspace({
             ? `Sent ${latestMessage.attachment_type === "image" ? "an image" : latestMessage.attachment_name}`
             : "New message");
         void sendChatDesktopNotification({
-          title: convLabel(conversation, currentUserId),
+          title: formatIncomingNotificationTitle(conversation, latestMessage?.sender_name, currentUserId),
           body: bodyText,
           tag: `chat-msg-${conversation.id}-${latestMessageId}`,
           conversationId: conversation.id,
@@ -4351,6 +4440,32 @@ function ChatWorkspace({
                       <Users className="h-4 w-4 text-[var(--chat-muted)]" />
                       Chat details
                     </button>
+                    {conversation.type === "group" ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowWorkspaceAndroidMenu(false);
+                          void handleLeaveGroup();
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-amber-300 transition hover:bg-amber-500/10"
+                      >
+                        <LogOut className="h-4 w-4" />
+                        Leave group
+                      </button>
+                    ) : null}
+                    {canDeleteGroup ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowWorkspaceAndroidMenu(false);
+                          void handleDeleteGroup();
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-rose-300 transition hover:bg-rose-500/15"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                        Delete group
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       onClick={() => {
@@ -4568,15 +4683,18 @@ function ChatWorkspace({
                 <MessageBubble
                   key={item.message.id}
                   message={item.message}
-                  isMe={item.message.sender_id === currentUserId}
+                  isMe={Number(item.message.sender_id) === Number(currentUserId)}
+                  isAdmin={isChatAdmin}
+                  seenByNames={getSeenByMembers(item.message, safeConversationMembers, currentUserId)}
                   currentUserId={currentUserId}
                   showSender={item.showSender}
                   onOpenProfile={onOpenProfile}
                   onOpenThread={() => setThreadParent(item.message)}
                   onMutateMessages={() => {
                     void mutateMessages();
-                    onMutateConversations();
+                    onMutateConversations(0);
                   }}
+                  onToast={onToast}
                 />
               )
             )}
@@ -4881,6 +4999,10 @@ function ChatWorkspace({
           }}
           ringVolume={ringVolume}
           onRingVolumeChange={setRingVolume}
+          conversationType={conversation.type}
+          canDeleteGroup={canDeleteGroup}
+          onLeaveGroup={() => void handleLeaveGroup()}
+          onDeleteGroup={() => void handleDeleteGroup()}
           onToast={onToast}
         />
       ) : null}
@@ -5448,24 +5570,33 @@ function ChatImageAttachment({
 function MessageBubble({
   message,
   isMe,
+  isAdmin = false,
+  seenByNames = [],
   currentUserId,
   showSender,
   onOpenProfile,
   onOpenThread,
   onMutateMessages,
+  onToast,
 }: {
   message: Message;
   isMe: boolean;
+  isAdmin?: boolean;
+  seenByNames?: string[];
   currentUserId: number | null;
   showSender: boolean;
   onOpenProfile: (userId: number, name: string) => void;
   onOpenThread: () => void;
   onMutateMessages: () => void;
+  onToast?: (message: string, tone?: ToastTone) => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editInput, setEditInput] = useState(message.content || "");
+  const isDeleted = Boolean(message.deleted_at) || message.content === "[message deleted]";
+  const canManage = (isMe || isAdmin) && !message.is_system && !isDeleted && message.id > 0;
+  const showReceipt = isMe && !message.is_system && !isDeleted && message.id > 0;
 
   async function addReaction(emoji: string) {
     try {
@@ -5497,15 +5628,46 @@ function MessageBubble({
       });
       setEditing(false);
       onMutateMessages();
-    } catch {}
+    } catch (error) {
+      const msg = error instanceof ApiError ? error.message : "Failed to edit message.";
+      onToast?.(msg, "error");
+    }
   }
 
   async function deleteMessage() {
+    if (typeof window !== "undefined" && !window.confirm("Delete this message?")) return;
     try {
       await apiFetchJson(`/api/chat/messages/${message.id}`, { method: "DELETE" });
       onMutateMessages();
-    } catch {}
+      onToast?.("Message deleted.", "success");
+    } catch (error) {
+      const msg = error instanceof ApiError ? error.message : "Failed to delete message.";
+      onToast?.(msg, "error");
+    }
   }
+
+  const receiptBadge = showReceipt ? (
+    seenByNames.length > 0 ? (
+      <span
+        className="inline-flex items-center gap-0.5 text-[#3b82f6]"
+        title={`Seen by ${seenByNames.join(", ")}`}
+        aria-label={`Seen by ${seenByNames.join(", ")}`}
+      >
+        <Eye className="h-3.5 w-3.5" />
+        {seenByNames.length > 1 ? (
+          <span className="text-[10px] font-semibold">{seenByNames.length}</span>
+        ) : null}
+      </span>
+    ) : (
+      <span
+        className="inline-flex items-center text-[var(--chat-soft)]"
+        title="Sent"
+        aria-label="Sent"
+      >
+        <Check className="h-3 w-3" />
+      </span>
+    )
+  ) : null;
 
   return (
     <div
@@ -5531,6 +5693,13 @@ function MessageBubble({
         </div>
       ) : null}
       <div
+        onClick={(e) => {
+          if (isDeleted || editing) return;
+          if ((e.target as HTMLElement).closest("a, button, textarea, input")) return;
+          if (typeof window !== "undefined" && window.innerWidth < 768) {
+            setActionsOpen((prev) => !prev);
+          }
+        }}
         className={`${CHAT_UI_V2_ENABLED ? styles.messageContent : "max-w-[76%]"} ${
           CHAT_UI_V2_ENABLED && isMe ? `${styles.messageContentOwn} ${styles.ownMessage}` : ""
         }`}
@@ -5548,78 +5717,84 @@ function MessageBubble({
                 {message.sender_name}
               </button>
             )}
-            <span className={CHAT_UI_V2_ENABLED ? styles.messageMeta : "text-[10px] text-slate-400"}>{formatTime(message.created_at)}</span>
+            <span className={`inline-flex items-center gap-1 ${CHAT_UI_V2_ENABLED ? styles.messageMeta : "text-[10px] text-slate-400"}`}>
+              {formatTime(message.created_at)}
+              {receiptBadge}
+            </span>
           </div>
         ) : null}
-        {message.attachment_url && isImageAttachment(message) ? (
-          <ChatImageAttachment
-            url={message.attachment_url}
-            name={message.attachment_name}
-            size={message.attachment_size}
-            isMe={isMe}
-          />
-        ) : null}
-        {message.attachment_url && message.attachment_type === "file" ? (
-          <div className="mt-1 flex w-full max-w-full items-center gap-2 overflow-hidden rounded-2xl border border-[var(--chat-border)] bg-[var(--chat-surface-soft)] px-3 py-2 text-[var(--chat-text)]">
-            <a
-              href={buildChatAttachmentUrl(message.attachment_url, message.attachment_name, false)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex min-w-0 flex-1 items-center gap-2"
-            >
-              <FileBadge name={message.attachment_name || ""} />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-xs font-medium text-[var(--chat-text)]">{message.attachment_name || "Attachment"}</p>
-                <p className="text-[10px] text-[var(--chat-muted)]">{formatFileSize(message.attachment_size)}</p>
+        {isDeleted ? (
+          <div className="mt-1 rounded-2xl border border-[#27272a] bg-[#121214] px-3.5 py-2 text-xs italic text-[#71717a]">
+            This message was deleted
+          </div>
+        ) : (
+          <>
+            {message.attachment_url && isImageAttachment(message) ? (
+              <ChatImageAttachment
+                url={message.attachment_url}
+                name={message.attachment_name}
+                size={message.attachment_size}
+                isMe={isMe}
+              />
+            ) : null}
+            {message.attachment_url && message.attachment_type === "file" ? (
+              <div className="mt-1 flex w-full max-w-full items-center gap-2 overflow-hidden rounded-2xl border border-[var(--chat-border)] bg-[var(--chat-surface-soft)] px-3 py-2 text-[var(--chat-text)]">
+                <a
+                  href={buildChatAttachmentUrl(message.attachment_url, message.attachment_name, false)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex min-w-0 flex-1 items-center gap-2"
+                >
+                  <FileBadge name={message.attachment_name || ""} />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-medium text-[var(--chat-text)]">{message.attachment_name || "Attachment"}</p>
+                    <p className="text-[10px] text-[var(--chat-muted)]">{formatFileSize(message.attachment_size)}</p>
+                  </div>
+                </a>
+                <a
+                  href={buildChatAttachmentUrl(message.attachment_url, message.attachment_name, true)}
+                  download={message.attachment_name || undefined}
+                  className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-[var(--chat-border)] bg-[var(--chat-surface)] text-[var(--chat-muted)] transition hover:border-[var(--chat-primary)] hover:text-[var(--chat-primary)]"
+                  title={`Download ${message.attachment_name || "file"}`}
+                  aria-label={`Download ${message.attachment_name || "file"}`}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                </a>
               </div>
-            </a>
-            <a
-              href={buildChatAttachmentUrl(message.attachment_url, message.attachment_name, true)}
-              download={message.attachment_name || undefined}
-              className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-[var(--chat-border)] bg-[var(--chat-surface)] text-[var(--chat-muted)] transition hover:border-[var(--chat-primary)] hover:text-[var(--chat-primary)]"
-              title={`Download ${message.attachment_name || "file"}`}
-              aria-label={`Download ${message.attachment_name || "file"}`}
-            >
-              <Download className="h-3.5 w-3.5" />
-            </a>
-          </div>
-        ) : null}
-        {message.content ? (
-          <div
-            onClick={() => {
-              if (!editing && typeof window !== "undefined" && window.innerWidth < 768) {
-                setActionsOpen((prev) => !prev);
-              }
-            }}
-            className={CHAT_UI_V2_ENABLED ? styles.messageBody : `mt-1 rounded-2xl px-3.5 py-2.5 text-sm leading-5 ${isMe ? "bg-indigo-600 text-white" : "border border-slate-700 bg-slate-800 text-slate-100"}`}
-          >
-            {editing ? (
-              <div className="space-y-2">
-                <textarea
-                  rows={2}
-                  value={editInput}
-                  onChange={(e) => setEditInput(e.target.value)}
-                  className="w-full resize-none rounded border border-[var(--chat-border-strong)] bg-[var(--chat-surface)] px-2 py-1 text-xs text-[var(--chat-text)]"
-                />
-                <div className="flex items-center gap-2">
-                  <button type="button" onClick={saveEdit} className="rounded bg-[var(--chat-primary)] px-2 py-1 text-[11px] font-medium text-white">
-                    Save
-                  </button>
-                  <button type="button" onClick={() => setEditing(false)} className="rounded border border-[var(--chat-border)] px-2 py-1 text-[11px] font-medium text-[var(--chat-text)]">
-                    Cancel
-                  </button>
-                </div>
+            ) : null}
+            {message.content ? (
+              <div
+                className={CHAT_UI_V2_ENABLED ? styles.messageBody : `mt-1 rounded-2xl px-3.5 py-2.5 text-sm leading-5 ${isMe ? "bg-indigo-600 text-white" : "border border-slate-700 bg-slate-800 text-slate-100"}`}
+              >
+                {editing ? (
+                  <div className="space-y-2">
+                    <textarea
+                      rows={2}
+                      value={editInput}
+                      onChange={(e) => setEditInput(e.target.value)}
+                      className="w-full resize-none rounded border border-[var(--chat-border-strong)] bg-[var(--chat-surface)] px-2 py-1 text-xs text-[var(--chat-text)]"
+                    />
+                    <div className="flex items-center gap-2">
+                      <button type="button" onClick={saveEdit} className="rounded bg-[var(--chat-primary)] px-2 py-1 text-[11px] font-medium text-white">
+                        Save
+                      </button>
+                      <button type="button" onClick={() => setEditing(false)} className="rounded border border-[var(--chat-border)] px-2 py-1 text-[11px] font-medium text-[var(--chat-text)]">
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <span className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                      {renderMessageWithMentions(message.content, message.mentions)}
+                    </span>
+                    {message.edited_at ? <span className="ml-1 text-[11px] text-[var(--chat-soft)]">(edited)</span> : null}
+                  </>
+                )}
               </div>
-            ) : (
-              <>
-                <span className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                  {renderMessageWithMentions(message.content, message.mentions)}
-                </span>
-                {message.edited_at ? <span className="ml-1 text-[11px] text-[var(--chat-soft)]">(edited)</span> : null}
-              </>
-            )}
-          </div>
-        ) : null}
+            ) : null}
+          </>
+        )}
         {message.reactions && message.reactions.length > 0 ? (
           <div className={`mt-1 flex flex-wrap gap-1 ${isMe ? "justify-end" : ""}`}>
             {message.reactions.map((reaction) => (
@@ -5639,56 +5814,75 @@ function MessageBubble({
             ))}
           </div>
         ) : null}
-        {!showSender ? <span className={`mt-0.5 inline-block ${CHAT_UI_V2_ENABLED ? styles.messageMeta : "text-[10px] text-slate-400"}`}>{formatTime(message.created_at)}</span> : null}
+        {!showSender ? (
+          <span className={`mt-0.5 inline-flex items-center gap-1 ${CHAT_UI_V2_ENABLED ? styles.messageMeta : "text-[10px] text-slate-400"}`}>
+            {formatTime(message.created_at)}
+            {receiptBadge}
+          </span>
+        ) : null}
         {message.thread_reply_count ? (
           <button type="button" onClick={onOpenThread} className="mt-1 block text-xs font-semibold text-[var(--chat-primary)] hover:underline">
             {message.thread_reply_count} thread repl{message.thread_reply_count === 1 ? "y" : "ies"}
           </button>
         ) : null}
-        <div className={CHAT_UI_V2_ENABLED ? styles.messageToolbar : "mt-1 flex gap-2 text-[10px] text-slate-400"} aria-label="Message actions">
-          <button type="button" onClick={() => addReaction("👍")} aria-label="React with thumbs up">👍</button>
-          <button type="button" onClick={onOpenThread}>Reply</button>
-          <button type="button" onClick={async () => { if (message.content) await navigator.clipboard?.writeText(message.content); }} aria-label="Copy message">Copy</button>
-          <button type="button" onClick={() => setMenuOpen((v) => !v)} aria-label="More message actions">•••</button>
-        </div>
-        {menuOpen ? (
-          <div className={`mt-1 inline-flex rounded border border-[#3a4660] bg-[#0f1629] shadow-sm ${isMe ? "self-end" : ""}`}>
-            <button
-              type="button"
-              onClick={() => {
-                setEditing(true);
-                setMenuOpen(false);
-              }}
-              className="px-2 py-1 text-[11px] text-slate-200 hover:bg-[#1a233a]"
-            >
-              Edit
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                setMenuOpen(false);
-                await deleteMessage();
-              }}
-              className="border-l border-[#3a4660] px-2 py-1 text-[11px] text-rose-300 hover:bg-rose-500/15"
-            >
-              Delete
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                setMenuOpen(false);
-                await apiFetchJson(`/api/chat/conversations/${message.conversation_id}/pin`, {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ message_id: message.id }),
-                });
-                onMutateMessages();
-              }}
-              className="border-l border-[#3a4660] px-2 py-1 text-[11px] text-amber-300 hover:bg-amber-500/15"
-            >
-              Pin
-            </button>
-          </div>
+        {!isDeleted && !message.is_system ? (
+          <>
+            <div className={CHAT_UI_V2_ENABLED ? styles.messageToolbar : "mt-1 flex gap-2 text-[10px] text-slate-400"} aria-label="Message actions">
+              <button type="button" onClick={() => addReaction("👍")} aria-label="React with thumbs up">👍</button>
+              <button type="button" onClick={onOpenThread}>Reply</button>
+              <button type="button" onClick={async () => { if (message.content) await navigator.clipboard?.writeText(message.content); }} aria-label="Copy message">Copy</button>
+              <button type="button" onClick={() => setMenuOpen((v) => !v)} aria-label="More message actions">•••</button>
+            </div>
+            {menuOpen ? (
+              <div className={`mt-1 inline-flex rounded-lg border border-[#27272a] bg-[#121214] shadow-lg ${isMe ? "self-end" : ""}`}>
+                {canManage && message.content ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditing(true);
+                      setMenuOpen(false);
+                    }}
+                    className="px-2.5 py-1.5 text-[11px] font-medium text-[#fafafa] hover:bg-[#1e1e24]"
+                  >
+                    Edit
+                  </button>
+                ) : null}
+                {canManage ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setMenuOpen(false);
+                      await deleteMessage();
+                    }}
+                    className="inline-flex items-center gap-1 border-l border-[#27272a] px-2.5 py-1.5 text-[11px] font-medium text-rose-300 hover:bg-rose-500/15"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    Delete
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setMenuOpen(false);
+                    try {
+                      await apiFetchJson(`/api/chat/conversations/${message.conversation_id}/pin`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ message_id: message.id }),
+                      });
+                      onMutateMessages();
+                    } catch (error) {
+                      const msg = error instanceof ApiError ? error.message : "Failed to pin message.";
+                      onToast?.(msg, "error");
+                    }
+                  }}
+                  className="border-l border-[#27272a] px-2.5 py-1.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/15"
+                >
+                  Pin
+                </button>
+              </div>
+            ) : null}
+          </>
         ) : null}
       </div>
     </div>
@@ -5711,6 +5905,10 @@ function ChatContextDrawer({
   onPreferencesSaved,
   ringVolume,
   onRingVolumeChange,
+  conversationType,
+  canDeleteGroup,
+  onLeaveGroup,
+  onDeleteGroup,
   onToast,
 }: {
   view: DrawerView;
@@ -5731,6 +5929,10 @@ function ChatContextDrawer({
   onPreferencesSaved: () => void;
   ringVolume: number;
   onRingVolumeChange: (next: number) => void;
+  conversationType: "direct" | "group";
+  canDeleteGroup: boolean;
+  onLeaveGroup: () => void;
+  onDeleteGroup: () => void;
   onToast: (message: string, tone?: ToastTone) => void;
 }) {
   const conversationPreference = preferences?.conversations.find((pref) => pref.conversation_id === conversationId);
@@ -5967,6 +6169,29 @@ function ChatContextDrawer({
                 ))}
               </div>
             </div>
+            {conversationType === "group" ? (
+              <div className="space-y-2 rounded-xl border border-[#27272a] bg-[#121214] p-3">
+                <p className="text-xs font-semibold uppercase tracking-wide text-[#a1a1aa]">Group actions</p>
+                <button
+                  type="button"
+                  onClick={onLeaveGroup}
+                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Leave group
+                </button>
+                {canDeleteGroup ? (
+                  <button
+                    type="button"
+                    onClick={onDeleteGroup}
+                    className="flex w-full items-center justify-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/25"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete group
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         ) : null}
 

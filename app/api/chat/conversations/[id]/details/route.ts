@@ -27,7 +27,7 @@ export async function GET(_request: Request, { params }: { params: { id: string 
     if (!convRes.rowCount) return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
 
     const membersRes = await query(
-      `SELECT u.id AS user_id, u.full_name, u.email
+      `SELECT u.id AS user_id, u.full_name, u.email, cm.last_read_at
        FROM conversation_members cm
        JOIN users u ON u.id = cm.user_id
        WHERE cm.conversation_id = $1
