@@ -130,19 +130,24 @@ export default function EmployeeDocumentsPage() {
   const policies = policiesSwr.data?.policies || [];
 
   async function savePolicy() {
+    if (!policiesSwr.data || policiesSwr.error) return;
     setBusy(true);
     try {
-      const next = [
-        ...policies,
-        {
-          category: policyCategory,
-          department: null,
-          employment_type: null,
-          is_mandatory: policyMandatory,
-          expiry_days: policyExpiryDays ? Number(policyExpiryDays) : null,
-          is_active: true,
-        },
-      ];
+      const rule = {
+        category: policyCategory,
+        department: null,
+        employment_type: null,
+        is_mandatory: policyMandatory,
+        expiry_days: policyExpiryDays ? Number(policyExpiryDays) : null,
+        is_active: true,
+      };
+      const existingIdx = policies.findIndex(
+        (p) => p.category === rule.category && !p.department && !p.employment_type,
+      );
+      const next =
+        existingIdx >= 0
+          ? policies.map((p, i) => (i === existingIdx ? { ...p, ...rule } : p))
+          : [...policies, rule];
       const response = await apiFetchJson<OperationFeedback>("/api/hrms/documents/policies", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -259,10 +264,33 @@ export default function EmployeeDocumentsPage() {
               <input type="checkbox" checked={policyMandatory} onChange={(e) => setPolicyMandatory(e.target.checked)} />
               Mandatory
             </label>
-            <button type="button" className={UI.secondaryButton + " py-2 text-sm"} onClick={() => void savePolicy()} disabled={busy}>
-              Add policy rule
+            <button type="button" className={UI.secondaryButton + " py-2 text-sm"} onClick={() => void savePolicy()} disabled={busy || !policiesSwr.data || Boolean(policiesSwr.error)}>
+              Save policy rule
             </button>
           </div>
+          {policiesSwr.error ? (
+            <p role="alert" className="mt-2 text-xs text-rose-700">
+              Unable to load existing policies. Retry before editing.{" "}
+              <button type="button" className="underline" onClick={() => void policiesSwr.mutate()}>Retry</button>
+            </p>
+          ) : policies.length > 0 ? (
+            <ul className="mt-3 divide-y divide-[var(--ats-border)] rounded-lg border border-[var(--ats-border)] text-xs">
+              {policies.map((p, i) => (
+                <li key={`${p.category}-${p.department || ""}-${p.employment_type || ""}-${i}`} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                  <span>
+                    <strong className="uppercase">{p.category}</strong>
+                    {p.is_mandatory ? " · Mandatory" : " · Optional"}
+                    {p.expiry_days != null ? ` · Expires in ${p.expiry_days}d` : ""}
+                    {!p.is_active ? " · Inactive" : ""}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : policiesSwr.data ? (
+            <p className="mt-2 text-xs text-[var(--ats-text-muted)]">No policy rules configured yet.</p>
+          ) : (
+            <p className="mt-2 text-xs text-[var(--ats-text-muted)]">Loading policies…</p>
+          )}
         </section>
 
         <section className={UI.card + " mt-4 p-4 sm:p-5"}>

@@ -40,7 +40,7 @@ export default function PayrollBatch() {
     "/api/hrms/ctc",
     dashboardFetcher,
   );
-  const { data: batch, mutate } = useSWR<{
+  const { data: batch, error: batchError, mutate } = useSWR<{
     items: {
       id: number;
       employee_id: number;
@@ -52,7 +52,12 @@ export default function PayrollBatch() {
   }>(
     batchId ? "/api/hrms/payroll/batches?id=" + batchId : null,
     dashboardFetcher,
-    { refreshInterval: batchId ? 3000 : 0 },
+    {
+      refreshInterval: (latest) =>
+        batchId && (!latest || latest.items?.some((i) => i.status === "queued" || i.status === "processing"))
+          ? 3000
+          : 0,
+    },
   );
   const history = useSWR<{
     batches: {

@@ -169,14 +169,16 @@ function StandardJobsView() {
             <button type="button" onClick={() => void mutate()} className={UI.secondaryButton + " py-2 text-xs"}>
               Refresh
             </button>
-            <button
-              type="button"
-              onClick={() => setOpen(true)}
-              className={UI.primaryButton + " py-2 text-sm"}
-            >
-              <Plus className="h-4 w-4" />
-              Add job
-            </button>
+            {canManageJobs ? (
+              <button
+                type="button"
+                onClick={() => setOpen(true)}
+                className={UI.primaryButton + " py-2 text-sm"}
+              >
+                <Plus className="h-4 w-4" />
+                Add job
+              </button>
+            ) : null}
           </div>
         }
         toolbar={<CareersHubCard />}

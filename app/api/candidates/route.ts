@@ -175,6 +175,7 @@ export async function GET(request: Request) {
         c.location,
         c.resume_url,
         c.skills,
+        c.domain_tags,
         c.notice_period,
         c.current_salary,
         c.expected_salary,
@@ -204,7 +205,7 @@ export async function GET(request: Request) {
       ${whereSql}
       GROUP BY
         c.id, c.full_name, c.email, c.phone, c.created_at, c.linkedin_url, c.website_url, c.location, c.resume_url,
-        c.skills, c.notice_period, c.current_salary, c.expected_salary, c.experience_summary, c.source, c.created_at
+        c.skills, c.domain_tags, c.notice_period, c.current_salary, c.expected_salary, c.experience_summary, c.source, c.created_at
       ORDER BY c.created_at DESC NULLS LAST, c.id DESC
       ${limitSql}
       `,

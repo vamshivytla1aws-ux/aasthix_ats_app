@@ -184,6 +184,7 @@ export async function GET(
         c.location,
         c.location_source,
         c.skills,
+        c.domain_tags,
         c.notice_period,
         c.current_salary,
         c.expected_salary,

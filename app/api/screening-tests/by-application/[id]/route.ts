@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { requirePermission } from "@/lib/rbac";
 import { query } from "@/lib/db";
+import { applicationAccessPredicate, hasJobTeamTable } from "@/lib/applicationVisibility";
+import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,8 +12,9 @@ export async function GET(_request: Request, { params }: { params: { id: string 
     const auth = await requirePermission("pipeline.view");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
     const user = auth.access;
-    const applicationId = Number(params.id);
-    if (!Number.isFinite(applicationId)) return NextResponse.json({ error: "Invalid application id" }, { status: 400 });
+    const applicationId = parsePositiveInt(params.id);
+    if (!applicationId) return NextResponse.json({ error: "Invalid application id" }, { status: 400 });
+    const hasTeam = await hasJobTeamTable();
 
     const result = await query(
       `
@@ -29,7 +32,7 @@ export async function GET(_request: Request, { params }: { params: { id: string 
       FROM screening_tests st
       JOIN applications a ON a.id = st.application_id
       WHERE st.application_id = $1
-        AND a.created_by_user_id = $2
+        AND ${applicationAccessPredicate("a", "$2", hasTeam)}
       ORDER BY st.created_at DESC, st.id DESC
       LIMIT 1
       `,

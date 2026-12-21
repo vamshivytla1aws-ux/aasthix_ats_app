@@ -957,6 +957,13 @@ function CandidateProfilePageContent() {
             <div className="mt-1 flex flex-wrap gap-1">
               <span className={chipClass}>{c.status}</span>
               {c.stage ? <span className={chipClass}>{c.stage}</span> : null}
+              {Array.isArray((c as any).domain_tags)
+                ? (c as any).domain_tags.map((tag: string) => (
+                    <span key={tag} className={chipClass}>
+                      {tag}
+                    </span>
+                  ))
+                : null}
             </div>
           </div>
           {canManageCandidate ? (

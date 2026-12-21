@@ -19,13 +19,17 @@ import DashboardAttendanceCard from "@/components/attendance/DashboardAttendance
 import DashboardWorklist from "@/components/DashboardWorklist";
 import HrAssistantPanel from "@/components/hrAssistant/HrAssistantPanel";
 import { DASHBOARD_V2_ENABLED, INTELLIGENCE_V3_ENABLED, PERSONALIZATION_V2_ENABLED } from "@/lib/featureFlags";
+import { useAuthSession } from "@/lib/useAuthSession";
 
 type Stage = "Applied" | "Screening" | "Screening Failed" | "Interview" | "Selected" | "Rejected";
 const STAGES: Stage[] = ["Applied", "Screening", "Screening Failed", "Interview", "Selected", "Rejected"];
 
-type Job = { id: number; status?: string | null };
-type Candidate = { id: number };
-type Application = { id: number; stage: Stage };
+type DashboardSummaryPayload = {
+  jobs: { open: number; closed: number; allowed: boolean };
+  candidates: { total: number; allowed: boolean };
+  applications: { total: number; per_stage: Record<string, number>; conversion_rate: number; allowed: boolean };
+  partial_errors: string[];
+};
 type InterviewAlert = {
   id: number;
   type: "ongoing" | "upcoming";
@@ -78,9 +82,8 @@ function formatDateTime(value: string | null) {
 }
 
 export default function DashboardPage() {
-  const [jobs, setJobs] = useState<Job[]>([]);
-  const [candidates, setCandidates] = useState<Candidate[]>([]);
-  const [applications, setApplications] = useState<Application[]>([]);
+  const { data: sessionData } = useAuthSession();
+  const [summary, setSummary] = useState<DashboardSummaryPayload | null>(null);
   const [alerts, setAlerts] = useState<InterviewAlert[]>([]);
   const [sla, setSla] = useState<{
     stale_in_stage_over_days: number;
@@ -90,8 +93,9 @@ export default function DashboardPage() {
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [role, setRole] = useState<string>("user");
-  const [permissions, setPermissions] = useState<Record<string, boolean>>({});
+  const [partialError, setPartialError] = useState<string | null>(null);
+  const role = String(sessionData?.user?.role || "user").toLowerCase();
+  const permissions = useMemo(() => sessionData?.permissions ?? {}, [sessionData?.permissions]);
   const [widgetOrder, setWidgetOrder] = useState<string[]>([]);
   const [activePreset, setActivePreset] = useState<"admin" | "recruiter" | "employee" | "custom">("custom");
   const [intelligenceSummary, setIntelligenceSummary] = useState<any>(null);
@@ -99,11 +103,10 @@ export default function DashboardPage() {
   async function load() {
     setLoading(true);
     setError(null);
+    setPartialError(null);
     try {
-      const [jobsResult, candidatesResult, applicationsResult, slaResult] = await Promise.allSettled([
-        apiFetchJson<Job[]>("/api/jobs"),
-        apiFetchJson<Candidate[]>("/api/candidates"),
-        apiFetchJson<Application[]>("/api/applications"),
+      const [summaryResult, slaResult] = await Promise.allSettled([
+        apiFetchJson<DashboardSummaryPayload>("/api/dashboard/summary"),
         apiFetchJson<{
           stale_in_stage_over_days: number;
           stale_days_threshold: number;
@@ -111,12 +114,19 @@ export default function DashboardPage() {
           interview_stale_hours_threshold: number;
         }>("/api/dashboard/sla"),
       ]);
-      if (jobsResult.status === "fulfilled") setJobs(jobsResult.value);
-      if (candidatesResult.status === "fulfilled") setCandidates(candidatesResult.value);
-      if (applicationsResult.status === "fulfilled") setApplications(applicationsResult.value);
-      if (slaResult.status === "fulfilled") setSla(slaResult.value);
-      const failedCoreRequests = [jobsResult, candidatesResult, applicationsResult].filter((result) => result.status === "rejected");
-      if (failedCoreRequests.length === 3) setError("Dashboard data is temporarily unavailable. Refresh to try again.");
+      if (summaryResult.status === "fulfilled") {
+        setSummary(summaryResult.value);
+        if (summaryResult.value.partial_errors?.length) {
+          setPartialError("Some metrics could not be loaded: " + summaryResult.value.partial_errors.join(", ") + ".");
+        }
+      } else {
+        setError("Dashboard data is temporarily unavailable. Refresh to try again.");
+      }
+      if (slaResult.status === "fulfilled") {
+        setSla(slaResult.value);
+      } else if (summaryResult.status === "fulfilled") {
+        setPartialError((prev) => (prev ? prev + " SLA telemetry unavailable." : "SLA telemetry is temporarily unavailable."));
+      }
     } catch (err: any) {
       setError(err.message || "Something went wrong");
     } finally {
@@ -136,12 +146,6 @@ export default function DashboardPage() {
   useEffect(() => {
     void load();
     void loadAlerts();
-    apiFetchJson<{ user?: { role?: string }; permissions?: Record<string, boolean> }>("/api/auth/me")
-      .then((data) => {
-        setRole(String(data.user?.role || "user").toLowerCase());
-        setPermissions(data.permissions ?? {});
-      })
-      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -158,18 +162,18 @@ export default function DashboardPage() {
       Selected: 0,
       Rejected: 0,
     };
-    for (const a of applications) {
-      if (STAGES.includes(a.stage)) counts[a.stage] += 1;
+    const raw = summary?.applications?.per_stage;
+    if (raw) {
+      for (const s of STAGES) counts[s] = Number(raw[s] || 0);
     }
     return counts;
-  }, [applications]);
+  }, [summary]);
 
-  const openJobs = useMemo(
-    () => jobs.filter((j) => (j.status || "Open").toLowerCase() === "open").length,
-    [jobs]
-  );
-  const closedJobs = jobs.filter(job => job.status?.toLowerCase() === "closed").length;
-  const conversionRate = applications.length ? Math.round((perStage.Selected / applications.length) * 100) : 0;
+  const openJobs = summary?.jobs?.open ?? 0;
+  const closedJobs = summary?.jobs?.closed ?? 0;
+  const totalCandidates = summary?.candidates?.total ?? 0;
+  const totalApplications = summary?.applications?.total ?? 0;
+  const conversionRate = summary?.applications?.conversion_rate ?? 0;
   const interviewLoad = perStage.Interview;
   const alertSummary = useMemo(() => {
     const ongoing = alerts.filter((a) => a.type === "ongoing").length;
@@ -197,7 +201,7 @@ export default function DashboardPage() {
 
   const presetLayouts = useMemo(
     () => ({
-      admin: ["kpi", "risk", "pipeline", "actions", "assistant", "attendance"],
+      admin: ["kpi", "risk", "risk_heatmap", "pipeline", "actions", "assistant", "attendance"],
       recruiter: ["kpi", "pipeline", "actions", "risk", "assistant", "attendance"],
       employee: ["attendance", "actions", "assistant", "kpi"],
     }),
@@ -259,8 +263,8 @@ export default function DashboardPage() {
     kpi: (
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
         {permissions["jobs.view"] && <MetricCard title="Open jobs" href="/jobs?status=Open" value={openJobs} detail={`Current status · ${closedJobs} closed roles`} icon={<BriefcaseBusiness className="h-6 w-6" />} />}
-        {permissions["candidates.view"] && <MetricCard title="Candidate pool" href="/candidates" value={candidates.length} detail="All candidate records" icon={<UsersRound className="h-6 w-6" />} />}
-        {permissions["pipeline.view"] && <MetricCard title="Interview stage" href="/pipeline?stage=Interview" value={interviewLoad} detail="Current stage" icon={<Clock3 className="h-6 w-6" />} />}
+        {permissions["candidates.view"] && <MetricCard title="Candidate pool" href="/candidates" value={totalCandidates} detail="All candidate records" icon={<UsersRound className="h-6 w-6" />} />}
+        {permissions["pipeline.view"] && <MetricCard title="Interview stage" href="/pipeline?stage=Interview" value={interviewLoad} detail={`${alertSummary.upcoming} upcoming · ${alertSummary.ongoing} live`} icon={<Clock3 className="h-6 w-6" />} />}
         <MetricCard title="Operational risk" value={riskCount} detail="Stale pipeline items and overdue interview actions" icon={<ShieldAlert className="h-6 w-6" />} />
       </div>
     ),
@@ -304,6 +308,22 @@ export default function DashboardPage() {
           ) : (
             <div className="rounded-2xl border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] p-4 text-sm text-[var(--ats-text-muted)]">SLA telemetry is not available right now.</div>
           )}
+          <div className="rounded-2xl border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] p-4">
+            <div className="text-sm font-semibold text-[var(--ats-text)]">Interview alerts</div>
+            <div className="mt-2 space-y-2">
+              {alerts.length === 0 ? (
+                <div className="text-sm text-[var(--ats-text-muted)]">No interview alerts at the moment.</div>
+              ) : (
+                alerts.slice(0, 4).map((alert) => (
+                  <div key={alert.id} className="rounded-xl border border-[var(--ats-border-subtle)] bg-[var(--ats-bg-elevated)] px-3 py-2">
+                    <div className="text-sm font-semibold text-[var(--ats-text)]">{alert.candidate_full_name}</div>
+                    <div className="text-xs text-[var(--ats-text-muted)]">{alert.message}</div>
+                    <div className="mt-1 text-[11px] text-[var(--ats-text-soft)]">{formatDateTime(alert.interview_datetime)}</div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
         </div>
       </section>
     ),
@@ -361,6 +381,7 @@ export default function DashboardPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {DASHBOARD_V2_ENABLED ? (
               <div className="inline-flex items-center gap-1 rounded-xl border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] p-1">
                 <button
                   type="button"
@@ -384,6 +405,7 @@ export default function DashboardPage() {
                   Employee preset
                 </button>
               </div>
+              ) : null}
               <button onClick={() => void load()} className={UI.primaryButton + " py-2 text-sm"}>
                 Refresh workspace
               </button>
@@ -391,7 +413,8 @@ export default function DashboardPage() {
           </div>
         </section>
 
-        {error ? <div className="text-sm text-[var(--ats-danger)]">{error}</div> : null}
+        {error ? <div role="alert" className="text-sm text-[var(--ats-danger)]">{error}</div> : null}
+        {partialError && !error ? <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">{partialError}</div> : null}
 
         {loading ? (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
@@ -420,8 +443,8 @@ export default function DashboardPage() {
               />
               <MetricCard
                 title="Candidate pool"
-                value={candidates.length}
-                detail={`${applications.length} active application records`}
+                value={totalCandidates}
+                detail={`${totalApplications} active application records`}
                 icon={<UsersRound className="h-6 w-6" />}
               />
               <MetricCard
@@ -466,7 +489,7 @@ export default function DashboardPage() {
                         <div
                           className="h-full rounded-full bg-[linear-gradient(90deg,var(--ats-primary),var(--ats-accent))]"
                           style={{
-                            width: `${applications.length ? Math.max(8, Math.round((perStage[s] / applications.length) * 100)) : 8}%`,
+                            width: `${totalApplications ? Math.max(8, Math.round((perStage[s] / totalApplications) * 100)) : 8}%`,
                           }}
                         />
                       </div>

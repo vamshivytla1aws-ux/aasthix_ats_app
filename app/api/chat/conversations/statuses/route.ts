@@ -15,7 +15,7 @@ export async function GET() {
 
     const convs = await query(
       `
-      SELECT c.id
+      SELECT c.id, c.type
       FROM conversations c
       JOIN conversation_members cm ON cm.conversation_id = c.id
       WHERE cm.user_id = $1
@@ -24,6 +24,10 @@ export async function GET() {
     );
     const ids = convs.rows.map((r: any) => Number(r.id)).filter((id: number) => Number.isFinite(id));
     if (!ids.length) return NextResponse.json({ statuses: [] });
+    const directIds = convs.rows
+      .filter((r: any) => String(r.type || "").toLowerCase() !== "group")
+      .map((r: any) => Number(r.id))
+      .filter((id: number) => Number.isFinite(id));
 
     const nowWindow = await query(
       `
@@ -51,8 +55,22 @@ export async function GET() {
       [ids],
     );
 
-    const pref = await query(`SELECT manual_presence FROM chat_user_preferences WHERE user_id = $1 LIMIT 1`, [access.user_id]);
-    const manualBusy = String((pref.rows[0] as { manual_presence?: string } | undefined)?.manual_presence || "available") === "busy";
+    const peerBusyMap = new Map<number, boolean>();
+    if (directIds.length > 0) {
+      const peerPrefs = await query(
+        `SELECT cm.conversation_id, p.manual_presence
+         FROM conversation_members cm
+         JOIN chat_user_preferences p ON p.user_id = cm.user_id
+         WHERE cm.conversation_id = ANY($1::bigint[])
+           AND cm.user_id <> $2`,
+        [directIds, access.user_id],
+      );
+      for (const row of peerPrefs.rows as Array<{ conversation_id: number; manual_presence?: string }>) {
+        if (String(row.manual_presence || "available") === "busy") {
+          peerBusyMap.set(Number(row.conversation_id), true);
+        }
+      }
+    }
 
     const msgMap = new Map<number, number>();
     for (const row of latestMsgs.rows as Array<{ conversation_id: number; last_at: string }>) {
@@ -79,7 +97,7 @@ export async function GET() {
       if (ev?.presenting) kind = "presenting";
       else if (ev?.inCall) kind = "in_call";
       else if (ev?.inMeeting) kind = "in_meeting";
-      else if (manualBusy) kind = "busy";
+      else if (peerBusyMap.get(conversationId)) kind = "busy";
       else {
         const lastAt = msgMap.get(conversationId) || 0;
         if (Date.now() - lastAt <= 5 * 60_000) kind = "active_now";

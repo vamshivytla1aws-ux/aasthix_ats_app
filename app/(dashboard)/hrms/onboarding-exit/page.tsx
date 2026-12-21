@@ -254,7 +254,7 @@ export default function OnboardingExitPage() {
                 {rows.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="px-2 py-4 text-center text-[var(--ats-text-muted)]">
-                      No workflows found.
+                      {workflowsSwr.error ? "Unable to load workflows." : !workflowsSwr.data ? "Loading workflows…" : "No workflows found."}
                     </td>
                   </tr>
                 ) : null}

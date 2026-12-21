@@ -64,10 +64,13 @@ export const DASHBOARD_DOMAIN_NAV: DashboardDomainNav[] = [
 const WORKFORCE_SELF_SERVICE_ITEMS: DashboardNavItem[] = [
   { id: "hrms-home", label: "HRMS Home", href: "/hrms", permissionKey: "leave.view_self" },
   { id: "my-profile", label: "My Profile", href: "/hrms/my-profile", permissionKey: "employee_directory.view_self" },
-  { id: "salary", label: "Pay", href: "/salary", permissionKey: "salary.view" },
+  { id: "my-documents", label: "My Documents", href: "/hrms/my-documents", permissionKey: "documents.view_self" },
+  { id: "my-onboarding", label: "My Onboarding & Exit", href: "/hrms/my-records#onboarding", permissionKey: "onboarding_exit.view_self" },
+  { id: "my-performance", label: "My Performance", href: "/hrms/my-records#performance", permissionKey: "performance.view_self" },
+  { id: "salary", label: "Salary", href: "/salary", permissionKey: "salary.view" },
   { id: "leave", label: "Leave", href: "/leave", permissionKey: "leave.view_self" },
   { id: "attendance", label: "Attendance", href: "/attendance", permissionKey: "attendance.view_self" },
-  { id: "team-calendar", label: "Leave Calendar", href: "/team-calendar", permissionKey: "team_calendar.view" },
+  { id: "team-calendar", label: "Team Calendar", href: "/team-calendar", permissionKey: "team_calendar.view" },
   { id: "timesheet", label: "Timesheet", href: "/timesheet", permissionKey: "timesheet.view_self" },
 ];
 
@@ -151,7 +154,7 @@ export function isDashboardNavHrefActive(pathname: string, href: string): boolea
   if (href === "/admin/permissions") return pathname.startsWith("/admin/");
   if (href === "/analytics") return pathname === "/analytics" || pathname.startsWith("/usage");
   if (href === "/finance") return pathname === "/finance" || pathname.startsWith("/finance/");
-  if (href === "/chat") return pathname === "/chat" || pathname.startsWith("/notes");
+  if (href === "/chat") return pathname === "/chat" || pathname.startsWith("/chat/");
   if (href === "/attendance") return pathname === "/attendance" || pathname.startsWith("/timesheet");
   if (href === "/hrms") {
     return (

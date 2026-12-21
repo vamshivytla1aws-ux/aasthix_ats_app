@@ -112,7 +112,7 @@ type Insights = {
 
 function noAiDecisionBadgeClass(d: string | null | undefined): string {
   const s = (d || "").toLowerCase();
-  if (s === "proceed") return "bg-emerald-100 text-emerald-900";
+  if (s === "proceed" || s.startsWith("proceed")) return "bg-emerald-100 text-emerald-900";
   if (s === "hold") return "bg-amber-100 text-amber-900";
   if (s === "reject") return "bg-rose-100 text-rose-900";
   return "bg-slate-100 text-slate-700";

@@ -108,7 +108,7 @@ export async function PUT(request: Request, { params }: { params: { id: string }
            DO UPDATE SET
              asked = EXCLUDED.asked,
              notes = EXCLUDED.notes,
-             rating = COALESCE(EXCLUDED.rating, application_interview_question_feedback.rating),
+             rating = EXCLUDED.rating,
              updated_at = NOW()`,
           [appId, questionId, asked, notes, rating]
         );

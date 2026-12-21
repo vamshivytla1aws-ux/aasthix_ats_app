@@ -372,9 +372,12 @@
 .page :global(.text-rose-100), .page :global(.text-rose-200), .page :global(.text-rose-300) { color: var(--chat-danger) !important; }
 .page :global(.shadow-2xl), .page :global(.shadow-xl) { box-shadow: 0 24px 70px -36px rgb(16 42 46 / 0.42) !important; }
 
+@media (max-width: 1360px) {
+  .contextPanel, .threadPanel { position: absolute; inset: 0 0 0 auto; z-index: 30; width: min(390px, 92vw); }
+}
+
 @media (max-width: 1024px) {
   .sidebar { width: 292px; flex-basis: 292px; }
-  .contextPanel, .threadPanel { position: absolute; inset: 0 0 0 auto; z-index: 30; width: min(390px, 92vw); }
 }
 
 @media (max-width: 767px) {

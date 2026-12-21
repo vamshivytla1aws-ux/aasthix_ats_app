@@ -70,24 +70,28 @@ export default function EmployeeDirectoryPage() {
   const [importRows, setImportRows] = React.useState<EmployeeImportRowResult[]>([]);
   const [importSummary, setImportSummary] = React.useState<{ valid: number; invalid: number; conflict: number } | null>(null);
 
-  const employeesUrl = React.useMemo(() => {
+  const employeesFilterQuery = React.useMemo(() => {
     const sp = new URLSearchParams();
     if (q.trim()) sp.set("q", q.trim());
     if (statusFilter !== "all") sp.set("status", statusFilter);
     if (departmentFilter !== "all") sp.set("department", departmentFilter);
-    return `/api/hrms/employees?${sp.toString()}`;
+    return sp.toString();
   }, [q, statusFilter, departmentFilter]);
+  const employeesUrl = `/api/hrms/employees${employeesFilterQuery ? `?${employeesFilterQuery}` : ""}`;
   const { data, error: employeesError, mutate } = useSWR<{ employees: Employee[] }>(employeesUrl, dashboardFetcher, { revalidateOnFocus: false });
+  const { data: allEmployeesData } = useSWR<{ employees: Employee[] }>("/api/hrms/employees", dashboardFetcher, { revalidateOnFocus: false });
 
   const employees = React.useMemo(() => data?.employees ?? [], [data?.employees]);
   const departmentOptions = React.useMemo(() => {
     const set = new Set<string>();
-    for (const row of employees) {
+    const source = allEmployeesData?.employees ?? employees;
+    for (const row of source) {
       const v = String(row.department || "").trim();
       if (v) set.add(v);
     }
+    if (departmentFilter !== "all" && departmentFilter.trim()) set.add(departmentFilter.trim());
     return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [employees]);
+  }, [allEmployeesData?.employees, employees, departmentFilter]);
 
   function resetForm() {
     setSaveFeedback(null);
@@ -283,7 +287,7 @@ export default function EmployeeDirectoryPage() {
         {canManage && <section className={UI.card + " mt-4 p-4 sm:p-5"}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base font-semibold text-[var(--ats-text)]">Bulk import (CSV)</h2>
-            <a className={UI.secondaryButton + " py-2 text-sm"} href={`/api/hrms/employees/export-csv?q=${encodeURIComponent(q)}`}>
+            <a className={UI.secondaryButton + " py-2 text-sm"} href={`/api/hrms/employees/export-csv${employeesFilterQuery ? `?${employeesFilterQuery}` : ""}`}>
               Export directory CSV
             </a>
           </div>

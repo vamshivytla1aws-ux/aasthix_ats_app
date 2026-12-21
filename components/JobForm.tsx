@@ -53,7 +53,7 @@ export default function JobForm({
   const [title, setTitle] = useState("");
   const [company, setCompany] = useState("");
   const [location, setLocation] = useState("");
-  const [status, setStatus] = useState<"Open" | "Closed">("Open");
+  const [status, setStatus] = useState<string>("Open");
   const [description, setDescription] = useState("");
   const [vendorId, setVendorId] = useState<string>("");
   const [openPositions, setOpenPositions] = useState("1");
@@ -77,7 +77,7 @@ export default function JobForm({
       setTitle(initialJob.title || "");
       setCompany(initialJob.company || "");
       setLocation(initialJob.location || "");
-      setStatus((initialJob.status as "Open" | "Closed") || "Open");
+      setStatus(initialJob.status || "Open");
       setDescription(initialJob.description || "");
       setVendorId(initialJob.vendor_id ? String(initialJob.vendor_id) : "");
       setOpenPositions(String(initialJob.open_positions ?? 1));
@@ -337,7 +337,7 @@ export default function JobForm({
           sort_order: q.sort_order,
         }))
         .filter((q) => q.question.length > 0);
-      if (validQuestions.length > 0) {
+      if (mode === "edit" || validQuestions.length > 0) {
         await apiFetchJson(`/api/jobs/${created.id}/interview-questions`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
@@ -538,8 +538,12 @@ export default function JobForm({
                 </div>
                 <div>
                   <label className={UI.label}>Status</label>
-                  <select className={UI.select} value={status} onChange={(e) => setStatus(e.target.value as any)}>
+                  <select className={UI.select} value={status} onChange={(e) => setStatus(e.target.value)}>
+                    <option value="Draft">Draft</option>
+                    <option value="Pending Approval">Pending Approval</option>
                     <option value="Open">Open</option>
+                    <option value="On Hold">On Hold</option>
+                    <option value="Filled">Filled</option>
                     <option value="Closed">Closed</option>
                   </select>
                 </div>

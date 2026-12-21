@@ -202,7 +202,7 @@ export default function DataTable({
         else if (searchScope === "location") matchesSearch = loc.includes(q);
         else if (searchScope === "company") matchesSearch = company.includes(q);
         else if (searchScope === "jobTitle") matchesSearch = jobTitle.includes(q);
-        else matchesSearch = name.includes(q) || email.includes(q) || phone.includes(q) || loc.includes(q) || company.includes(q) || jobTitle.includes(q);
+        else matchesSearch = name.includes(q) || email.includes(q) || phone.includes(q) || loc.includes(q) || company.includes(q) || jobTitle.includes(q) || skills.some((s) => s.includes(q));
       }
       const matchesLocation = !location || (c.location || "") === location;
       const matchesStatus = status === "All" || st === normalize(status);

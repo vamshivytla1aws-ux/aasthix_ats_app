@@ -9,12 +9,12 @@ type Workflow = { id: number; user_id: number; workflow_type: string; status: st
 type Goal = { id: number; employee_id: number; title: string; description: string };
 type Review = { id: number; employee_id: number; cycle_name: string; rating: number | null; status: string; recommendation: string | null };
 export default function MyRecordsPage() {
-  const { data: me } = useSWR<{ user: { id: number }; permissions: Record<string, boolean> }>("/api/auth/me", dashboardFetcher);
+  const { data: me, error: meError } = useSWR<{ user: { id: number }; permissions: Record<string, boolean> }>("/api/auth/me", dashboardFetcher);
   const permissions = me?.permissions || {};
   const { data: onboarding, error: onboardingError } = useSWR<{ workflows: Workflow[] }>(permissions["onboarding_exit.view_self"] ? "/api/hrms/onboarding-exit" : null, dashboardFetcher);
   const { data: performance, error: performanceError } = useSWR<{ goals: Goal[]; reviews: Review[] }>(permissions["performance.view_self"] ? "/api/hrms/performance" : null, dashboardFetcher);
   return <ModulePageFrame title="My HR Records" subtitle="Your joining checklists, goals and review history.">
-    {!me ? <p>Loading your access…</p> : !permissions["onboarding_exit.view_self"] && !permissions["performance.view_self"] ? <p>Your account does not have access to these records. Contact HR.</p> : null}
+    {meError ? <p role="alert">Unable to load your access. Please refresh and try again.</p> : !me ? <p>Loading your access…</p> : !permissions["onboarding_exit.view_self"] && !permissions["performance.view_self"] ? <p>Your account does not have access to these records. Contact HR.</p> : null}
     {permissions["onboarding_exit.view_self"] && <section id="onboarding" className={UI.card + " p-5 mb-5"}>
       <h2 className="font-semibold">My Onboarding & Exit</h2>
       {onboardingError ? <p role="alert" className="mt-3">Unable to load your checklists.</p> : !onboarding ? <p className="mt-3">Loading…</p> : onboarding.workflows.filter(row => row.user_id === me?.user.id).map(row => <div key={row.id} className="mt-4 border-t pt-3">

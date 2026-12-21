@@ -13,9 +13,12 @@ import AgreementExpiryCell from "@/components/AgreementExpiryCell";
 import FilterDrawer from "@/components/enterprise/FilterDrawer";
 import Toast from "@/components/Toast";
 import { SlidersHorizontal } from "lucide-react";
+import { useAuthSession } from "@/lib/useAuthSession";
 
 export default function ClientsPage() {
   const router = useRouter();
+  const { data: sessionData } = useAuthSession();
+  const canManageClients = sessionData?.permissions?.["vendors.manage"] === true;
   const { data: allClients = [], error: swrError, isLoading, mutate } = useSWR<ClientRow[]>("/api/clients");
   const [search, setSearch] = useState("");
   const [renewal, setRenewal] = useState("");
@@ -30,7 +33,10 @@ export default function ClientsPage() {
   const [filterDrawer, setFilterDrawer] = useState(false);
   const [toast, setToast] = useState<{ message: string; variant: "success" | "error" } | null>(null);
 
-  async function onDelete(id: number) {
+  async function onDelete(id: number, name?: string) {
+    if (typeof window !== "undefined" && !window.confirm(`Delete client "${name || `#${id}`}"?`)) {
+      return;
+    }
     try {
       await apiFetchJson(`/api/clients/${id}`, { method: "DELETE" });
       void mutate((prev) => (prev ? prev.filter((x) => x.id !== id) : prev), { revalidate: true });
@@ -72,7 +78,14 @@ export default function ClientsPage() {
           )
         }
         actions={
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search clients or contacts…"
+              className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-900 shadow-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20"
+            />
             <button type="button" onClick={() => setFilterDrawer(true)} className={UI.secondaryButton + " py-2 text-xs"}>
               <SlidersHorizontal className="h-3.5 w-3.5" />
               Filters
@@ -80,9 +93,11 @@ export default function ClientsPage() {
             <button type="button" onClick={() => void mutate()} className={UI.secondaryButton + " py-2 text-xs"}>
               Refresh
             </button>
-            <button className={UI.primaryButton + " py-2 text-sm"} onClick={() => { setEditing(null); setOpen(true); }}>
-              Add client
-            </button>
+            {canManageClients ? (
+              <button className={UI.primaryButton + " py-2 text-sm"} onClick={() => { setEditing(null); setOpen(true); }}>
+                Add client
+              </button>
+            ) : null}
           </div>
         }
       >
@@ -193,22 +208,26 @@ export default function ClientsPage() {
                           ariaLabel={`Actions for ${c.name}`}
                           items={[
                             { type: "link", label: "View profile", href: `/clients/${c.id}` },
-                            {
-                              type: "button",
-                              label: "Edit",
-                              onClick: () => {
-                                setEditing(c);
-                                setOpen(true);
-                              },
-                            },
-                            {
-                              type: "button",
-                              label: "Delete",
-                              danger: true,
-                              onClick: () => {
-                                void onDelete(c.id);
-                              },
-                            },
+                            ...(canManageClients
+                              ? [
+                                  {
+                                    type: "button" as const,
+                                    label: "Edit",
+                                    onClick: () => {
+                                      setEditing(c);
+                                      setOpen(true);
+                                    },
+                                  },
+                                  {
+                                    type: "button" as const,
+                                    label: "Delete",
+                                    danger: true,
+                                    onClick: () => {
+                                      void onDelete(c.id, c.name);
+                                    },
+                                  },
+                                ]
+                              : []),
                           ]}
                         />
                       </td>

@@ -703,6 +703,7 @@ export function JobList({
                     <td className={rowCellClass} onClick={(e) => e.stopPropagation()}>
                       <div className="relative z-20 flex flex-wrap items-center gap-2">
                         <StatusBadge status={job.status || "Open"} />
+                        {canManageJobs ? (
                         <select
                           value={normalizeRequisitionStep(job.status)}
                           onChange={async (e) => {
@@ -731,6 +732,7 @@ export function JobList({
                             </option>
                           ))}
                         </select>
+                        ) : null}
                       </div>
                     </td>
                   ) : null}

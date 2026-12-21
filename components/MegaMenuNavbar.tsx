@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   ChevronDown, LogOut, Settings, Shield, User, Keyboard,
@@ -37,11 +37,13 @@ const ADMIN_LINKS = [
 
 export default function MegaMenuNavbar() {
   const pathname = usePathname();
+  const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const { data: sessionData, isLoading: sessionLoading } = useAuthSession();
   const userName = sessionData?.user?.full_name || null;
@@ -68,15 +70,61 @@ export default function MegaMenuNavbar() {
   }, [moreOpen, quickOpen, profileOpen]);
 
   useEffect(() => {
-    if (!mobileOpen) return;
+    if (!mobileOpen && !moreOpen && !quickOpen && !profileOpen && !shortcutsOpen) return;
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         setMobileOpen(false);
+        setMoreOpen(false);
+        setUsageOpen(false);
+        setQuickOpen(false);
+        setProfileOpen(false);
+        setShortcutsOpen(false);
       }
     }
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [mobileOpen]);
+  }, [mobileOpen, moreOpen, quickOpen, profileOpen, shortcutsOpen]);
+
+  useEffect(() => {
+    let awaitingGo = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const targets: Record<string, string> = {
+      h: "/dashboard",
+      j: "/jobs",
+      c: "/candidates",
+      p: "/pipeline",
+      m: "/chat",
+    };
+    function isEditable(el: EventTarget | null) {
+      if (!(el instanceof HTMLElement)) return false;
+      const tag = el.tagName.toLowerCase();
+      return tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable;
+    }
+    function onGoKey(event: KeyboardEvent) {
+      if (event.metaKey || event.ctrlKey || event.altKey || isEditable(event.target)) return;
+      const key = event.key.toLowerCase();
+      if (awaitingGo) {
+        awaitingGo = false;
+        if (timer) { clearTimeout(timer); timer = null; }
+        const dest = targets[key];
+        if (dest) {
+          event.preventDefault();
+          router.push(dest);
+        }
+        return;
+      }
+      if (key === "g") {
+        awaitingGo = true;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => { awaitingGo = false; timer = null; }, 1200);
+      }
+    }
+    document.addEventListener("keydown", onGoKey);
+    return () => {
+      document.removeEventListener("keydown", onGoKey);
+      if (timer) clearTimeout(timer);
+    };
+  }, [router]);
 
   useEffect(() => {
     setMobileOpen(false);
@@ -84,6 +132,7 @@ export default function MegaMenuNavbar() {
     setUsageOpen(false);
     setQuickOpen(false);
     setProfileOpen(false);
+    setShortcutsOpen(false);
   }, [pathname]);
 
   useEffect(() => {
@@ -118,7 +167,7 @@ export default function MegaMenuNavbar() {
     [permissions]
   );
   const canAdministerWorkspace = permissions["access_control.manage"] === true;
-  const canViewUsage = permissions["analytics.view"] === true;
+  const canViewUsage = role === "admin" || role === "workspace_owner";
   const domainMoreVisible = useMemo(() => {
     const activeDomain = getDomainForPath(pathname);
     return getDashboardDomainItemsForRole(activeDomain, role, permissions);
@@ -339,7 +388,7 @@ export default function MegaMenuNavbar() {
                         <ProfileMenuItem
                           icon={<Keyboard className="h-4 w-4" />}
                           label="Keyboard Shortcuts"
-                          onClick={() => { setProfileOpen(false); showShortcutsToast(); }}
+                          onClick={() => { setProfileOpen(false); setShortcutsOpen(true); }}
                         />
                         <ProfileMenuItem
                           icon={<HelpCircle className="h-4 w-4" />}
@@ -358,7 +407,7 @@ export default function MegaMenuNavbar() {
                           className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-red-600 transition hover:bg-red-50 disabled:opacity-50 dark:text-red-400 dark:hover:bg-red-950/30"
                         >
                           <LogOut className="h-4 w-4" />
-                          {loading ? "Signing outâ€¦" : "Sign Out"}
+                          {loading ? "Signing out…" : "Sign Out"}
                         </button>
                       </div>
                     </div>
@@ -569,6 +618,13 @@ export default function MegaMenuNavbar() {
                       </Link>
                     ))
                   : null}
+                <Link
+                  href="/settings"
+                  className="block rounded-lg px-3 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 dark:text-slate-100 dark:hover:bg-slate-800"
+                  onClick={() => setMobileOpen(false)}
+                >
+                  Settings
+                </Link>
               </nav>
               <div className="mobile-safe-bottom border-t border-slate-100 p-4 dark:border-slate-700 sm:pb-4">
                 <form method="POST" action="/api/auth/logout">
@@ -586,6 +642,34 @@ export default function MegaMenuNavbar() {
           </>
         )}
       </AnimatePresence>
+      {shortcutsOpen ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Keyboard shortcuts"
+          className="fixed bottom-6 right-6 z-[9999] w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+        >
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-sm font-bold text-slate-900 dark:text-slate-100">Keyboard Shortcuts</span>
+            <button
+              type="button"
+              onClick={() => setShortcutsOpen(false)}
+              className="rounded px-2 py-0.5 text-xs font-medium text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              Close
+            </button>
+          </div>
+          <div className="space-y-1 text-xs text-slate-600 dark:text-slate-400">
+            <div className="flex justify-between"><span>Global Search</span><kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">/</kbd></div>
+            <div className="flex justify-between"><span>Navigate Home</span><kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">G H</kbd></div>
+            <div className="flex justify-between"><span>Go to Jobs</span><kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">G J</kbd></div>
+            <div className="flex justify-between"><span>Go to Candidates</span><kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">G C</kbd></div>
+            <div className="flex justify-between"><span>Go to Pipeline</span><kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">G P</kbd></div>
+            <div className="flex justify-between"><span>Go to Chat</span><kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">G M</kbd></div>
+            <div className="flex justify-between"><span>Close / Dismiss</span><kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">Esc</kbd></div>
+          </div>
+        </div>
+      ) : null}
     </header>
   );
 }
@@ -618,23 +702,5 @@ function ProfileMenuItem({
   );
 }
 
-function showShortcutsToast() {
-  const el = document.createElement("div");
-  el.className = "fixed bottom-6 right-6 z-[9999] max-w-sm rounded-xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-900 animate-in fade-in slide-in-from-bottom-4";
-  el.innerHTML = `
-    <div class="mb-2 text-sm font-bold text-slate-900 dark:text-slate-100">Keyboard Shortcuts</div>
-    <div class="space-y-1 text-xs text-slate-600 dark:text-slate-400">
-      <div class="flex justify-between"><span>Global Search</span><kbd class="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">/</kbd></div>
-      <div class="flex justify-between"><span>Navigate Home</span><kbd class="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">G H</kbd></div>
-      <div class="flex justify-between"><span>Go to Jobs</span><kbd class="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">G J</kbd></div>
-      <div class="flex justify-between"><span>Go to Candidates</span><kbd class="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">G C</kbd></div>
-      <div class="flex justify-between"><span>Go to Pipeline</span><kbd class="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">G P</kbd></div>
-      <div class="flex justify-between"><span>Go to Chat</span><kbd class="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">G M</kbd></div>
-      <div class="flex justify-between"><span>Close / Dismiss</span><kbd class="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">Esc</kbd></div>
-    </div>
-  `;
-  document.body.appendChild(el);
-  setTimeout(() => { el.style.opacity = "0"; el.style.transition = "opacity 300ms"; }, 5000);
-  setTimeout(() => el.remove(), 5400);
-}
+
 

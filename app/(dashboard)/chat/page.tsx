@@ -651,17 +651,16 @@ function getCallClientKind() {
   return "web";
 }
 
+const tabCallSessionIds = new Map<number, string>();
 function getStableCallSessionId(roomId: number) {
-  const key = `ats_chat_call_session_${roomId}`;
-  const fallback = `s-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
-  if (typeof window === "undefined") return fallback;
-  const existing = window.sessionStorage.getItem(key);
+  const existing = tabCallSessionIds.get(roomId);
   if (existing) return existing;
+  const fallback = `s-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
   const next =
     typeof crypto !== "undefined" && "randomUUID" in crypto
       ? `s-${crypto.randomUUID()}`
       : fallback;
-  window.sessionStorage.setItem(key, next);
+  tabCallSessionIds.set(roomId, next);
   return next;
 }
 
@@ -1127,6 +1126,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
       const conversationMuted = Boolean(globalPrefData?.conversations?.find((pref) => pref.conversation_id === conv.id)?.muted);
       if (
         previous &&
+        conv.id !== activeConvId &&
         unread > previous.unread &&
         lastMessageId > previous.lastMessageId &&
         isIncoming &&
@@ -1162,7 +1162,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
     }
 
     globalUnreadSnapshotRef.current = next;
-  }, [conversations, currentUserId, globalPrefData, ringVolume]);
+  }, [conversations, currentUserId, globalPrefData, ringVolume, activeConvId]);
 
   return (
       <div className={CHAT_UI_V2_ENABLED ? styles.page : undefined} data-chat-theme={chatTheme}>
@@ -1479,6 +1479,8 @@ function ChatContent({ standalone }: { standalone: boolean }) {
               currentUserRole={currentUserRole}
               initialRoomId={queryRoomId}
               isAndroidApp={isAndroidApp}
+              statusKind={statusMap.get(activeConversation.id) || "none"}
+              onSelectConversation={setActiveConvId}
               onBack={goBackToList}
               onOpenProfile={(userId, name) => setProfileTarget({ userId, name })}
               onRegisterBackHandler={(handler) => {
@@ -1636,6 +1638,8 @@ function ChatWorkspace({
   currentUserRole,
   initialRoomId,
   isAndroidApp,
+  statusKind = "none",
+  onSelectConversation,
   onBack,
   onOpenProfile,
   onRegisterBackHandler,
@@ -1649,6 +1653,8 @@ function ChatWorkspace({
   currentUserRole: string;
   initialRoomId: number | null;
   isAndroidApp: boolean;
+  statusKind?: string;
+  onSelectConversation: (conversationId: number) => void;
   onBack: () => void;
   onOpenProfile: (userId: number, name: string) => void;
   onRegisterBackHandler: (handler: (() => boolean) | null) => void;
@@ -1891,12 +1897,41 @@ function ChatWorkspace({
 
   // SSE is the primary transport; polling is only a bounded recovery path.
   const messageRefreshInterval = threadParent ? 15_000 : 30_000;
-  const { data: messageData, mutate: mutateMessages } = useSWR<{ messages: Message[] }>(
+  const { data: messageData, mutate: mutateMessages } = useSWR<{ messages: Message[]; has_more?: boolean }>(
     `/api/chat/conversations/${conversation.id}/messages?limit=100`,
     dashboardFetcher,
     { refreshInterval: messageRefreshInterval, revalidateOnMount: true, refreshWhenHidden: true }
   );
-  const messages = useMemo(() => messageData?.messages ?? [], [messageData]);
+  const [olderMessages, setOlderMessages] = useState<Message[]>([]);
+  const [olderHasMore, setOlderHasMore] = useState<boolean | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const messages = useMemo(() => {
+    const latest = messageData?.messages ?? [];
+    if (olderMessages.length === 0) return latest;
+    const seen = new Set(latest.map((m) => m.id));
+    return [...olderMessages.filter((m) => !seen.has(m.id)), ...latest];
+  }, [messageData, olderMessages]);
+  const hasMoreMessages = olderHasMore !== null ? olderHasMore : Boolean(messageData?.has_more);
+  const loadOlderMessages = useCallback(async () => {
+    if (loadingOlder || messages.length === 0) return;
+    const oldestId = messages[0].id;
+    setLoadingOlder(true);
+    try {
+      const res = await apiFetchJson<{ messages: Message[]; has_more?: boolean }>(
+        `/api/chat/conversations/${conversation.id}/messages?limit=100&before=${encodeURIComponent(String(oldestId))}`
+      );
+      const batch = res.messages ?? [];
+      setOlderMessages((prev) => {
+        const seen = new Set(prev.map((m) => m.id));
+        return [...batch.filter((m) => !seen.has(m.id)), ...prev];
+      });
+      setOlderHasMore(Boolean(res.has_more));
+    } catch {
+      onToast("Could not load older messages.", "error");
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [loadingOlder, messages, conversation.id, onToast]);
 
   const { data: searchData } = useSWR<{ results: SearchResult[] }>(
     searchQ.trim().length < 2
@@ -2224,7 +2259,12 @@ function ChatWorkspace({
   );
 
   const sendMessage = useCallback(
-    async (content: string, attachment?: UploadItemState["uploaded"], parentMessageId?: number) => {
+    async (
+      content: string,
+      attachment?: UploadItemState["uploaded"],
+      parentMessageId?: number,
+      options?: { clearQueue?: boolean },
+    ) => {
       if (sending) return;
       const trimmed = content.trim();
       const mentions = parseMentionsFromText(trimmed);
@@ -2269,8 +2309,10 @@ function ChatWorkspace({
           bumpToTop: true,
         });
         setMessageInput("");
-        setUploadQueue([]);
-        resetComposer();
+        if (options?.clearQueue !== false) {
+          setUploadQueue([]);
+          resetComposer();
+        }
       } catch (error) {
         await mutateMessages(
           (current) => ({
@@ -2300,10 +2342,14 @@ function ChatWorkspace({
       return;
     }
     // Send first file with content, then remaining files as attachment messages.
-    await sendMessage(messageInput, readyAttachments[0].uploaded);
+    const first = readyAttachments[0];
+    await sendMessage(messageInput, first.uploaded, undefined, { clearQueue: false });
+    setUploadQueue((prev) => prev.filter((item) => item.id !== first.id));
     for (const attachment of readyAttachments.slice(1)) {
-      await sendMessage("", attachment.uploaded);
+      await sendMessage("", attachment.uploaded, undefined, { clearQueue: false });
+      setUploadQueue((prev) => prev.filter((item) => item.id !== attachment.id));
     }
+    resetComposer();
   }, [uploadQueue, onToast, sendMessage, messageInput]);
 
   const grouped = useMemo(() => {
@@ -3052,9 +3098,10 @@ function ChatWorkspace({
         client_ts: new Date().toISOString(),
         prejoin_summary: prejoinSummaryPendingRef.current,
       };
-      const signature = JSON.stringify(payload);
+      const { client_ts: _omitTs, ...signatureBody } = payload;
+      const signature = JSON.stringify(signatureBody);
       if (reason !== "interval" && signature === lastTelemetrySignatureRef.current) return;
-      const minMs = reason === "state_change" ? 1200 : 0;
+      const minMs = reason === "state_change" || reason === "media_change" ? 1200 : 0;
       const lastAt = lastTelemetrySentAtRef.current.get(reason) || 0;
       const nowMs = Date.now();
       if (minMs > 0 && nowMs - lastAt < minMs) return;
@@ -4392,9 +4439,35 @@ function ChatWorkspace({
                   {convLabel(conversation, currentUserId)}
                 </p>
                 <p className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-[var(--chat-muted)]">
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#10b981]" />
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      statusKind === "busy"
+                        ? "bg-rose-500"
+                        : statusKind === "in_call" || statusKind === "in_meeting"
+                          ? "bg-amber-500"
+                          : statusKind === "presenting"
+                            ? "bg-indigo-500"
+                            : statusKind === "active_now"
+                              ? "bg-[#10b981]"
+                              : "bg-slate-400"
+                    }`}
+                  />
                   <span className="truncate">
-                    {conversation.type === "group" ? `${safeConversationMembers.length} members · Tap for info` : "Available · Tap for profile"}
+                    {conversation.type === "group"
+                      ? `${safeConversationMembers.length} members · Tap for info`
+                      : `${
+                          statusKind === "busy"
+                            ? "Busy"
+                            : statusKind === "in_call"
+                              ? "In a call"
+                              : statusKind === "in_meeting"
+                                ? "In a meeting"
+                                : statusKind === "presenting"
+                                  ? "Presenting"
+                                  : statusKind === "active_now"
+                                    ? "Active now"
+                                    : "Offline"
+                        } · Tap for profile`}
                   </span>
                 </p>
               </div>
@@ -4610,7 +4683,10 @@ function ChatWorkspace({
                   key={`${row.conversation_id}-${row.id}`}
                   type="button"
                   onClick={() => {
-                    if (row.conversation_id !== conversation.id) return;
+                    if (row.conversation_id !== conversation.id) {
+                      onSelectConversation(row.conversation_id);
+                      return;
+                    }
                     const el = document.getElementById(`message-${row.id}`);
                     if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
                   }}
@@ -4679,6 +4755,18 @@ function ChatWorkspace({
               Last update {conversation.last_message?.created_at ? formatRelative(conversation.last_message.created_at) : "just now"}
               <span className="mx-2 text-slate-300">•</span>
               {safeConversationMembers.length} participant{safeConversationMembers.length === 1 ? "" : "s"}
+            </div>
+          ) : null}
+          {hasMoreMessages ? (
+            <div className="mb-3 flex justify-center">
+              <button
+                type="button"
+                disabled={loadingOlder}
+                onClick={() => void loadOlderMessages()}
+                className="rounded-full border border-[var(--chat-border)] bg-[var(--chat-surface)] px-3 py-1 text-xs font-semibold text-[var(--chat-muted)] hover:text-[var(--chat-text)] disabled:opacity-50"
+              >
+                {loadingOlder ? "Loading older…" : "Load older messages"}
+              </button>
             </div>
           ) : null}
           {grouped.length === 0 ? (
@@ -4979,6 +5067,10 @@ function ChatWorkspace({
           onOpenProfile={onOpenProfile}
           onClose={() => setThreadParent(null)}
           onSendReply={sendThreadReply}
+          onMutate={() => {
+            void mutateThread();
+            void mutateMessages();
+          }}
         />
       ) : null}
 
@@ -6369,6 +6461,7 @@ function ThreadPanel({
   onOpenProfile,
   onClose,
   onSendReply,
+  onMutate,
 }: {
   conversationId: number;
   parent: Message;
@@ -6377,6 +6470,7 @@ function ThreadPanel({
   onOpenProfile: (userId: number, name: string) => void;
   onClose: () => void;
   onSendReply: (content: string) => Promise<void>;
+  onMutate: () => void;
 }) {
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -6399,7 +6493,7 @@ function ThreadPanel({
           showSender
           onOpenProfile={onOpenProfile}
           onOpenThread={() => {}}
-          onMutateMessages={() => {}}
+          onMutateMessages={onMutate}
         />
         <div className="my-3 h-px bg-[#2f3953]" />
         <div className="space-y-2">
@@ -6412,7 +6506,7 @@ function ThreadPanel({
               showSender
               onOpenProfile={onOpenProfile}
               onOpenThread={() => {}}
-              onMutateMessages={() => {}}
+              onMutateMessages={onMutate}
             />
           ))}
           {replies.length === 0 ? <p className="text-xs text-slate-400">No replies yet.</p> : null}
@@ -6423,7 +6517,20 @@ function ThreadPanel({
           rows={2}
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Reply in thread"
+          onKeyDown={async (e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              if (!input.trim() || sending) return;
+              setSending(true);
+              try {
+                await onSendReply(input.trim());
+                setInput("");
+              } finally {
+                setSending(false);
+              }
+            }
+          }}
+          placeholder="Reply in thread (Enter to send)"
           className="w-full resize-none rounded-xl border border-[var(--chat-border)] bg-white px-3 py-2.5 text-sm text-[var(--chat-text)] outline-none transition focus:border-[var(--chat-primary)] focus:ring-2 focus:ring-[var(--ats-focus)]"
         />
         <button

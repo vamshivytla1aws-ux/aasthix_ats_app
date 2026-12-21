@@ -21,9 +21,20 @@ export default function EmployeeNavbar({ name, permissions }: { name: string | n
         <div className="flex items-center gap-3"><span className="hidden text-sm sm:block">{me?.user.full_name || name}</span><button type="button" onClick={() => void logout()} className={UI.secondaryButton}>Sign out</button></div>
       </div>
       <nav aria-label="Employee navigation" className="mt-4 flex gap-2 overflow-x-auto pb-1">
-        {employeeModules(me?.permissions || permissions).filter(item => !item.href.includes("#")).map(item => <Link key={item.href} href={item.href}
-          aria-current={pathname === item.href ? "page" : undefined}
-          className={`whitespace-nowrap rounded-lg px-3 py-2 text-sm ${pathname === item.href ? "bg-teal-700 text-white" : "hover:bg-teal-50 text-[var(--ats-text)]"}`}>{item.title}</Link>)}
+        {(() => {
+          const seen = new Set<string>();
+          return employeeModules(me?.permissions || permissions).flatMap((item) => {
+            const baseHref = item.href.split("#")[0];
+            if (seen.has(baseHref)) return [];
+            seen.add(baseHref);
+            const label = baseHref === "/hrms/my-records" ? "My Records" : item.title;
+            return [
+              <Link key={baseHref} href={baseHref}
+                aria-current={pathname === baseHref ? "page" : undefined}
+                className={`whitespace-nowrap rounded-lg px-3 py-2 text-sm ${pathname === baseHref ? "bg-teal-700 text-white" : "hover:bg-teal-50 text-[var(--ats-text)]"}`}>{label}</Link>,
+            ];
+          });
+        })()}
       </nav>
     </div>
   </header>;

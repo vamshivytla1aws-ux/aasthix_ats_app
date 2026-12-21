@@ -55,7 +55,7 @@ describe("temporary password onboarding with PostgreSQL storage", () => {
       CREATE TABLE users (id SERIAL PRIMARY KEY, full_name TEXT NOT NULL, email TEXT UNIQUE NOT NULL,
         role TEXT NOT NULL, password_hash TEXT, is_active BOOLEAN DEFAULT true, token_version INT DEFAULT 1,
         access_scope TEXT DEFAULT 'own', employment_status TEXT DEFAULT 'active', employee_code TEXT,
-        invited_by_user_id INT, first_login_completed_at TIMESTAMPTZ, updated_at TIMESTAMPTZ DEFAULT NOW());
+        invited_by_user_id INT, first_login_completed_at TIMESTAMPTZ, created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW());
       CREATE TABLE user_permissions (user_id INT, permission_key TEXT, allowed BOOLEAN);
       CREATE TABLE app_audit_events (actor_user_id INT, action TEXT, metadata JSONB);
       CREATE SEQUENCE employee_code_seq START 1001;
