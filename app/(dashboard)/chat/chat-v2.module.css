@@ -36,7 +36,7 @@
   box-shadow: none;
 }
 
-.standaloneShell { height: 100dvh; }
+.standaloneShell { height: 100vh; height: 100dvh; }
 .desktopShell { height: calc(100dvh - 44px); }
 
 .shell::before {

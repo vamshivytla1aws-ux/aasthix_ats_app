@@ -53,7 +53,7 @@ export default function PasswordSetupForm() {
     window.location.replace(url);
   }
 
-  return <div className="space-y-5">
+  return <div data-chat-recovery className="space-y-5">
     <div className="space-y-2">
       <h1 className="font-display text-3xl font-semibold text-[var(--ats-text)]">Set your new password</h1>
       <p className="text-sm text-[var(--ats-text-muted)]">Choose a password with at least {SETUP_PASSWORD_MIN_LENGTH} characters to finish signing in.</p>

@@ -350,7 +350,7 @@ class ChatPageBoundary extends React.Component<{ children: React.ReactNode }, { 
   render() {
     if (this.state.hasError) {
       return (
-        <div className="flex min-h-[60vh] items-center justify-center p-6">
+        <div data-chat-recovery className="flex min-h-[60vh] items-center justify-center p-6">
           <div className="w-full max-w-lg rounded-2xl border border-red-200 bg-white p-6 text-center shadow-sm">
             <p className="text-lg font-semibold text-slate-900">Chat hit an unexpected error</p>
             <p className="mt-2 text-sm text-slate-600">Diagnostic ID: {this.state.diagnostic}</p>
@@ -623,7 +623,7 @@ export default function ChatPage() {
 
 function ChatContent({ standalone }: { standalone: boolean }) {
   const [activeConvId, setActiveConvId] = useState<number | null>(null);
-  const [queryConversationId, setQueryConversationId] = useState<number | null>(null);
+  const [requestedConversationId, setRequestedConversationId] = useState<number | null>(null);
   const [queryRoomId, setQueryRoomId] = useState<number | null>(null);
   const [sidebarSearch, setSidebarSearch] = useState("");
   const [conversationFilter, setConversationFilter] = useState<ConversationFilter>("all");
@@ -657,7 +657,8 @@ function ChatContent({ standalone }: { standalone: boolean }) {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const savedTheme = window.localStorage.getItem("ats_chat_theme");
+    let savedTheme: string | null = null;
+    try { savedTheme = window.localStorage.getItem("ats_chat_theme"); } catch { /* optional preference */ }
     const initialTheme: "dark" | "light" = savedTheme === "light" ? "light" : "dark";
     setChatTheme(initialTheme);
     void getDesktopBridge()?.setTheme?.(initialTheme);
@@ -667,7 +668,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
     setChatTheme((prev) => {
       const next: "dark" | "light" = prev === "dark" ? "light" : "dark";
       if (typeof window !== "undefined") {
-        window.localStorage.setItem("ats_chat_theme", next);
+        try { window.localStorage.setItem("ats_chat_theme", next); } catch { /* optional preference */ }
       }
       void getDesktopBridge()?.setTheme?.(next);
       return next;
@@ -688,7 +689,8 @@ function ChatContent({ standalone }: { standalone: boolean }) {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const raw = window.localStorage.getItem("ats_chat_ring_volume");
+    let raw: string | null = null;
+    try { raw = window.localStorage.getItem("ats_chat_ring_volume"); } catch { /* optional preference */ }
     if (!raw) return;
     const parsed = Number(raw);
     if (Number.isFinite(parsed)) {
@@ -708,10 +710,12 @@ function ChatContent({ standalone }: { standalone: boolean }) {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    window.localStorage.setItem(
-      "ats_chat_ui_preferences",
-      JSON.stringify({ favoriteConversationIds, favoritesCollapsed, recentCollapsed })
-    );
+    try {
+      window.localStorage.setItem(
+        "ats_chat_ui_preferences",
+        JSON.stringify({ favoriteConversationIds, favoritesCollapsed, recentCollapsed })
+      );
+    } catch { /* optional preference */ }
   }, [favoriteConversationIds, favoritesCollapsed, recentCollapsed]);
 
   useEffect(() => {
@@ -720,7 +724,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
       const params = new URLSearchParams(window.location.search);
       const conv = Number(params.get("conversation") || "0");
       const room = Number(params.get("room") || "0");
-      setQueryConversationId(Number.isFinite(conv) && conv > 0 ? conv : null);
+      setRequestedConversationId(Number.isFinite(conv) && conv > 0 ? conv : null);
       setQueryRoomId(Number.isFinite(room) && room > 0 ? room : null);
     }
     const bridge = getDesktopBridge();
@@ -872,16 +876,16 @@ function ChatContent({ standalone }: { standalone: boolean }) {
   }, []);
 
   useEffect(() => {
-    if (!conversations.length) return;
-    if (queryConversationId) {
-      const match = conversations.find((conv) => conv.id === queryConversationId);
-      if (match) {
-        setActiveConvId(match.id);
-        return;
-      }
-    }
-    if (!activeConvId) setActiveConvId(conversations[0].id);
-  }, [conversations, queryConversationId, activeConvId]);
+    if (!convData || !requestedConversationId) return;
+    const match = conversations.find((conv) => conv.id === requestedConversationId);
+    if (match) setActiveConvId(match.id);
+    setRequestedConversationId(null);
+  }, [convData, conversations, requestedConversationId]);
+
+  useEffect(() => {
+    if (!conversations.length || activeConvId || requestedConversationId || !window.matchMedia("(min-width: 768px)").matches) return;
+    setActiveConvId(conversations[0].id);
+  }, [conversations, requestedConversationId, activeConvId]);
 
   const unreadTotal = useMemo(() => conversations.reduce((sum, conv) => sum + (conv.unread_count ?? 0), 0), [conversations]);
 
@@ -975,7 +979,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
               <span className="grid h-9 w-9 place-items-center rounded-xl bg-[var(--chat-surface-teal)] text-[var(--chat-primary)]">
                 <MessageSquare className="h-[18px] w-[18px]" />
               </span>
-              <h2 className={CHAT_UI_V2_ENABLED ? styles.sidebarTitle : "text-sm font-semibold tracking-wide text-slate-100"}>Messages</h2>
+              <h2 data-chat-visible className={CHAT_UI_V2_ENABLED ? styles.sidebarTitle : "text-sm font-semibold tracking-wide text-slate-100"}>Messages</h2>
               {unreadTotal > 0 ? (
                 <span className="rounded-full bg-[var(--chat-primary)] px-2 py-0.5 text-[11px] font-bold text-white">{unreadTotal}</span>
               ) : null}
@@ -1432,7 +1436,8 @@ function ChatWorkspace({
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const raw = window.localStorage.getItem("ats_chat_ring_volume");
+    let raw: string | null = null;
+    try { raw = window.localStorage.getItem("ats_chat_ring_volume"); } catch { /* optional preference */ }
     if (!raw) return;
     const parsed = Number(raw);
     if (Number.isFinite(parsed)) {
@@ -1442,7 +1447,7 @@ function ChatWorkspace({
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    window.localStorage.setItem("ats_chat_ring_volume", String(ringVolume));
+    try { window.localStorage.setItem("ats_chat_ring_volume", String(ringVolume)); } catch { /* optional preference */ }
   }, [ringVolume]);
   const resizeComposer = useCallback(() => {
     if (!textareaRef.current) return;
@@ -1596,14 +1601,18 @@ function ChatWorkspace({
 
   useEffect(() => {
     textareaRef.current?.focus();
-    setMessageInput(window.localStorage.getItem(`ats_chat_draft:${conversation.id}`) || "");
+    try {
+      setMessageInput(window.localStorage.getItem(`ats_chat_draft:${conversation.id}`) || "");
+    } catch { setMessageInput(""); }
     resizeComposer();
   }, [conversation.id, resizeComposer]);
 
   useEffect(() => {
     const key = `ats_chat_draft:${conversation.id}`;
-    if (messageInput.trim()) window.localStorage.setItem(key, messageInput);
-    else window.localStorage.removeItem(key);
+    try {
+      if (messageInput.trim()) window.localStorage.setItem(key, messageInput);
+      else window.localStorage.removeItem(key);
+    } catch { /* keep the draft in memory */ }
   }, [conversation.id, messageInput]);
 
   useEffect(() => {
@@ -3665,7 +3674,7 @@ function ChatWorkspace({
       <section className="flex min-w-0 flex-1 flex-col">
         <header className={CHAT_UI_V2_ENABLED ? styles.workspaceHeader : "border-b border-[#2b3346] bg-[#10172b]/95 px-5 py-3 backdrop-blur"}>
           <div className="flex items-center gap-2">
-            <button type="button" onClick={onBack} className="rounded p-1 hover:bg-slate-100 md:hidden">
+            <button data-chat-visible type="button" aria-label="Back to conversations" onClick={onBack} className="rounded p-1 hover:bg-slate-100 md:hidden">
               <ChevronLeft className="h-4 w-4 text-slate-600" />
             </button>
             <div className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl text-xs font-bold text-white shadow-sm ${avatarColor(conversation.id)}`}>

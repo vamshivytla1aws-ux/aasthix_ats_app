@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
@@ -40,8 +41,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -50,13 +53,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -72,6 +80,22 @@ class MainActivity : ComponentActivity() {
     private const val CHAT_ENTRY_URL = "$TARGET_ORIGIN/chat-app"
     private const val CHAT_SIGN_IN_URL = "$TARGET_ORIGIN/login?next=%2Fchat-app"
     private const val NOTIFICATION_CHANNEL_ID = "aasthix_chat_messages"
+    private const val STARTUP_TIMEOUT_MS = 20_000L
+    private const val VISIBILITY_CHECK_MS = 1_000L
+    private val VISIBLE_SCREEN_SCRIPT = """
+      (function () {
+        var chat = location.pathname === '/chat-app';
+        var selector = chat
+          ? '[data-chat-visible], [data-chat-recovery], [role="status"] h1'
+          : 'form input, [data-chat-recovery], [role="alert"]';
+        return Array.prototype.some.call(document.querySelectorAll(selector), function (el) {
+          var rect = el.getBoundingClientRect();
+          var style = getComputedStyle(el);
+          return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 &&
+            rect.top < innerHeight && rect.left < innerWidth && style.visibility === 'visible';
+        });
+      })()
+    """.trimIndent()
     private val IN_APP_PREFIXES = listOf(
       "/chat-app",
       "/login",
@@ -90,6 +114,12 @@ class MainActivity : ComponentActivity() {
   private var entryUrl = CHAT_ENTRY_URL
   private val uiHandler = Handler(Looper.getMainLooper())
   private var navigation = 0
+  private var resumed = false
+  private var lastVisibleAt = 0L
+  private var visualCallbackPending = false
+  private val checkVisibility = Runnable {
+    webView?.let { checkScreen(it, navigation) }
+  }
   private val startupTimeout = Runnable {
     showLoadProblem("Chat didn’t finish opening. Check your connection, then retry.")
   }
@@ -134,13 +164,37 @@ class MainActivity : ComponentActivity() {
     )
 
     setContent {
-      Box(
+      var showOptions by remember { mutableStateOf(false) }
+      Column(
         modifier = Modifier
           .fillMaxSize()
           .background(ComposeColor(0xFF0F141C))
           .systemBarsPadding()
           .imePadding(),
       ) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text("Aasthix Chat", color = ComposeColor(0xFFE8EEF5), fontWeight = FontWeight.Bold)
+          Box {
+            TextButton(onClick = { showOptions = true }) {
+              Text("Options", color = ComposeColor(0xFF5EEAD4))
+            }
+            DropdownMenu(expanded = showOptions, onDismissRequest = { showOptions = false }) {
+              DropdownMenuItem(text = { Text("Reload chat") }, onClick = {
+                showOptions = false
+                openChat(CHAT_ENTRY_URL)
+              })
+              DropdownMenuItem(text = { Text("Open chat in browser") }, onClick = {
+                showOptions = false
+                openExternalUri(Uri.parse(CHAT_ENTRY_URL))
+              })
+            }
+          }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
         if (rendererAvailable) key(webViewGeneration) {
           AndroidView(
             modifier = Modifier.fillMaxSize(),
@@ -161,6 +215,7 @@ class MainActivity : ComponentActivity() {
           Column(
             modifier = Modifier
               .fillMaxSize()
+              .zIndex(1f)
               .background(ComposeColor(0xFF0F141C))
               .padding(24.dp),
             verticalArrangement = Arrangement.Center,
@@ -197,8 +252,10 @@ class MainActivity : ComponentActivity() {
             }
             if (loadProblem != null) {
               Button(onClick = { openChat(CHAT_SIGN_IN_URL) }) { Text("Sign in again") }
+              Button(onClick = { openExternalUri(Uri.parse(CHAT_ENTRY_URL)) }) { Text("Open chat in browser") }
             }
           }
+        }
         }
       }
     }
@@ -214,35 +271,76 @@ class MainActivity : ComponentActivity() {
       webViewGeneration++
       rendererAvailable = true
     } else {
+      currentView.stopLoading()
       currentView.loadUrl(url)
     }
   }
 
   private fun showLoadProblem(message: String) {
     uiHandler.removeCallbacks(startupTimeout)
+    uiHandler.removeCallbacks(checkVisibility)
     navigation++
     loadProblem = message
     loading = false
   }
 
   private fun watchStartup() {
+    lastVisibleAt = SystemClock.elapsedRealtime()
+    visualCallbackPending = false
     uiHandler.removeCallbacks(startupTimeout)
-    uiHandler.postDelayed(startupTimeout, 25_000)
+    if (resumed) uiHandler.postDelayed(startupTimeout, STARTUP_TIMEOUT_MS)
+    scheduleScreenCheck()
   }
 
-  private fun revealWhenRendered(view: WebView, expectedNavigation: Int) {
-    if (view !== webView || navigation != expectedNavigation || loadProblem != null || !loading) return
-    view.evaluateJavascript(
-      """Boolean(document.querySelector('[data-chat-ready], form, [data-chat-recovery], [role="status"] h1, main [role="alert"]'))""",
-    ) { rendered ->
-      if (view !== webView || navigation != expectedNavigation || loadProblem != null || !loading) return@evaluateJavascript
+  private fun scheduleScreenCheck(delay: Long = VISIBILITY_CHECK_MS) {
+    uiHandler.removeCallbacks(checkVisibility)
+    if (resumed && loadProblem == null) uiHandler.postDelayed(checkVisibility, delay)
+  }
+
+  private fun checkScreen(view: WebView, expectedNavigation: Int) {
+    if (!resumed || view !== webView || navigation != expectedNavigation || loadProblem != null) return
+    if (!loading && SystemClock.elapsedRealtime() - lastVisibleAt >= STARTUP_TIMEOUT_MS) {
+      showLoadProblem("The chat screen stopped responding. Retry or open chat in your browser.")
+      return
+    }
+    if (view.url?.let { isAllowedInAppUri(Uri.parse(it)) } != true) {
+      scheduleScreenCheck()
+      return
+    }
+    scheduleScreenCheck()
+    view.evaluateJavascript(VISIBLE_SCREEN_SCRIPT) { rendered ->
+      if (!resumed || view !== webView || navigation != expectedNavigation || loadProblem != null) return@evaluateJavascript
       if (rendered == "true") {
-        uiHandler.removeCallbacks(startupTimeout)
-        loading = false
-      } else {
-        uiHandler.postDelayed({ revealWhenRendered(view, expectedNavigation) }, 350)
+        lastVisibleAt = SystemClock.elapsedRealtime()
+        if (loading && !visualCallbackPending) {
+          visualCallbackPending = true
+          view.postVisualStateCallback(expectedNavigation.toLong(), object : WebView.VisualStateCallback() {
+            override fun onComplete(requestId: Long) {
+              if (!resumed || view !== webView || navigation.toLong() != requestId || loadProblem != null) return
+              uiHandler.removeCallbacks(startupTimeout)
+              loading = false
+            }
+          })
+        }
       }
     }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    resumed = true
+    if (loadProblem != null) return
+    if (loading) watchStartup() else {
+      lastVisibleAt = SystemClock.elapsedRealtime()
+      scheduleScreenCheck(0)
+    }
+  }
+
+  override fun onPause() {
+    resumed = false
+    uiHandler.removeCallbacks(startupTimeout)
+    uiHandler.removeCallbacks(checkVisibility)
+    super.onPause()
   }
 
   override fun onDestroy() {
@@ -264,7 +362,7 @@ class MainActivity : ComponentActivity() {
         javaScriptEnabled = true
         domStorageEnabled = true
         allowFileAccess = false
-        userAgentString += " AasthixAndroid/1.0.2"
+        userAgentString += " AasthixAndroid/1.0.3"
         mediaPlaybackRequiresUserGesture = false
         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         useWideViewPort = true
@@ -308,7 +406,7 @@ class MainActivity : ComponentActivity() {
 
         override fun onPageFinished(view: WebView?, url: String?) {
           if (view == null || view !== webView || url != view.url) return
-          if (url?.let { isAllowedInAppUri(Uri.parse(it)) } == true) revealWhenRendered(view, navigation)
+          scheduleScreenCheck(0)
           CookieManager.getInstance().flush()
         }
 

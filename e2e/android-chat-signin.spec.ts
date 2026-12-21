@@ -79,3 +79,41 @@ test("first sign-in requires a new password before opening Chat", async ({ page 
   await page.getByRole("button", { name: "Set password and continue" }).click();
   await expect(page.getByRole("heading", { name: "Messages" })).toBeVisible();
 });
+
+test("mobile sign-in with existing chats shows the list and returns to it from a conversation", async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 892 });
+  await page.addInitScript(() => {
+    const storage = window.localStorage;
+    const read = storage.getItem.bind(storage);
+    const write = storage.setItem.bind(storage);
+    Object.defineProperty(Storage.prototype, "getItem", { value: (key: string) => {
+      if (key.startsWith("ats_chat_")) throw new DOMException("Storage unavailable", "SecurityError");
+      return read(key);
+    } });
+    Object.defineProperty(Storage.prototype, "setItem", { value: (key: string, value: string) => {
+      if (key.startsWith("ats_chat_")) throw new DOMException("Storage unavailable", "QuotaExceededError");
+      write(key, value);
+    } });
+  });
+  await mockChat(page);
+  await page.route("**/api/auth/login", route => route.fulfill({
+    headers: { "Set-Cookie": "ats_token=test; Path=/" }, json: { ok: true },
+  }));
+  await page.route("**/api/chat/conversations", route => route.fulfill({
+    json: { conversations: [{ id: 12, type: "group", name: "QA Chat", members: [] }] },
+  }));
+  await page.goto("/chat-app");
+  await page.getByLabel("Email").fill("employee@example.test");
+  await page.getByLabel("Password").fill("example-password");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Messages" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Back to conversations" })).toBeHidden();
+  await page.getByRole("button", { name: /QA Chat No messages yet/ }).click();
+  await expect(page.getByPlaceholder("Type a message")).toBeVisible();
+  await page.getByRole("button", { name: "Back to conversations" }).click();
+  await expect(page.getByRole("heading", { name: "Messages" })).toBeVisible();
+  await page.goto("/chat-app?conversation=12");
+  await expect(page.getByPlaceholder("Type a message")).toBeVisible();
+  await page.getByRole("button", { name: "Back to conversations" }).click();
+  await expect(page.getByRole("heading", { name: "Messages" })).toBeVisible();
+});
