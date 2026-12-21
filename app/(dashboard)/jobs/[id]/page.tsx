@@ -2,7 +2,7 @@
 
 import React, { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useParams, useSearchParams } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { listReturnHref } from "@/lib/useListSearchParam";
 import useSWR from "swr";
 import { apiFetchJson, ApiError } from "@/lib/apiClient";
@@ -153,12 +153,14 @@ export default function JobDetailPage() {
 
 function JobDetail() {
   const params = useParams<{ id: string }>();
+  const router = useRouter();
   const backToJobs = listReturnHref("/jobs", useSearchParams().get("returnTo"));
   const jobId = Number(params?.id);
   const isValidId = useMemo(() => Number.isFinite(jobId), [jobId]);
   const [qBusy, setQBusy] = useState(false);
   const [matchHubOpen, setMatchHubOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
+  const [cloning, setCloning] = useState(false);
   const [jobDisposition, setJobDisposition] = useState<{ nextStatus: string } | null>(null);
   const [toast, setToast] = useState<{ message: string; variant: "success" | "error" } | null>(null);
 
@@ -322,6 +324,31 @@ function JobDetail() {
       }
       actions={
         <>
+          {canManage ? (
+            <button
+              type="button"
+              disabled={cloning}
+              onClick={async () => {
+                setCloning(true);
+                try {
+                  const res = await apiFetchJson<{ job: { id: number } }>(`/api/jobs/${jobId}/clone`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ status: "Draft" }),
+                  });
+                  setToast({ message: "Job cloned as Draft.", variant: "success" });
+                  router.push(`/jobs/${res.job.id}`);
+                } catch (e) {
+                  handleApiError(e, "Failed to clone job");
+                } finally {
+                  setCloning(false);
+                }
+              }}
+              className={UI.secondaryButton + " py-2 text-sm disabled:opacity-50"}
+            >
+              {cloning ? "Cloning…" : "Clone job"}
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={() => setShareOpen(true)}

@@ -30,6 +30,16 @@ type Review = {
   recommendation: string | null;
   status: string;
 };
+type PeerFeedbackRow = {
+  id: number;
+  cycle_name: string;
+  employee_name: string;
+  reviewer_name: string;
+  relationship: string;
+  strengths: string | null;
+  growth_areas: string | null;
+  rating: number | null;
+};
 
 type OperationFeedback = {
   operation_status?: "success" | "partial" | "blocked" | "error";
@@ -50,13 +60,17 @@ export default function PerformancePage() {
   const [selfReview, setSelfReview] = React.useState("");
   const [managerReview, setManagerReview] = React.useState("");
   const [hrReview, setHrReview] = React.useState("");
+  const [peerRel, setPeerRel] = React.useState<"peer" | "direct_report" | "cross_functional" | "manager">("peer");
+  const [peerStrengths, setPeerStrengths] = React.useState("");
+  const [peerGrowth, setPeerGrowth] = React.useState("");
+  const [peerRating, setPeerRating] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [toast, setToast] = React.useState<{ message: string; variant: "success" | "error" | "blocked" } | null>(null);
 
   const employeesSwr = useSWR<{ employees: Array<{ id: number; full_name: string; email: string }> }>("/api/hrms/employees", dashboardFetcher, {
     revalidateOnFocus: false,
   });
-  const perfSwr = useSWR<{ cycles: Cycle[]; reviews: Review[]; goals: Goal[] }>(
+  const perfSwr = useSWR<{ cycles: Cycle[]; reviews: Review[]; goals: Goal[]; peerFeedback?: PeerFeedbackRow[] }>(
     selectedCycleId ? `/api/hrms/performance?cycleId=${selectedCycleId}` : "/api/hrms/performance",
     dashboardFetcher,
     { revalidateOnFocus: false },
@@ -123,9 +137,9 @@ export default function PerformancePage() {
     }
   }
 
-  async function saveReview() {
-    if (!selectedCycleId || !employeeId) {
-      setToast({ message: "Select cycle and employee.", variant: "blocked" });
+  async function saveReview(mode: "review" | "self_review" | "manager_review" = "review") {
+    if (!selectedCycleId || (mode !== "self_review" && !employeeId)) {
+      setToast({ message: mode === "self_review" ? "Select a cycle." : "Select cycle and employee.", variant: "blocked" });
       return;
     }
     setBusy(true);
@@ -134,15 +148,15 @@ export default function PerformancePage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          mode: "review",
+          mode,
           cycleId: Number(selectedCycleId),
-          employeeId: Number(employeeId),
-          selfReview: { feedback: selfReview || "" },
-          managerReview: { feedback: managerReview || "" },
-          hrReview: { feedback: hrReview || "", recommendation: recommendation || "" },
+          employeeId: employeeId ? Number(employeeId) : undefined,
+          selfReview: selfReview ? { feedback: selfReview } : {},
+          managerReview: managerReview ? { feedback: managerReview } : {},
+          hrReview: hrReview ? { feedback: hrReview, recommendation: recommendation || "" } : {},
           rating: rating ? Number(rating) : null,
           recommendation: recommendation || null,
-          status: "hr_reviewed",
+          status: mode === "self_review" ? "submitted" : mode === "manager_review" ? "manager_reviewed" : "hr_reviewed",
         }),
       });
       setRating("");
@@ -159,9 +173,42 @@ export default function PerformancePage() {
     }
   }
 
+  async function submitPeerFeedback() {
+    if (!selectedCycleId || !employeeId || (!peerStrengths.trim() && !peerGrowth.trim())) {
+      setToast({ message: "Select cycle, colleague, and enter strengths or growth feedback.", variant: "blocked" });
+      return;
+    }
+    setBusy(true);
+    try {
+      const response = await apiFetchJson<OperationFeedback>("/api/hrms/performance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "peer_feedback",
+          cycleId: Number(selectedCycleId),
+          employeeId: Number(employeeId),
+          relationship: peerRel,
+          strengths: peerStrengths.trim(),
+          growthAreas: peerGrowth.trim(),
+          rating: peerRating ? Number(peerRating) : null,
+        }),
+      });
+      setPeerStrengths("");
+      setPeerGrowth("");
+      setPeerRating("");
+      setToast({ message: response.user_message || "Peer feedback saved.", variant: feedbackToVariant(response) });
+      await perfSwr.mutate();
+    } catch (error) {
+      setToast({ message: error instanceof Error ? error.message : "Failed to save peer feedback.", variant: "error" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const cycles = perfSwr.data?.cycles || [];
   const reviews = perfSwr.data?.reviews || [];
   const goals = perfSwr.data?.goals || [];
+  const peerFeedback = perfSwr.data?.peerFeedback || [];
 
   return (
     <AccessGate permissionKey="performance.view_self">
@@ -221,11 +268,97 @@ export default function PerformancePage() {
             <div className="grid gap-3">
               <input className={UI.input} type="number" min={1} max={5} step="0.1" placeholder="Rating (1-5)" value={rating} onChange={(e) => setRating(e.target.value)} />
               <input className={UI.input} placeholder="Recommendation / increment note" value={recommendation} onChange={(e) => setRecommendation(e.target.value)} />
-              <button type="button" className={UI.primaryButton + " py-2 text-sm"} onClick={() => void saveReview()} disabled={busy}>
-                Save review
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={UI.secondaryButton + " py-2 text-xs"} onClick={() => void saveReview("self_review")} disabled={busy}>
+                  Submit self review
+                </button>
+                <button type="button" className={UI.secondaryButton + " py-2 text-xs"} onClick={() => void saveReview("manager_review")} disabled={busy}>
+                  Save manager review
+                </button>
+                <button type="button" className={UI.primaryButton + " py-2 text-xs"} onClick={() => void saveReview("review")} disabled={busy}>
+                  Finalize HR review
+                </button>
+              </div>
             </div>
           </div>
+        </section>
+
+        <section className={UI.card + " mt-4 p-4 sm:p-5"}>
+          <h2 className="text-base font-semibold text-[var(--ats-text)]">360° Peer feedback</h2>
+          <p className="mt-1 text-xs text-[var(--ats-text-muted)]">
+            Uses the cycle and employee selected above. You cannot submit peer feedback for yourself.
+          </p>
+          <div className="mt-3 grid gap-3 md:grid-cols-2">
+            <select
+              className={UI.select}
+              value={peerRel}
+              onChange={(e) => setPeerRel(e.target.value as typeof peerRel)}
+            >
+              <option value="peer">Peer</option>
+              <option value="direct_report">Direct report</option>
+              <option value="cross_functional">Cross-functional partner</option>
+              <option value="manager">Manager</option>
+            </select>
+            <input
+              className={UI.input}
+              type="number"
+              min={1}
+              max={5}
+              step="0.5"
+              placeholder="Optional rating (1–5)"
+              value={peerRating}
+              onChange={(e) => setPeerRating(e.target.value)}
+            />
+            <textarea
+              className={UI.input + " min-h-[80px]"}
+              placeholder="Strengths & highlights"
+              value={peerStrengths}
+              onChange={(e) => setPeerStrengths(e.target.value)}
+            />
+            <textarea
+              className={UI.input + " min-h-[80px]"}
+              placeholder="Growth areas / suggestions"
+              value={peerGrowth}
+              onChange={(e) => setPeerGrowth(e.target.value)}
+            />
+          </div>
+          <button
+            type="button"
+            className={UI.secondaryButton + " mt-3 py-2 text-xs"}
+            onClick={() => void submitPeerFeedback()}
+            disabled={busy}
+          >
+            Submit 360° feedback
+          </button>
+          {peerFeedback.length > 0 ? (
+            <div className="mt-4 overflow-x-auto">
+              <table className="min-w-full text-xs">
+                <thead>
+                  <tr className="text-left text-[var(--ats-text-muted)]">
+                    <th className="px-2 py-2">Employee</th>
+                    <th className="px-2 py-2">Reviewer</th>
+                    <th className="px-2 py-2">Relationship</th>
+                    <th className="px-2 py-2">Rating</th>
+                    <th className="px-2 py-2">Feedback</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {peerFeedback.map((fb) => (
+                    <tr key={fb.id} className="border-t border-[var(--ats-border)]">
+                      <td className="px-2 py-2 font-medium">{fb.employee_name}</td>
+                      <td className="px-2 py-2">{fb.reviewer_name}</td>
+                      <td className="px-2 py-2 capitalize">{fb.relationship.replace("_", " ")}</td>
+                      <td className="px-2 py-2">{fb.rating == null ? "—" : Number(fb.rating).toFixed(1)}</td>
+                      <td className="px-2 py-2">
+                        {fb.strengths ? <div><strong>Strengths:</strong> {fb.strengths}</div> : null}
+                        {fb.growth_areas ? <div><strong>Growth:</strong> {fb.growth_areas}</div> : null}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
         </section>
 
         <section className={UI.card + " mt-4 p-4 sm:p-5"}>

@@ -15,6 +15,7 @@ import { toneFromStatus, toToastTone, toastMsForTone } from "@/lib/operationFeed
 import { DatePicker } from "@/components/ui/DateTimeFields";
 import { downloadHrmsCsv } from "@/lib/hrms/csv";
 import { atsIsoDate } from "@/lib/timezones";
+import TeamLeaveGrid from "@/components/leave/TeamLeaveGrid";
 
 type LeaveRequest = {
   id: number;
@@ -53,7 +54,10 @@ function buildTabs(canApproveTeam: boolean, canManagePolicy: boolean): Enterpris
     { id: "holidays", label: "Holiday List" },
     { id: "calendar", label: "Leave Calendar" },
   ];
-  if (canApproveTeam) tabs.splice(1, 0, { id: "approvals", label: "Manager Approvals" });
+  if (canApproveTeam) {
+    tabs.splice(1, 0, { id: "approvals", label: "Manager Approvals" });
+    tabs.splice(2, 0, { id: "team-grid", label: "Team Grid" });
+  }
   if (canManagePolicy) tabs.push({ id: "policy", label: "Policy & Balances" });
   return tabs;
 }
@@ -499,6 +503,10 @@ export default function LeavePage() {
               ))}
             </div>
           </section>
+        ) : null}
+
+        {tab === "team-grid" && canApproveTeam ? (
+          <TeamLeaveGrid requests={requestsSwr.data?.requests || []} holidays={holidays} />
         ) : null}
 
         {tab === "holidays" ? (

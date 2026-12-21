@@ -1,6 +1,6 @@
 import { query } from "@/lib/db";
 
-export type TimesheetStatus = "draft" | "submitted";
+export type TimesheetStatus = "draft" | "submitted" | "approved" | "rejected";
 export type TimesheetSource = "self" | "admin";
 
 export type TimesheetHeader = {
@@ -11,6 +11,9 @@ export type TimesheetHeader = {
   status: TimesheetStatus;
   notes: string | null;
   source: TimesheetSource;
+  reviewed_by_user_id?: number | null;
+  reviewed_at?: string | null;
+  review_note?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -54,6 +57,12 @@ function cleanText(value: unknown, fallback = "") {
   return text || fallback;
 }
 
+function normalizeStatus(value: unknown): TimesheetStatus {
+  const s = String(value || "").toLowerCase();
+  if (s === "submitted" || s === "approved" || s === "rejected") return s;
+  return "draft";
+}
+
 function normalizeHeader(row: Record<string, unknown> | undefined | null): TimesheetHeader | null {
   if (!row) return null;
   return {
@@ -61,9 +70,12 @@ function normalizeHeader(row: Record<string, unknown> | undefined | null): Times
     user_id: toNumber(row.user_id),
     entry_date: String(row.entry_date),
     total_minutes: toNumber(row.total_minutes),
-    status: String(row.status) === "submitted" ? "submitted" : "draft",
+    status: normalizeStatus(row.status),
     notes: row.notes ? String(row.notes) : null,
     source: String(row.source) === "admin" ? "admin" : "self",
+    reviewed_by_user_id: row.reviewed_by_user_id == null ? null : toNumber(row.reviewed_by_user_id),
+    reviewed_at: row.reviewed_at ? String(row.reviewed_at) : null,
+    review_note: row.review_note ? String(row.review_note) : null,
     created_at: String(row.created_at),
     updated_at: String(row.updated_at),
   };
@@ -165,6 +177,8 @@ export async function updateTimesheetHeader(params: {
   notes?: string | null;
   status?: TimesheetStatus;
   source?: TimesheetSource;
+  reviewedByUserId?: number | null;
+  reviewNote?: string | null;
 }) {
   const header = await getOrCreateTimesheetHeader({
     userId: params.userId,
@@ -175,18 +189,53 @@ export async function updateTimesheetHeader(params: {
   const nextStatus = params.status || header.status;
   const notes = params.notes === undefined ? header.notes : params.notes;
   const source = params.source || header.source;
-  const res = await query(
-    `
-    UPDATE timesheet_headers
-    SET status = $2,
-        notes = $3,
-        source = $4,
-        updated_at = NOW()
-    WHERE id = $1
-    RETURNING id, user_id, entry_date::text, total_minutes, status, notes, source, created_at, updated_at
-    `,
-    [header.id, nextStatus, notes || null, source]
-  );
+  const isReviewDecision = nextStatus === "approved" || nextStatus === "rejected";
+  const res = isReviewDecision
+    ? await query(
+        `
+        UPDATE timesheet_headers
+        SET status = $2,
+            notes = $3,
+            source = $4,
+            reviewed_by_user_id = $5,
+            reviewed_at = NOW(),
+            review_note = $6,
+            updated_at = NOW()
+        WHERE id = $1
+        RETURNING id, user_id, entry_date::text, total_minutes, status, notes, source, reviewed_by_user_id, reviewed_at, review_note, created_at, updated_at
+        `,
+        [
+          header.id,
+          nextStatus,
+          notes || null,
+          source,
+          params.reviewedByUserId ?? null,
+          params.reviewNote?.trim() || null,
+        ],
+      ).catch(async (err: any) => {
+        if (err?.code === "42703") {
+          return query(
+            `UPDATE timesheet_headers
+             SET status = $2, notes = $3, source = $4, updated_at = NOW()
+             WHERE id = $1
+             RETURNING id, user_id, entry_date::text, total_minutes, status, notes, source, created_at, updated_at`,
+            [header.id, nextStatus, notes || null, source],
+          );
+        }
+        throw err;
+      })
+    : await query(
+        `
+        UPDATE timesheet_headers
+        SET status = $2,
+            notes = $3,
+            source = $4,
+            updated_at = NOW()
+        WHERE id = $1
+        RETURNING id, user_id, entry_date::text, total_minutes, status, notes, source, created_at, updated_at
+        `,
+        [header.id, nextStatus, notes || null, source],
+      );
   return normalizeHeader(res.rows?.[0] as Record<string, unknown>);
 }
 
@@ -277,11 +326,64 @@ export async function deleteTimesheetEntry(headerId: number, entryId: number) {
   return (res.rowCount ?? 0) > 0;
 }
 
+export type TimesheetWeekDay = {
+  entry_date: string;
+  weekday: string;
+  total_minutes: number;
+  status: TimesheetStatus | "missing";
+};
+
+function mondayOfWeek(isoDate: string): Date {
+  const base = /^\d{4}-\d{2}-\d{2}$/.test(isoDate) ? new Date(`${isoDate}T00:00:00.000Z`) : new Date();
+  const day = base.getUTCDay();
+  const diff = day === 0 ? -6 : 1 - day;
+  return new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate() + diff));
+}
+
+export async function getTimesheetWeek(userId: number, anchorDate: string): Promise<TimesheetWeekDay[]> {
+  const monday = mondayOfWeek(anchorDate);
+  const weekDates = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(monday.getTime() + i * 24 * 60 * 60 * 1000);
+    return {
+      iso: d.toISOString().slice(0, 10),
+      weekday: d.toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" }),
+    };
+  });
+  const from = weekDates[0].iso;
+  const to = weekDates[6].iso;
+  const res = await query(
+    `SELECT entry_date::text AS entry_date, total_minutes, status
+     FROM timesheet_headers
+     WHERE user_id = $1 AND entry_date BETWEEN $2::date AND $3::date`,
+    [userId, from, to],
+  ).catch(() => ({ rows: [] }));
+
+  const map = new Map<string, { total_minutes: number; status: TimesheetStatus }>();
+  for (const r of (res.rows || []) as Array<Record<string, unknown>>) {
+    map.set(String(r.entry_date).slice(0, 10), {
+      total_minutes: toNumber(r.total_minutes),
+      status: normalizeStatus(r.status),
+    });
+  }
+  return weekDates.map((d) => {
+    const row = map.get(d.iso);
+    return {
+      entry_date: d.iso,
+      weekday: d.weekday,
+      total_minutes: row?.total_minutes ?? 0,
+      status: row?.status ?? "missing",
+    };
+  });
+}
+
 export async function getTimesheetMe(userId: number, entryDate: string) {
   const header = await getOrCreateTimesheetHeader({ userId, entryDate, source: "self" });
-  const entries = header ? await getTimesheetEntries(header.id) : [];
-  const refreshedHeader = header ? await getTimesheetHeaderById(header.id) : null;
-  return { header: refreshedHeader, entries };
+  const [entries, refreshedHeader, week] = await Promise.all([
+    header ? getTimesheetEntries(header.id) : Promise.resolve([]),
+    header ? getTimesheetHeaderById(header.id) : Promise.resolve(null),
+    getTimesheetWeek(userId, entryDate),
+  ]);
+  return { header: refreshedHeader, entries, week };
 }
 
 export async function getTimesheetSummary(entryDate: string) {
@@ -377,7 +479,7 @@ export async function getTimesheetRegister(filters: {
     attendance_enabled: Boolean(row.attendance_enabled),
     entry_date: String(row.entry_date || ""),
     total_minutes: toNumber(row.total_minutes),
-    status: String(row.status) === "submitted" ? "submitted" : "draft",
+    status: normalizeStatus(row.status),
     notes: row.notes ? String(row.notes) : null,
     entry_count: toNumber(row.entry_count),
     updated_at: String(row.updated_at || ""),

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { queuePayrollItem } from "@/lib/salary/payrollQueue";
+import { runWithCronHeartbeat } from "@/lib/cronHealth";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export async function POST(request: Request) {
@@ -17,15 +18,18 @@ export async function POST(request: Request) {
       { status: 400 },
     );
   try {
-    const items = (
-      await query(
-        "SELECT id,attempts FROM hrms_payroll_batch_items WHERE batch_id=$1 AND status='queued'",
-        [body.batchId],
-      )
-    ).rows;
-    for (const item of items)
-      await queuePayrollItem(Number(item.id), Number(item.attempts));
-    return NextResponse.json({ queued: items.length, batchId: body.batchId });
+    const out = await runWithCronHeartbeat("payslips-monthly", async () => {
+      const items = (
+        await query(
+          "SELECT id,attempts FROM hrms_payroll_batch_items WHERE batch_id=$1 AND status='queued'",
+          [body.batchId],
+        )
+      ).rows;
+      for (const item of items)
+        await queuePayrollItem(Number(item.id), Number(item.attempts));
+      return { queued: items.length, batchId: body.batchId };
+    });
+    return NextResponse.json(out);
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : "Queue unavailable." },
