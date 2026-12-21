@@ -68,11 +68,24 @@ export async function sendChatDesktopNotification(params: {
 
   const androidBridge =
     typeof window !== "undefined"
-      ? (window as unknown as { atsAndroid?: { notify?: (t: string, b: string, id: number) => void } }).atsAndroid
+      ? (
+          window as unknown as {
+            atsAndroid?: {
+              notify?: (t: string, b: string, id: number) => void;
+              notifyWithId?: (t: string, b: string, id: number, messageId: number) => void;
+            };
+          }
+        ).atsAndroid
       : undefined;
-  if (androidBridge?.notify) {
+  if (androidBridge?.notifyWithId || androidBridge?.notify) {
     try {
-      androidBridge.notify(title, body, conversationId || 0);
+      const msgMatch = /-(\d+)$/.exec(tag);
+      const messageId = msgMatch ? Number(msgMatch[1]) : 0;
+      if (androidBridge.notifyWithId) {
+        androidBridge.notifyWithId(title, body, conversationId || 0, messageId);
+      } else {
+        androidBridge.notify?.(title, body, conversationId || 0);
+      }
       return true;
     } catch {
       return false;

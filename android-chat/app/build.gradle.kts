@@ -17,8 +17,8 @@ android {
     applicationId = "com.aasthix.chat"
     minSdk = 26
     targetSdk = 36
-    versionCode = 4
-    versionName = "1.0.3"
+    versionCode = 7
+    versionName = "1.0.6"
   }
 
   signingConfigs {
@@ -97,4 +97,5 @@ dependencies {
   implementation(libs.androidx.navigation3.ui)
   implementation(libs.androidx.navigation3.runtime)
   implementation(libs.androidx.lifecycle.viewmodel.navigation3)
+  implementation(libs.androidx.work.runtime.ktx)
 }

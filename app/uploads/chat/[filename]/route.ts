@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { readFile } from "fs/promises";
 import path from "path";
+import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 
 export const runtime = "nodejs";
@@ -32,8 +33,26 @@ function isSafeFilename(value: string): boolean {
   return /^[A-Za-z0-9._-]+$/.test(value);
 }
 
+function sanitizeDisplayFilename(raw: string, ext: string): string {
+  const base = path.basename(raw).replace(/[\u0000-\u001f\u007f<>:"/\\|?*]/g, "_").trim();
+  const cleaned = base.replace(/\s+/g, " ").slice(0, 180);
+  if (!cleaned || cleaned === "." || cleaned === "..") return `attachment${ext}`;
+  if (ext && !cleaned.toLowerCase().endsWith(ext.toLowerCase())) {
+    return `${cleaned}${ext}`;
+  }
+  return cleaned;
+}
+
+function buildContentDisposition(disposition: "inline" | "attachment", displayName: string): string {
+  const asciiFallback = displayName
+    .replace(/[^\x20-\x7e]/g, "_")
+    .replace(/["\\]/g, "_");
+  const encoded = encodeURIComponent(displayName).replace(/['()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `${disposition}; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
+}
+
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: { filename: string } }
 ) {
   try {
@@ -58,12 +77,37 @@ export async function GET(
     const ext = path.extname(filename).toLowerCase();
     const contentType = MIME_BY_EXT[ext] || "application/octet-stream";
 
+    const urlObj = new URL(request.url);
+    const wantsDownload = urlObj.searchParams.get("download") === "1";
+    const queryName = urlObj.searchParams.get("name")?.trim() || "";
+
+    let originalName = "";
+    try {
+      const dbRes = await query(
+        `SELECT m.attachment_name
+         FROM messages m
+         JOIN conversation_members cm ON cm.conversation_id = m.conversation_id
+         WHERE m.attachment_url = $1
+           AND cm.user_id = $2
+           AND m.attachment_name IS NOT NULL
+         ORDER BY m.id DESC
+         LIMIT 1`,
+        [`/uploads/chat/${filename}`, auth.access.user_id]
+      );
+      originalName = String((dbRes.rows?.[0] as { attachment_name?: string } | undefined)?.attachment_name || "").trim();
+    } catch {
+      // Fallback to queryName or disk filename if DB lookup is unavailable.
+    }
+
+    const displayName = sanitizeDisplayFilename(originalName || queryName || filename, ext);
+    const disposition = wantsDownload ? "attachment" : "inline";
+
     return new NextResponse(fileBuffer, {
       status: 200,
       headers: {
         "Content-Type": contentType,
         "Content-Length": String(fileBuffer.byteLength),
-        "Content-Disposition": `inline; filename="${filename}"`,
+        "Content-Disposition": buildContentDisposition(disposition, displayName),
         "Cache-Control": "private, max-age=3600",
       },
     });

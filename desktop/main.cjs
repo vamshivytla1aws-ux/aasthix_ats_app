@@ -1,5 +1,5 @@
 const path = require("path");
-const { app, BrowserWindow, Menu, shell, Tray, nativeImage, ipcMain, Notification } = require("electron");
+const { app, BrowserWindow, Menu, shell, Tray, nativeImage, ipcMain, Notification, session } = require("electron");
 const { autoUpdater } = require("electron-updater");
 
 const APP_NAME = "Aasthix chat";
@@ -474,6 +474,25 @@ if (!gotLock) {
 } else {
   app.on("second-instance", () => showMainWindow());
   app.whenReady().then(() => {
+    if (process.platform === "win32") {
+      app.setAppUserModelId("com.aasthix.ats.desktop");
+    }
+    session.defaultSession.on("will-download", (_event, item) => {
+      try {
+        const parsed = new URL(item.getURL());
+        const queryName = parsed.searchParams.get("name")?.trim();
+        const currentName = item.getFilename();
+        const looksLikeGenerated = /^\d{10,}-[0-9a-f]{8,}\./i.test(currentName);
+        if (queryName && looksLikeGenerated) {
+          const safe = path.basename(queryName).replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").trim();
+          const ext = path.extname(currentName);
+          const finalName = ext && !safe.toLowerCase().endsWith(ext.toLowerCase()) ? `${safe}${ext}` : safe;
+          if (finalName) {
+            item.setSaveDialogOptions({ defaultPath: path.join(app.getPath("downloads"), finalName) });
+          }
+        }
+      } catch {}
+    });
     applyLaunchAtLogin();
     createTray();
     createAppMenu();

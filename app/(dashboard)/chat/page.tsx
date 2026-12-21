@@ -739,7 +739,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
   const { data: convData, error: conversationError, isLoading: conversationsLoading, mutate: mutateConvs } = useSWR<{ conversations: Conversation[] }>(
     "/api/chat/conversations",
     dashboardFetcher,
-    { refreshInterval: 30_000 }
+    { refreshInterval: 12_000, refreshWhenHidden: true }
   );
 
   const conversations = useMemo(
@@ -1195,6 +1195,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
         >
           {activeConversation ? (
             <ChatWorkspace
+              key={activeConversation.id}
               conversation={activeConversation}
               currentUserId={currentUserId}
               currentUserRole={currentUserRole}
@@ -1367,6 +1368,10 @@ function ChatWorkspace({
   const [mentionOpen, setMentionOpen] = useState(false);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [nowTick, setNowTick] = useState(Date.now());
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const timelineRef = useRef<HTMLDivElement>(null);
+  const initialScrollDoneRef = useRef(false);
+  const stickToBottomRef = useRef(true);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -1452,8 +1457,11 @@ function ChatWorkspace({
   const resizeComposer = useCallback(() => {
     if (!textareaRef.current) return;
     textareaRef.current.style.height = "auto";
+    const isMobile = typeof window !== "undefined" && window.innerWidth < 768;
+    const minH = isMobile ? 36 : 48;
+    const maxH = isMobile ? 112 : 220;
     const scrollHeight = textareaRef.current.scrollHeight;
-    textareaRef.current.style.height = `${Math.min(Math.max(scrollHeight, 56), 220)}px`;
+    textareaRef.current.style.height = `${Math.min(Math.max(scrollHeight, minH), maxH)}px`;
   }, []);
 
   // SSE is the primary transport; polling is only a bounded recovery path.
@@ -1461,7 +1469,7 @@ function ChatWorkspace({
   const { data: messageData, mutate: mutateMessages } = useSWR<{ messages: Message[] }>(
     `/api/chat/conversations/${conversation.id}/messages?limit=100`,
     dashboardFetcher,
-    { refreshInterval: messageRefreshInterval }
+    { refreshInterval: messageRefreshInterval, revalidateOnMount: true, refreshWhenHidden: true }
   );
   const messages = useMemo(() => messageData?.messages ?? [], [messageData]);
 
@@ -1596,11 +1604,34 @@ function ChatWorkspace({
   }, [conversation.id, conversation.unread_count, onMutateConversations, onPatchConversation]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length]);
+    const el = timelineRef.current;
+    if (!el || messages.length === 0) return;
+    const latest = messages[messages.length - 1];
+    const scrollToBottom = () => {
+      if (timelineRef.current) {
+        timelineRef.current.scrollTop = timelineRef.current.scrollHeight;
+      }
+    };
+    if (!initialScrollDoneRef.current) {
+      initialScrollDoneRef.current = true;
+      stickToBottomRef.current = true;
+      scrollToBottom();
+      const raf = window.requestAnimationFrame(scrollToBottom);
+      const timer = window.setTimeout(scrollToBottom, 120);
+      return () => {
+        window.cancelAnimationFrame(raf);
+        window.clearTimeout(timer);
+      };
+    }
+    if (stickToBottomRef.current || Number(latest?.sender_id) === Number(currentUserId)) {
+      scrollToBottom();
+    }
+  }, [messages, currentUserId]);
 
   useEffect(() => {
-    textareaRef.current?.focus();
+    if (typeof window !== "undefined" && window.matchMedia("(min-width: 768px)").matches) {
+      textareaRef.current?.focus();
+    }
     try {
       setMessageInput(window.localStorage.getItem(`ats_chat_draft:${conversation.id}`) || "");
     } catch { setMessageInput(""); }
@@ -1640,9 +1671,14 @@ function ChatWorkspace({
       const latestMessageId = Number(latestMessage?.id || 0);
       if (latestMessageId > 0 && latestMessageId !== lastDesktopNotifiedMessageIdRef.current) {
         lastDesktopNotifiedMessageIdRef.current = latestMessageId;
+        const bodyText =
+          latestMessage?.content?.slice(0, 140) ||
+          (latestMessage?.attachment_name
+            ? `Sent ${latestMessage.attachment_type === "image" ? "an image" : latestMessage.attachment_name}`
+            : "New message");
         void sendChatDesktopNotification({
           title: convLabel(conversation, currentUserId),
-          body: latestMessage?.content?.slice(0, 140) || "New message",
+          body: bodyText,
           tag: `chat-msg-${conversation.id}-${latestMessageId}`,
           conversationId: conversation.id,
         });
@@ -3687,6 +3723,15 @@ function ChatWorkspace({
                 <span className="truncate">{conversation.type === "group" ? `${safeConversationMembers.length} members` : "Direct message · Available"}</span>
               </p>
             </div>
+            <button
+              type="button"
+              onClick={() => setMobileSearchOpen((v) => !v)}
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-[var(--chat-border)] bg-[var(--chat-surface)] text-[var(--chat-muted)] md:hidden"
+              aria-label="Search in chat"
+              title="Search in chat"
+            >
+              {mobileSearchOpen ? <X className="h-4 w-4" /> : <Search className="h-4 w-4" />}
+            </button>
             <div className="hidden shrink-0 items-center gap-1 whitespace-nowrap md:flex">
               <button
                 type="button"
@@ -3750,7 +3795,7 @@ function ChatWorkspace({
               </select>
             </div>
           </div>
-          <div className="mt-3 flex items-center gap-2">
+          <div className={mobileSearchOpen ? "mt-2 flex items-center gap-2" : "mt-3 hidden items-center gap-2 md:flex"}>
             <div className="relative min-w-0 flex-1">
               <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
               <input
@@ -3803,7 +3848,14 @@ function ChatWorkspace({
           ) : null}
         </header>
 
-        <div className={`chat-scrollbar ${CHAT_UI_V2_ENABLED ? styles.timeline : "flex-1 overflow-y-auto bg-[linear-gradient(180deg,#0d1428_0%,#0a1020_100%)] px-5 py-4"}`}>
+        <div
+          ref={timelineRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+          }}
+          className={`chat-scrollbar ${CHAT_UI_V2_ENABLED ? styles.timeline : "flex-1 overflow-y-auto bg-[linear-gradient(180deg,#0d1428_0%,#0a1020_100%)] px-5 py-4"}`}
+        >
           {(pinData?.pins?.length ?? 0) > 0 ? (
             <div className="mb-3 flex items-center gap-2 overflow-x-auto rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2">
               <Pin className="h-3.5 w-3.5 text-amber-300" />
@@ -3879,7 +3931,7 @@ function ChatWorkspace({
           ) : null}
 
           <div className={CHAT_UI_V2_ENABLED ? styles.composer : ""}>
-          <div className="mb-1 flex items-center gap-1">
+          <div className="mb-0.5 flex items-center gap-0.5 md:mb-1 md:gap-1">
             <div className="relative">
               <button
                 type="button"
@@ -3887,7 +3939,8 @@ function ChatWorkspace({
                   setShowEmoji((v) => !v);
                   setShowGif(false);
                 }}
-                className="rounded-lg p-2 text-slate-400 transition hover:bg-indigo-500/15 hover:text-indigo-300"
+                className="rounded-lg p-1.5 text-slate-400 transition hover:bg-indigo-500/15 hover:text-indigo-300 md:p-2"
+                aria-label="Emoji"
               >
                 <Smile className="h-4 w-4" />
               </button>
@@ -3900,7 +3953,7 @@ function ChatWorkspace({
                   setShowGif((v) => !v);
                   setShowEmoji(false);
                 }}
-                className="rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-300 transition hover:bg-indigo-500/15 hover:text-indigo-300"
+                className="rounded-lg px-2 py-1 text-xs font-semibold text-slate-300 transition hover:bg-indigo-500/15 hover:text-indigo-300 md:px-2.5"
               >
                 GIF
               </button>
@@ -3914,7 +3967,7 @@ function ChatWorkspace({
                 />
               ) : null}
             </div>
-            <button type="button" onClick={() => fileInputRef.current?.click()} className="rounded-lg p-2 text-slate-400 transition hover:bg-indigo-500/15 hover:text-indigo-300">
+            <button type="button" onClick={() => fileInputRef.current?.click()} className="rounded-lg p-1.5 text-slate-400 transition hover:bg-indigo-500/15 hover:text-indigo-300 md:p-2" aria-label="Attach file">
               <Paperclip className="h-4 w-4" />
             </button>
             <input
@@ -3974,6 +4027,49 @@ function ChatWorkspace({
                   await sendComposer();
                 }
               }}
+              onPaste={(e) => {
+                const items = Array.from(e.clipboardData?.items ?? []);
+                const pasted: File[] = [];
+                const seen = new Set<string>();
+                const extByMime: Record<string, string> = {
+                  "image/png": ".png",
+                  "image/jpeg": ".jpg",
+                  "image/gif": ".gif",
+                  "image/webp": ".webp",
+                  "application/pdf": ".pdf",
+                };
+                const pushFile = (raw: File | null) => {
+                  if (!raw) return;
+                  const sig = `${raw.type}:${raw.size}:${raw.name}`;
+                  if (seen.has(sig)) return;
+                  seen.add(sig);
+                  const ext = extByMime[raw.type] || "";
+                  const hasRealName = raw.name && raw.name.toLowerCase() !== "image.png" && raw.name.trim().length > 0;
+                  if (hasRealName) {
+                    pasted.push(raw);
+                  } else {
+                    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+                    const name = raw.type.startsWith("image/")
+                      ? `screenshot-${stamp}${ext || ".png"}`
+                      : `pasted-file-${stamp}${ext || ".bin"}`;
+                    pasted.push(new window.File([raw], name, { type: raw.type || "image/png" }));
+                  }
+                };
+                for (const item of items) {
+                  if (item.kind === "file") {
+                    pushFile(item.getAsFile());
+                  }
+                }
+                if (pasted.length === 0) {
+                  for (const file of Array.from(e.clipboardData?.files ?? [])) {
+                    pushFile(file);
+                  }
+                }
+                if (pasted.length > 0) {
+                  e.preventDefault();
+                  void uploadFiles(pasted);
+                }
+              }}
               placeholder="Type a message"
               className={CHAT_UI_V2_ENABLED ? "flex-1 overflow-y-auto" : "max-h-[220px] min-h-[56px] flex-1 resize-none overflow-y-auto rounded-2xl border border-[#3a4660] bg-[#0a1121] px-4 py-3 text-sm leading-6 text-slate-100 shadow-[inset_0_1px_2px_rgba(2,6,23,0.45)] outline-none transition placeholder:text-slate-500 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/25"}
             />
@@ -4026,7 +4122,7 @@ function ChatWorkspace({
               ))}
             </div>
           ) : null}
-          <div className="mt-1 flex items-center justify-between text-[10px] text-slate-400">
+          <div className="mt-1 hidden items-center justify-between text-[10px] text-slate-400 md:flex">
             <p>Enter to send • Shift+Enter for new line • Drag files to upload</p>
             <p className="hidden sm:block">
               {messageInput.length}/2000
@@ -4392,6 +4488,15 @@ function ChatWorkspace({
   );
 }
 
+function buildChatAttachmentUrl(url: string, name?: string | null, download = false): string {
+  if (!url.startsWith("/uploads/chat/")) return url;
+  const params = new URLSearchParams();
+  if (download) params.set("download", "1");
+  if (name?.trim()) params.set("name", name.trim());
+  const qs = params.toString();
+  return qs ? `${url}${url.includes("?") ? "&" : "?"}${qs}` : url;
+}
+
 function MessageBubble({
   message,
   isMe,
@@ -4408,6 +4513,7 @@ function MessageBubble({
   onMutateMessages: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editInput, setEditInput] = useState(message.content || "");
 
@@ -4454,60 +4560,97 @@ function MessageBubble({
   return (
     <div
       id={`message-${message.id}`}
-      className={`group ${CHAT_UI_V2_ENABLED ? styles.messageRow : `flex gap-2 ${isMe ? "justify-end" : ""}`}`}
+      className={`group ${
+        CHAT_UI_V2_ENABLED
+          ? `${styles.messageRow} ${isMe ? styles.ownMessageRow : ""} ${actionsOpen ? styles.messageRowActive : ""}`
+          : `flex gap-2 ${isMe ? "justify-end" : ""}`
+      }`}
     >
-      <div className="w-9 shrink-0">
+      {!isMe ? (
+        <div className="w-9 shrink-0">
           {showSender ? (
             <div className={`grid h-9 w-9 place-items-center rounded-xl text-[11px] font-bold text-white shadow-sm ${avatarColor(message.sender_id)}`}>
               {initials(message.sender_name)}
             </div>
           ) : null}
-      </div>
-      <div className={`${CHAT_UI_V2_ENABLED ? styles.messageContent : "max-w-[76%]"} ${CHAT_UI_V2_ENABLED && isMe ? styles.ownMessage : ""}`}>
+        </div>
+      ) : null}
+      <div
+        className={`${CHAT_UI_V2_ENABLED ? styles.messageContent : "max-w-[76%]"} ${
+          CHAT_UI_V2_ENABLED && isMe ? `${styles.messageContentOwn} ${styles.ownMessage}` : ""
+        }`}
+      >
         {showSender ? (
-          <div className="mb-0.5 flex items-baseline gap-2">
+          <div className={`mb-0.5 flex items-baseline gap-2 ${isMe ? "justify-end" : ""}`}>
             <p className={CHAT_UI_V2_ENABLED ? styles.messageSender : "text-[11px] font-semibold text-slate-300"}>{isMe ? "You" : message.sender_name}</p>
             <span className={CHAT_UI_V2_ENABLED ? styles.messageMeta : "text-[10px] text-slate-400"}>{formatTime(message.created_at)}</span>
           </div>
         ) : null}
         {message.attachment_url && isImageAttachment(message) ? (
-          <a href={message.attachment_url} target="_blank" rel="noopener noreferrer">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={message.attachment_url} alt={message.attachment_name || "Attachment"} className="mt-1 max-h-80 rounded-xl border border-[var(--chat-border)] object-contain shadow-sm" />
-          </a>
+          <div className={`group/img relative mt-1 inline-block ${isMe ? "self-end" : "self-start"}`}>
+            <a href={buildChatAttachmentUrl(message.attachment_url, message.attachment_name, false)} target="_blank" rel="noopener noreferrer">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={message.attachment_url} alt={message.attachment_name || "Attachment"} className="max-h-80 rounded-xl border border-[var(--chat-border)] object-contain shadow-sm" />
+            </a>
+            <a
+              href={buildChatAttachmentUrl(message.attachment_url, message.attachment_name, true)}
+              download={message.attachment_name || undefined}
+              onClick={(e) => e.stopPropagation()}
+              className="absolute right-2 top-2 grid h-8 w-8 place-items-center rounded-lg bg-slate-900/75 text-white opacity-90 shadow transition hover:bg-slate-900 md:opacity-0 md:group-hover/img:opacity-100"
+              title={`Download ${message.attachment_name || "image"}`}
+              aria-label={`Download ${message.attachment_name || "image"}`}
+            >
+              <Download className="h-3.5 w-3.5" />
+            </a>
+          </div>
         ) : null}
         {message.attachment_url && message.attachment_type === "file" ? (
-          <a
-            href={message.attachment_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={`mt-1 flex items-center gap-2 rounded-xl border px-3 py-2 ${
-              isMe ? "border-indigo-300/40 bg-indigo-50" : "border-slate-200 bg-slate-50"
-            }`}
-          >
-            <FileBadge name={message.attachment_name || ""} />
-            <div className="min-w-0">
-              <p className="truncate text-xs font-medium text-slate-800">{message.attachment_name || "Attachment"}</p>
-              <p className="text-[10px] text-slate-400">{formatFileSize(message.attachment_size)}</p>
-            </div>
-            <Download className="ml-auto h-3.5 w-3.5 text-slate-400" />
-          </a>
+          <div className="mt-1 flex items-center gap-2 rounded-xl border border-[var(--chat-border)] bg-[var(--chat-surface-soft)] px-3 py-2 text-[var(--chat-text)]">
+            <a
+              href={buildChatAttachmentUrl(message.attachment_url, message.attachment_name, false)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex min-w-0 flex-1 items-center gap-2"
+            >
+              <FileBadge name={message.attachment_name || ""} />
+              <div className="min-w-0">
+                <p className="truncate text-xs font-medium text-[var(--chat-text)]">{message.attachment_name || "Attachment"}</p>
+                <p className="text-[10px] text-[var(--chat-muted)]">{formatFileSize(message.attachment_size)}</p>
+              </div>
+            </a>
+            <a
+              href={buildChatAttachmentUrl(message.attachment_url, message.attachment_name, true)}
+              download={message.attachment_name || undefined}
+              className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-[var(--chat-border)] bg-[var(--chat-surface)] text-[var(--chat-muted)] transition hover:border-[var(--chat-primary)] hover:text-[var(--chat-primary)]"
+              title={`Download ${message.attachment_name || "file"}`}
+              aria-label={`Download ${message.attachment_name || "file"}`}
+            >
+              <Download className="h-3.5 w-3.5" />
+            </a>
+          </div>
         ) : null}
         {message.content ? (
-          <div className={CHAT_UI_V2_ENABLED ? styles.messageBody : `mt-1 rounded-2xl px-3.5 py-2.5 text-sm leading-5 ${isMe ? "bg-indigo-600 text-white" : "border border-slate-700 bg-slate-800 text-slate-100"}`}>
+          <div
+            onClick={() => {
+              if (!editing && typeof window !== "undefined" && window.innerWidth < 768) {
+                setActionsOpen((prev) => !prev);
+              }
+            }}
+            className={CHAT_UI_V2_ENABLED ? styles.messageBody : `mt-1 rounded-2xl px-3.5 py-2.5 text-sm leading-5 ${isMe ? "bg-indigo-600 text-white" : "border border-slate-700 bg-slate-800 text-slate-100"}`}
+          >
             {editing ? (
               <div className="space-y-2">
                 <textarea
                   rows={2}
                   value={editInput}
                   onChange={(e) => setEditInput(e.target.value)}
-                  className={`w-full resize-none rounded border px-2 py-1 text-xs ${isMe ? "border-indigo-300 text-slate-900" : "border-slate-300 text-slate-900"}`}
+                  className="w-full resize-none rounded border border-[var(--chat-border-strong)] bg-[var(--chat-surface)] px-2 py-1 text-xs text-[var(--chat-text)]"
                 />
                 <div className="flex items-center gap-2">
-                  <button type="button" onClick={saveEdit} className="rounded bg-slate-900/15 px-2 py-1 text-[11px] font-medium">
+                  <button type="button" onClick={saveEdit} className="rounded bg-[var(--chat-primary)] px-2 py-1 text-[11px] font-medium text-white">
                     Save
                   </button>
-                  <button type="button" onClick={() => setEditing(false)} className="rounded bg-slate-900/10 px-2 py-1 text-[11px] font-medium">
+                  <button type="button" onClick={() => setEditing(false)} className="rounded border border-[var(--chat-border)] px-2 py-1 text-[11px] font-medium text-[var(--chat-text)]">
                     Cancel
                   </button>
                 </div>
@@ -4523,7 +4666,7 @@ function MessageBubble({
           </div>
         ) : null}
         {message.reactions && message.reactions.length > 0 ? (
-          <div className="mt-1 flex flex-wrap gap-1">
+          <div className={`mt-1 flex flex-wrap gap-1 ${isMe ? "justify-end" : ""}`}>
             {message.reactions.map((reaction) => (
               <button
                 key={`${message.id}-${reaction.emoji}`}
@@ -4541,7 +4684,7 @@ function MessageBubble({
             ))}
           </div>
         ) : null}
-        {!showSender ? <span className={`mt-1 inline-block ${CHAT_UI_V2_ENABLED ? styles.messageMeta : "text-[10px] text-slate-400"}`}>{formatTime(message.created_at)}</span> : null}
+        {!showSender ? <span className={`mt-0.5 inline-block ${CHAT_UI_V2_ENABLED ? styles.messageMeta : "text-[10px] text-slate-400"}`}>{formatTime(message.created_at)}</span> : null}
         {message.thread_reply_count ? (
           <button type="button" onClick={onOpenThread} className="mt-1 block text-xs font-semibold text-[var(--chat-primary)] hover:underline">
             {message.thread_reply_count} thread repl{message.thread_reply_count === 1 ? "y" : "ies"}
@@ -4554,7 +4697,7 @@ function MessageBubble({
           <button type="button" onClick={() => setMenuOpen((v) => !v)} aria-label="More message actions">•••</button>
         </div>
         {menuOpen ? (
-          <div className={`mt-1 inline-flex rounded border border-[#3a4660] bg-[#0f1629] shadow-sm ${isMe ? "ml-auto" : ""}`}>
+          <div className={`mt-1 inline-flex rounded border border-[#3a4660] bg-[#0f1629] shadow-sm ${isMe ? "self-end" : ""}`}>
             <button
               type="button"
               onClick={() => {
