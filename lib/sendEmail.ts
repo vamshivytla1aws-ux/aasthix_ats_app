@@ -62,6 +62,7 @@ export async function sendEmailMessage(opts: {
   text?: string;
   html?: string;
   replyTo?: string | string[];
+  attachments?: Array<{ filename: string; content: Buffer; contentType?: string }>;
 }): Promise<SendEmailResult> {
   const recipients = opts.to.map((x) => String(x || "").trim()).filter(Boolean);
   const ccRecipients = (opts.cc ?? []).map((x) => String(x || "").trim()).filter(Boolean);
@@ -95,6 +96,12 @@ export async function sendEmailMessage(opts: {
       if (opts.text) payload.text = opts.text;
       if (opts.html) payload.html = opts.html;
       if (opts.replyTo) payload.replyTo = opts.replyTo;
+      if (opts.attachments?.length) {
+        payload.attachments = opts.attachments.map((att) => ({
+          filename: att.filename,
+          content: att.content,
+        }));
+      }
       const result = await resend.emails.send(payload as any);
       if (result.error) {
         const detail = result.error.message || "Resend rejected the email request.";
@@ -133,6 +140,13 @@ export async function sendEmailMessage(opts: {
       text: opts.text,
       html: opts.html,
       replyTo: opts.replyTo,
+      attachments: opts.attachments?.length
+        ? opts.attachments.map((att) => ({
+            filename: att.filename,
+            content: att.content,
+            contentType: att.contentType || "application/octet-stream",
+          }))
+        : undefined,
     });
     const rejected = Array.isArray(info.rejected) ? info.rejected.map(String).filter(Boolean) : [];
     const accepted = Array.isArray(info.accepted) ? info.accepted.map(String).filter(Boolean) : [];

@@ -8,7 +8,7 @@ import {
   type PackageBasis,
 } from "./ctcTypes";
 import type { SalaryCalcResult, SalaryComponent } from "./types";
-export const MAX_CTC = 3_000_000;
+export const MAX_CTC = 10_000_000;
 export const TAX_VERSION = "india-salary-2025-2026-v1";
 export function annualIncomeTax(
   income: number,
@@ -511,7 +511,7 @@ export function quoteCtc(
   const budget = basis === "monthly_ctc" ? round(amount * 12) : amount;
   if (basis === "annual_ctc" || basis === "monthly_ctc") {
     if (budget > MAX_CTC)
-      throw new Error("New packages are limited to ₹30,00,000 annual CTC.");
+      throw new Error("New packages are limited to ₹1,00,00,000 annual CTC.");
     let lo = minimumGross,
       hi = budget / 12;
     if (hi < lo || costAt(lo) > budget + 0.01)
@@ -567,7 +567,7 @@ export function quoteCtc(
       best = Math.min(best, hi);
     }
     if (!Number.isFinite(best))
-      throw new Error("This take-home cannot be achieved within ₹30 lakh CTC.");
+      throw new Error("This take-home cannot be achieved within ₹1 crore CTC.");
     gross = Math.ceil(best * 100 - 0.000001) / 100;
   }
   const result = evaluate(round(gross));
@@ -576,7 +576,7 @@ export function quoteCtc(
       ? budget
       : round(result.cost.companyCost * 12);
   if (ctcAnnual > MAX_CTC + 0.01)
-    throw new Error("The resulting annual company cost exceeds ₹30 lakh.");
+    throw new Error("The resulting annual company cost exceeds ₹1 crore.");
   return {
     ...result,
     basis,

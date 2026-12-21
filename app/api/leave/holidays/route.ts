@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requirePermission } from "@/lib/rbac";
-import { addHoliday, listHolidays } from "@/lib/leave";
+import { addHoliday, deleteHoliday, listHolidays } from "@/lib/leave";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -44,6 +44,35 @@ export async function POST(request: Request) {
         user_message: "Holiday could not be saved.",
       },
       { status: 400 },
+    );
+  }
+}
+
+export async function DELETE(request: Request) {
+  const auth = await requirePermission("leave.manage_policy");
+  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+  const url = new URL(request.url);
+  const id = Number(url.searchParams.get("id") || 0);
+  if (!Number.isInteger(id) || id <= 0) {
+    return NextResponse.json({ error: "Valid holiday id is required." }, { status: 400 });
+  }
+  try {
+    const deleted = await deleteHoliday(id);
+    if (!deleted) return NextResponse.json({ error: "Holiday not found." }, { status: 404 });
+    return NextResponse.json({
+      deleted,
+      operation_status: "success",
+      user_message: "Holiday removed.",
+    });
+  } catch (error) {
+    console.error("DELETE /api/leave/holidays", error);
+    return NextResponse.json(
+      {
+        error: "Failed to remove holiday.",
+        operation_status: "error",
+        user_message: "Holiday could not be removed.",
+      },
+      { status: 500 },
     );
   }
 }

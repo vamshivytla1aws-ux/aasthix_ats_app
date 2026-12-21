@@ -28,6 +28,7 @@ import Toast from "@/components/Toast";
 import { DatePicker, TimePicker } from "@/components/ui/DateTimeFields";
 import "react-big-calendar/lib/css/react-big-calendar.css";
 import ViewportPortal from "@/components/ui/ViewportPortal";
+import InterviewScorecardPanel from "@/components/interviews/InterviewScorecardPanel";
 
 
 const INTERVIEW_ALERTS_KEY = "/api/interviews/alerts";
@@ -1808,6 +1809,13 @@ function InterviewWorkspace() {
                     ) : null}
                   </div>
                 )}
+              </div>
+
+              <div className="mt-4">
+                <InterviewScorecardPanel
+                  applicationId={selectedInterview.id}
+                  jobId={selectedInterview.job_id}
+                />
               </div>
 
               <div className="mt-4">

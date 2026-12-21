@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { isChatRedisPubSubConfigured, subscribeChatEvents } from "@/lib/chat/realtimeBus";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -27,20 +28,50 @@ export async function GET(request: Request) {
   }
 
   let active = true;
+  let unsubscribeBus: (() => void) | null = null;
   const stream = new ReadableStream({
     async start(controller) {
       const encoder = new TextEncoder();
       let lastCursor = 0;
       let lastCallCursor = 0;
       let cursorsInitialized = false;
+      const memberConvIds = new Set<number>();
+      let memberRefreshAt = 0;
+
+      async function refreshMemberConvIds() {
+        const memberRes = await query(
+          `SELECT conversation_id FROM conversation_members WHERE user_id = $1`,
+          [access.user_id],
+        );
+        memberConvIds.clear();
+        for (const r of memberRes.rows as Array<{ conversation_id: number }>) {
+          memberConvIds.add(Number(r.conversation_id));
+        }
+        memberRefreshAt = Date.now();
+      }
+
+      const redisActive = isChatRedisPubSubConfigured();
       controller.enqueue(
         encoder.encode(
           sseEvent({
             event: "ready",
-            payload: { user_id: access.user_id, mode: "sse-realtime", fallback: "polling" },
+            payload: { user_id: access.user_id, mode: redisActive ? "redis-pubsub+sse" : "sse-realtime", fallback: "polling" },
           })
         )
       );
+
+      await refreshMemberConvIds().catch(() => {});
+      unsubscribeBus = subscribeChatEvents((evt) => {
+        if (!active) return;
+        if (conversationId && evt.conversation_id !== conversationId) return;
+        if (!memberConvIds.has(evt.conversation_id)) return;
+        try {
+          controller.enqueue(encoder.encode(sseEvent({ event: evt.event, payload: evt.payload })));
+        } catch {
+          active = false;
+          unsubscribeBus?.();
+        }
+      });
 
       const heartbeat = setInterval(() => {
         if (!active) return;
@@ -89,8 +120,12 @@ export async function GET(request: Request) {
             lastCursor = Number((maxMsgRes.rows[0] as { max_id?: string | number } | undefined)?.max_id ?? 0);
             lastCallCursor = Number((maxCallRes.rows[0] as { max_id?: string | number } | undefined)?.max_id ?? 0);
             cursorsInitialized = true;
-            await new Promise((resolve) => setTimeout(resolve, 2500));
+            await new Promise((resolve) => setTimeout(resolve, redisActive ? 10_000 : 2500));
             continue;
+          }
+
+          if (Date.now() - memberRefreshAt > 15_000) {
+            await refreshMemberConvIds().catch(() => {});
           }
 
           const params: Array<number> = [access.user_id, lastCursor];
@@ -206,6 +241,7 @@ export async function GET(request: Request) {
     },
     cancel() {
       active = false;
+      unsubscribeBus?.();
     },
   });
 

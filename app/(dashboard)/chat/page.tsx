@@ -1951,8 +1951,22 @@ function ChatWorkspace({
     [mentionData]
   );
 
-  const { data: detailsData } = useSWR<ConversationDetails>(
+  const { data: detailsData, mutate: mutateDetails } = useSWR<ConversationDetails>(
     drawerView === "details" ? `/api/chat/conversations/${conversation.id}/details` : null,
+    dashboardFetcher
+  );
+  const { data: filesData, mutate: mutateFiles } = useSWR<{
+    files: Array<{
+      id: number;
+      attachment_type: string | null;
+      attachment_url: string;
+      attachment_name: string | null;
+      attachment_size: number | null;
+      created_at: string;
+      sender_name: string;
+    }>;
+  }>(
+    drawerView === "details" ? `/api/chat/conversations/${conversation.id}/files` : null,
     dashboardFetcher
   );
   const { data: externalInviteData, mutate: mutateExternalInvites } = useSWR<{ invites: ExternalInvite[] }>(
@@ -2044,10 +2058,19 @@ function ChatWorkspace({
         void mutateCallState();
       }, 300);
     };
+    const onCollabEvent = () => {
+      void mutateMessages();
+      void mutateDetails();
+      void mutateFiles();
+      onMutateConversations(200);
+    };
     stream.addEventListener("message.created", onMessageEvent);
     stream.addEventListener("message.updated", onMessageEvent);
     stream.addEventListener("message.deleted", onMessageEvent);
     stream.addEventListener("thread.reply", onMessageEvent);
+    stream.addEventListener("reaction.updated", onCollabEvent);
+    stream.addEventListener("conversation.updated", onCollabEvent);
+    stream.addEventListener("member.changed", onCollabEvent);
     stream.addEventListener("call.state", onCallEvent);
     stream.addEventListener("call.call_start", onCallEvent);
     stream.addEventListener("call.join_success", onCallEvent);
@@ -2062,6 +2085,9 @@ function ChatWorkspace({
       stream.removeEventListener("message.updated", onMessageEvent);
       stream.removeEventListener("message.deleted", onMessageEvent);
       stream.removeEventListener("thread.reply", onMessageEvent);
+      stream.removeEventListener("reaction.updated", onCollabEvent);
+      stream.removeEventListener("conversation.updated", onCollabEvent);
+      stream.removeEventListener("member.changed", onCollabEvent);
       stream.removeEventListener("call.state", onCallEvent);
       stream.removeEventListener("call.call_start", onCallEvent);
       stream.removeEventListener("call.join_success", onCallEvent);
@@ -2072,7 +2098,7 @@ function ChatWorkspace({
       stream.removeEventListener("call.timeout", onCallEvent);
       stream.close();
     };
-  }, [conversation.id, currentUserId, mutateMessages, mutateCallState, mutateCalendar, onMutateConversations]);
+  }, [conversation.id, currentUserId, mutateMessages, mutateDetails, mutateFiles, mutateCallState, mutateCalendar, onMutateConversations]);
 
   useEffect(() => {
     if (conversation.unread_count > 0) {
@@ -5079,6 +5105,14 @@ function ChatWorkspace({
           view={drawerView}
           onClose={() => setDrawerView(null)}
           details={detailsData}
+          sharedFiles={filesData?.files ?? []}
+          currentUserId={currentUserId}
+          onDetailsChanged={() => {
+            void mutateDetails();
+            void mutateFiles();
+            void mutateMessages();
+            onMutateConversations(0);
+          }}
           onOpenProfile={onOpenProfile}
           pins={pinData?.pins ?? []}
           conversationId={conversation.id}
@@ -5998,6 +6032,9 @@ function ChatContextDrawer({
   view,
   onClose,
   details,
+  sharedFiles,
+  currentUserId,
+  onDetailsChanged,
   onOpenProfile,
   pins,
   conversationId,
@@ -6019,6 +6056,17 @@ function ChatContextDrawer({
   view: DrawerView;
   onClose: () => void;
   details?: ConversationDetails;
+  sharedFiles: Array<{
+    id: number;
+    attachment_type: string | null;
+    attachment_url: string;
+    attachment_name: string | null;
+    attachment_size: number | null;
+    created_at: string;
+    sender_name: string;
+  }>;
+  currentUserId: number | null;
+  onDetailsChanged: () => void;
   onOpenProfile: (userId: number, name: string) => void;
   pins: PinnedMessageItem[];
   conversationId: number;
@@ -6048,6 +6096,23 @@ function ChatContextDrawer({
     return local.toISOString().slice(0, 16);
   });
   const [scheduleDuration, setScheduleDuration] = useState(30);
+  const [groupNameDraft, setGroupNameDraft] = useState("");
+  const [memberSearch, setMemberSearch] = useState("");
+  const [memberBusy, setMemberBusy] = useState(false);
+  useEffect(() => {
+    setGroupNameDraft(details?.conversation.name || "");
+  }, [details?.conversation.name]);
+  const { data: userCandidatesData } = useSWR<{ users: Array<{ id: number; full_name: string; email: string }> }>(
+    view === "details" && conversationType === "group" && canDeleteGroup && memberSearch.trim().length >= 2
+      ? `/api/chat/users?search=${encodeURIComponent(memberSearch.trim())}`
+      : null,
+    dashboardFetcher
+  );
+  const existingMemberIds = useMemo(
+    () => new Set((details?.members ?? []).map((m) => Number(m.user_id))),
+    [details?.members]
+  );
+  const addableUsers = (userCandidatesData?.users ?? []).filter((u) => !existingMemberIds.has(Number(u.id)));
   const [calendarBusy, setCalendarBusy] = useState(false);
   const [externalNameInput, setExternalNameInput] = useState("");
   const [externalEmailInput, setExternalEmailInput] = useState("");
@@ -6184,6 +6249,40 @@ function ChatContextDrawer({
               <p className="text-xs uppercase tracking-wide text-slate-400">Conversation</p>
               <p className="mt-1 font-semibold text-slate-100">{details?.conversation.name || "Direct chat"}</p>
               <p className="mt-1 text-xs text-slate-400">Updated {details?.conversation.updated_at ? formatRelative(details.conversation.updated_at) : "-"}</p>
+              {conversationType === "group" && canDeleteGroup ? (
+                <div className="mt-2 flex gap-2">
+                  <input
+                    value={groupNameDraft}
+                    onChange={(e) => setGroupNameDraft(e.target.value)}
+                    maxLength={120}
+                    placeholder="Rename group"
+                    className="min-w-0 flex-1 rounded-lg border border-[#3a4660] bg-[#0b1223] px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-400"
+                  />
+                  <button
+                    type="button"
+                    disabled={memberBusy || !groupNameDraft.trim() || groupNameDraft.trim() === (details?.conversation.name || "").trim()}
+                    onClick={async () => {
+                      setMemberBusy(true);
+                      try {
+                        await apiFetchJson(`/api/chat/conversations/${conversationId}`, {
+                          method: "PATCH",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ name: groupNameDraft.trim() }),
+                        });
+                        onDetailsChanged();
+                        onToast("Group renamed.", "success");
+                      } catch (err) {
+                        onToast(err instanceof Error ? err.message : "Failed to rename group.", "error");
+                      } finally {
+                        setMemberBusy(false);
+                      }
+                    }}
+                    className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                  >
+                    Rename
+                  </button>
+                </div>
+              ) : null}
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div className="rounded-lg border border-[#33405d] bg-[#121a30] p-2 text-center">
@@ -6199,22 +6298,111 @@ function ChatContextDrawer({
               <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Members</p>
               <div className="space-y-1">
                 {(details?.members ?? []).map((m) => (
-                  <button
+                  <div
                     key={m.user_id}
-                    type="button"
-                    onClick={() => onOpenProfile(Number(m.user_id), m.full_name)}
-                    className="flex w-full items-center gap-2.5 rounded-xl border border-[var(--chat-border)] bg-[var(--chat-surface-soft)] px-2.5 py-2 text-left transition hover:border-[var(--chat-primary)]"
+                    className="flex w-full items-center gap-2 rounded-xl border border-[var(--chat-border)] bg-[var(--chat-surface-soft)] px-2.5 py-2"
                   >
-                    <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[10px] font-bold text-white ${avatarColor(Number(m.user_id))}`}>
-                      {initials(m.full_name)}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium text-[var(--chat-text)]">{m.full_name}</span>
-                      <span className="block truncate text-xs text-[var(--chat-muted)]">{m.email}</span>
-                    </span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenProfile(Number(m.user_id), m.full_name)}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                    >
+                      <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[10px] font-bold text-white ${avatarColor(Number(m.user_id))}`}>
+                        {initials(m.full_name)}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium text-[var(--chat-text)]">{m.full_name}</span>
+                        <span className="block truncate text-xs text-[var(--chat-muted)]">{m.email}</span>
+                      </span>
+                    </button>
+                    {conversationType === "group" && canDeleteGroup && Number(m.user_id) !== Number(currentUserId) ? (
+                      <button
+                        type="button"
+                        disabled={memberBusy}
+                        onClick={async () => {
+                          setMemberBusy(true);
+                          try {
+                            await apiFetchJson(`/api/chat/conversations/${conversationId}/members`, {
+                              method: "DELETE",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ user_id: Number(m.user_id) }),
+                            });
+                            onDetailsChanged();
+                            onToast(`Removed ${m.full_name}.`, "success");
+                          } catch (err) {
+                            onToast(err instanceof Error ? err.message : "Failed to remove member.", "error");
+                          } finally {
+                            setMemberBusy(false);
+                          }
+                        }}
+                        className="rounded px-2 py-1 text-[10px] font-semibold text-rose-500 hover:bg-rose-500/10 disabled:opacity-50"
+                      >
+                        Remove
+                      </button>
+                    ) : null}
+                  </div>
                 ))}
               </div>
+              {conversationType === "group" && canDeleteGroup ? (
+                <div className="mt-2 space-y-1.5">
+                  <input
+                    value={memberSearch}
+                    onChange={(e) => setMemberSearch(e.target.value)}
+                    placeholder="Add member by name or email…"
+                    className="w-full rounded-lg border border-[#3a4660] bg-[#0b1223] px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-400"
+                  />
+                  {addableUsers.slice(0, 5).map((u) => (
+                    <button
+                      key={u.id}
+                      type="button"
+                      disabled={memberBusy}
+                      onClick={async () => {
+                        setMemberBusy(true);
+                        try {
+                          await apiFetchJson(`/api/chat/conversations/${conversationId}/members`, {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ user_ids: [u.id] }),
+                          });
+                          setMemberSearch("");
+                          onDetailsChanged();
+                          onToast(`Added ${u.full_name}.`, "success");
+                        } catch (err) {
+                          onToast(err instanceof Error ? err.message : "Failed to add member.", "error");
+                        } finally {
+                          setMemberBusy(false);
+                        }
+                      }}
+                      className="flex w-full items-center justify-between rounded-lg border border-[#3a4660] bg-[#0b1223] px-2.5 py-1.5 text-left text-xs text-slate-100 hover:border-indigo-400"
+                    >
+                      <span className="truncate">{u.full_name} ({u.email})</span>
+                      <span className="ml-2 shrink-0 font-semibold text-indigo-400">Add</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+            <div className="rounded-xl border border-[#33405d] bg-[#121a30] p-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Shared files &amp; media</p>
+              {sharedFiles.length === 0 ? (
+                <p className="mt-2 text-xs text-slate-400">No files shared in this conversation yet.</p>
+              ) : (
+                <ul className="mt-2 space-y-1.5">
+                  {sharedFiles.slice(0, 20).map((f) => (
+                    <li key={f.id}>
+                      <a
+                        href={f.attachment_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between gap-2 rounded-lg border border-[#3a4660] bg-[#0b1223] px-2.5 py-1.5 text-xs text-slate-100 hover:border-indigo-400"
+                      >
+                        <span className="truncate">{f.attachment_name || "Attachment"}</span>
+                        <span className="shrink-0 text-[10px] text-slate-400">{f.sender_name}</span>
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
             <div className="rounded-xl border border-[#33405d] bg-[#121a30] p-3">
               <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">External guest access</p>

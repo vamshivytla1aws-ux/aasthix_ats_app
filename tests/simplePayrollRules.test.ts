@@ -85,7 +85,7 @@ it("validates custom money, statutory facts and the annual budget limit", () => 
       employeeId: 2,
       month: "2026-12",
       basis: "annual_ctc",
-      amount: 3000000.01,
+      amount: 10000000.01,
     }),
   ).toThrow();
   expect(() =>
