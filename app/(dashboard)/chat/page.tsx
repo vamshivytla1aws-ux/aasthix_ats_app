@@ -1538,9 +1538,29 @@ function ChatWorkspace({
         return;
       }
       if (!incoming || Number(incoming.conversation_id) !== Number(conversation.id)) return;
+      if (incoming.parent_message_id != null) {
+        void mutateMessages();
+        onMutateConversations(1200);
+        return;
+      }
       void mutateMessages((current) => {
-        const rows = current?.messages ?? [];
+        if (!current) {
+          return current;
+        }
+        const rows = current.messages ?? [];
         const index = rows.findIndex((item) => Number(item.id) === Number(incoming!.id));
+        if (index >= 0) {
+          const existing = rows[index];
+          const merged = {
+            ...existing,
+            ...incoming!,
+            sender_name: incoming!.sender_name || existing.sender_name || (Number(incoming!.sender_id) === Number(currentUserId) ? "You" : "Team member"),
+            reactions: incoming!.reactions ?? existing.reactions ?? [],
+            mentions: incoming!.mentions ?? existing.mentions ?? [],
+            delivery_state: incoming!.delivery_state || existing.delivery_state || "delivered",
+          } as Message;
+          return { ...current, messages: rows.map((item, itemIndex) => itemIndex === index ? merged : item) };
+        }
         const normalized = {
           ...incoming!,
           sender_name: incoming!.sender_name || (Number(incoming!.sender_id) === Number(currentUserId) ? "You" : "Team member"),
@@ -1548,8 +1568,10 @@ function ChatWorkspace({
           mentions: incoming!.mentions || [],
           delivery_state: incoming!.delivery_state || "delivered",
         } as Message;
-        if (index >= 0) return { ...(current || { messages: [] }), messages: rows.map((item, itemIndex) => itemIndex === index ? { ...item, ...normalized } : item) };
-        return { ...(current || { messages: [] }), messages: [...rows, normalized] };
+        const nextRows = [...rows, normalized].sort(
+          (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime() || Number(a.id) - Number(b.id)
+        );
+        return { ...current, messages: nextRows };
       }, { revalidate: false });
       onMutateConversations(1200);
     };
@@ -3853,6 +3875,11 @@ function ChatWorkspace({
           onScroll={(e) => {
             const el = e.currentTarget;
             stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+          }}
+          onLoadCapture={() => {
+            if (stickToBottomRef.current && timelineRef.current) {
+              timelineRef.current.scrollTop = timelineRef.current.scrollHeight;
+            }
           }}
           className={`chat-scrollbar ${CHAT_UI_V2_ENABLED ? styles.timeline : "flex-1 overflow-y-auto bg-[linear-gradient(180deg,#0d1428_0%,#0a1020_100%)] px-5 py-4"}`}
         >

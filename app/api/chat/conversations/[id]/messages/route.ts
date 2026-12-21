@@ -109,7 +109,10 @@ export async function GET(
     const messages = (res.rows as Array<Record<string, unknown>>).reverse();
     const hasMore = messages.length === limit;
 
-    return NextResponse.json({ messages, has_more: hasMore });
+    return NextResponse.json(
+      { messages, has_more: hasMore },
+      { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } }
+    );
   } catch (error) {
     console.error("chat/messages GET", error);
     return NextResponse.json({ error: "Failed to load messages" }, { status: 500 });

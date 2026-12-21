@@ -32,6 +32,7 @@ export async function GET(request: Request) {
       const encoder = new TextEncoder();
       let lastCursor = 0;
       let lastCallCursor = 0;
+      let cursorsInitialized = false;
       controller.enqueue(
         encoder.encode(
           sseEvent({
@@ -43,11 +44,55 @@ export async function GET(request: Request) {
 
       const heartbeat = setInterval(() => {
         if (!active) return;
-        controller.enqueue(encoder.encode(`event: heartbeat\ndata: {"ts":"${new Date().toISOString()}"}\n\n`));
+        try {
+          controller.enqueue(encoder.encode(`event: heartbeat\ndata: {"ts":"${new Date().toISOString()}"}\n\n`));
+        } catch {
+          clearInterval(heartbeat);
+        }
       }, 15_000);
 
       while (active) {
         try {
+          if (!cursorsInitialized) {
+            const initParams: Array<number> = [access.user_id];
+            let initConvoFilter = "";
+            let initCallConvoFilter = "";
+            if (conversationId) {
+              initParams.push(conversationId);
+              initConvoFilter = ` AND m.conversation_id = $${initParams.length}`;
+              initCallConvoFilter = ` AND r.conversation_id = $${initParams.length}`;
+            }
+
+            const [maxMsgRes, maxCallRes] = await Promise.all([
+              query(
+                `SELECT COALESCE(MAX(m.id), 0)::bigint AS max_id
+                 FROM messages m
+                 JOIN conversation_members cm
+                   ON cm.conversation_id = m.conversation_id
+                  AND cm.user_id = $1
+                 WHERE 1=1 ${initConvoFilter}`,
+                initParams
+              ),
+              query(
+                `SELECT COALESCE(MAX(e.id), 0)::bigint AS max_id
+                 FROM chat_call_events e
+                 JOIN chat_call_rooms r
+                   ON r.id = e.room_id
+                 JOIN conversation_members cm
+                   ON cm.conversation_id = r.conversation_id
+                  AND cm.user_id = $1
+                 WHERE 1=1 ${initCallConvoFilter}`,
+                initParams
+              ),
+            ]);
+
+            lastCursor = Number((maxMsgRes.rows[0] as { max_id?: string | number } | undefined)?.max_id ?? 0);
+            lastCallCursor = Number((maxCallRes.rows[0] as { max_id?: string | number } | undefined)?.max_id ?? 0);
+            cursorsInitialized = true;
+            await new Promise((resolve) => setTimeout(resolve, 2500));
+            continue;
+          }
+
           const params: Array<number> = [access.user_id, lastCursor];
           let convoFilter = "";
           if (conversationId) {
