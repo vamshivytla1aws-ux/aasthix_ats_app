@@ -518,25 +518,44 @@ function getAndroidChatBridge(): AndroidChatBridgeApi | null {
   return (window as unknown as { atsAndroid?: AndroidChatBridgeApi }).atsAndroid ?? null;
 }
 
+let sharedToneAudioCtx: AudioContext | null = null;
 function playTone(kind: "message" | "ring", durationMs = 180, volume = 1) {
   if (typeof window === "undefined") return;
   const Ctx = (window as typeof window & { webkitAudioContext?: typeof AudioContext }).AudioContext ||
     (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!Ctx) return;
-  const ctx = new Ctx();
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-  osc.type = kind === "ring" ? "square" : "triangle";
-  osc.frequency.value = kind === "ring" ? 860 : 1040;
-  gain.gain.setValueAtTime(0.0001, ctx.currentTime);
-  const clampedVolume = Math.min(1, Math.max(0, volume));
-  const peak = (kind === "ring" ? 0.18 : 0.08) * clampedVolume;
-  gain.gain.exponentialRampToValueAtTime(peak, ctx.currentTime + 0.02);
-  gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + durationMs / 1000);
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-  osc.start();
-  osc.stop(ctx.currentTime + durationMs / 1000 + 0.02);
+  try {
+    if (!sharedToneAudioCtx || sharedToneAudioCtx.state === "closed") {
+      sharedToneAudioCtx = new Ctx();
+    }
+    const ctx = sharedToneAudioCtx;
+    if (ctx.state === "suspended") {
+      void ctx.resume().catch(() => {});
+    }
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = kind === "ring" ? "square" : "triangle";
+    osc.frequency.value = kind === "ring" ? 860 : 1040;
+    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+    const clampedVolume = Math.min(1, Math.max(0, volume));
+    const peak = (kind === "ring" ? 0.18 : 0.08) * clampedVolume;
+    gain.gain.exponentialRampToValueAtTime(peak, ctx.currentTime + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + durationMs / 1000);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch {
+        // no-op
+      }
+    };
+    osc.start();
+    osc.stop(ctx.currentTime + durationMs / 1000 + 0.02);
+  } catch {
+    // ignore audio playback restrictions
+  }
 }
 
 function getRtcIceServers() {
@@ -1623,6 +1642,13 @@ function ChatWorkspace({
   useEffect(() => {
     activeRoomIdRef.current = activeRoomId;
   }, [activeRoomId]);
+  const [callStats, setCallStats] = useState<{
+    rttMs: number | null;
+    protocol: string | null;
+    candidateType: string | null;
+    packetLossPct: number | null;
+  } | null>(null);
+  const pushCallTelemetryRef = useRef<((reason: string) => Promise<void>) | null>(null);
   const [moderationBusy, setModerationBusy] = useState<null | "mute" | "unmute" | "remove" | "end_all">(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [audioLevel, setAudioLevel] = useState(0);
@@ -1824,12 +1850,12 @@ function ChatWorkspace({
   const { data: calendarData, mutate: mutateCalendar } = useSWR<{ events: ChatCalendarEvent[] }>(
     `/api/chat/conversations/${conversation.id}/calendar?limit=40`,
     dashboardFetcher,
-    { refreshInterval: callState === "idle" ? 20_000 : isCallHotPath ? 650 : 1_500 }
+    { refreshInterval: callState === "idle" ? 25_000 : isCallHotPath ? 5_000 : 12_000 }
   );
   const { data: callStateData, mutate: mutateCallState } = useSWR<{ operation_status: string; call: ChatCalendarEvent | null }>(
     `/api/chat/conversations/${conversation.id}/calls/state`,
     dashboardFetcher,
-    { refreshInterval: callState === "idle" ? 2_000 : isCallHotPath ? 500 : 1_200 }
+    { refreshInterval: callState === "idle" ? 4_000 : isCallHotPath ? 2_000 : 4_000 }
   );
 
   useEffect(() => {
@@ -2559,6 +2585,8 @@ function ChatWorkspace({
     for (const [, audio] of remoteAudioRef.current.entries()) {
       try {
         audio.pause();
+        audio.srcObject = null;
+        audio.remove?.();
       } catch {
         // no-op
       }
@@ -2567,11 +2595,14 @@ function ChatWorkspace({
     for (const [, mediaEl] of liveKitAudioRef.current.entries()) {
       try {
         mediaEl.pause();
+        (mediaEl as HTMLAudioElement).srcObject = null;
+        mediaEl.remove?.();
       } catch {
         // no-op
       }
     }
     liveKitAudioRef.current.clear();
+    setCallStats(null);
     if (localStreamRef.current) {
       for (const track of localStreamRef.current.getTracks()) track.stop();
       localStreamRef.current = null;
@@ -2666,6 +2697,9 @@ function ChatWorkspace({
 
     if (permission === "denied") {
       messages.push("Microphone permission denied.");
+    } else if (permission === "granted" && micAvailable) {
+      // Avoid rapidly opening and closing the mic driver right before LiveKit captures it.
+      micCaptureOk = true;
     } else if (typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
@@ -2735,13 +2769,7 @@ function ChatWorkspace({
           }
         }
         await participant.setMicrophoneEnabled(false).catch(() => {});
-        // Desktop/Electron publish recovery: reacquire local audio track before republish.
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-          localStreamRef.current = stream;
-        } catch {
-          // no-op; fallback to participant publish path
-        }
+        // Let LiveKit reacquire and own the single microphone track directly.
         await participant.setMicrophoneEnabled(true).catch(() => {});
         await new Promise((resolve) => window.setTimeout(resolve, 350));
         const { localAudioPublished } = readLiveKitAudioState();
@@ -2805,11 +2833,8 @@ function ChatWorkspace({
       }
       setRemoteAudioTracksCount(readLiveKitAudioState().remoteAudioTrackCount);
     }
-    if (room?.localParticipant) {
-      void room.localParticipant
-        .setMicrophoneEnabled(false)
-        .then(() => room.localParticipant.setMicrophoneEnabled(true))
-        .catch(() => {});
+    if (room?.startAudio) {
+      void room.startAudio().catch(() => {});
     }
     window.setTimeout(() => {
       const { remoteAudioTrackCount } = readLiveKitAudioState();
@@ -2952,6 +2977,9 @@ function ChatWorkspace({
     },
     [activeRoomId, activeCall?.id, activeCall?.joined_count, activeCall?.is_active, audioLevel, cameraEnabled, connectionState, mediaError, meJoinedInActiveCall, micEnabled, readLiveKitAudioState],
   );
+  useEffect(() => {
+    pushCallTelemetryRef.current = pushCallTelemetry;
+  }, [pushCallTelemetry]);
 
   useEffect(() => {
     if (!activeCall?.is_active || !meJoinedInActiveCall) return;
@@ -2964,23 +2992,23 @@ function ChatWorkspace({
     if (delay > 2000) {
       callerVisibilitySloMissReportedRef.current = true;
       pendingRecoveryTelemetryReasonRef.current = "caller_visibility_slo_miss";
-      void pushCallTelemetry("state_change");
+      void pushCallTelemetryRef.current?.("state_change");
     }
-  }, [activeCall?.is_active, meJoinedInActiveCall, pushCallTelemetry]);
+  }, [activeCall?.is_active, meJoinedInActiveCall]);
 
   useEffect(() => {
-    if (!activeCall || !activeCall.is_active) {
+    if (!activeCall?.is_active) {
       if (telemetryIntervalRef.current) {
         window.clearInterval(telemetryIntervalRef.current);
         telemetryIntervalRef.current = null;
       }
       return;
     }
-    void pushCallTelemetry("state_change");
+    void pushCallTelemetryRef.current?.("state_change");
     if (!telemetryIntervalRef.current) {
       telemetryIntervalRef.current = window.setInterval(() => {
-        void pushCallTelemetry("interval");
-      }, 8000);
+        void pushCallTelemetryRef.current?.("interval");
+      }, 15_000);
     }
     return () => {
       if (telemetryIntervalRef.current) {
@@ -2988,20 +3016,75 @@ function ChatWorkspace({
         telemetryIntervalRef.current = null;
       }
     };
-  }, [activeCall, pushCallTelemetry]);
+  }, [activeCall?.is_active]);
+
+  useEffect(() => {
+    if (callState !== "connected" || !liveKitRoomRef.current) {
+      setCallStats(null);
+      return;
+    }
+    let cancelled = false;
+    const readStats = async () => {
+      const room = liveKitRoomRef.current;
+      const pc: RTCPeerConnection | undefined =
+        room?.engine?.pcManager?.publisher?.pc || room?.engine?.pcManager?.subscriber?.pc;
+      if (!pc || typeof pc.getStats !== "function") return;
+      try {
+        const report = await pc.getStats();
+        let rttMs: number | null = null;
+        let protocol: string | null = null;
+        let candidateType: string | null = null;
+        let localCandId: string | null = null;
+        let packetsLost = 0;
+        let packetsReceived = 0;
+        report.forEach((stat: any) => {
+          if (stat.type === "candidate-pair" && stat.state === "succeeded" && (stat.nominated || stat.selected)) {
+            if (typeof stat.currentRoundTripTime === "number") {
+              rttMs = Math.round(stat.currentRoundTripTime * 1000);
+            }
+            if (typeof stat.localCandidateId === "string") localCandId = stat.localCandidateId;
+          }
+          if (stat.type === "inbound-rtp" && stat.kind === "audio") {
+            packetsLost += Number(stat.packetsLost || 0);
+            packetsReceived += Number(stat.packetsReceived || 0);
+          }
+        });
+        if (localCandId) {
+          const cand: any = report.get(localCandId);
+          if (cand) {
+            protocol = typeof cand.protocol === "string" ? cand.protocol.toUpperCase() : null;
+            candidateType = typeof cand.candidateType === "string" ? cand.candidateType : null;
+          }
+        }
+        const total = packetsLost + packetsReceived;
+        const packetLossPct = total > 0 ? Math.round((packetsLost / total) * 1000) / 10 : null;
+        if (!cancelled) {
+          setCallStats({ rttMs, protocol, candidateType, packetLossPct });
+        }
+      } catch {
+        // ignore transient stats failures
+      }
+    };
+    void readStats();
+    const timer = window.setInterval(() => void readStats(), 4_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [callState]);
 
   useEffect(() => {
     if (!activeCall?.is_active) return;
-    void pushCallTelemetry("media_change");
-  }, [activeCall?.is_active, connectionState, mediaError, micEnabled, cameraEnabled, isPresenting, pushCallTelemetry]);
+    void pushCallTelemetryRef.current?.("media_change");
+  }, [activeCall?.is_active, connectionState, mediaError, micEnabled, cameraEnabled, isPresenting]);
 
   useEffect(() => {
     if (!activeCall?.is_active) return;
     const reason = pendingRecoveryTelemetryReasonRef.current;
     if (!reason) return;
     pendingRecoveryTelemetryReasonRef.current = null;
-    void pushCallTelemetry(reason);
-  }, [activeCall?.is_active, mediaError, localAudioTrackPresent, remoteAudioTracksCount, pushCallTelemetry]);
+    void pushCallTelemetryRef.current?.(reason);
+  }, [activeCall?.is_active, mediaError, localAudioTrackPresent, remoteAudioTracksCount]);
 
   useEffect(() => {
     if (!activeCall?.is_active) return;
@@ -3105,6 +3188,18 @@ function ChatWorkspace({
         const room = new livekit.Room({
           adaptiveStream: true,
           dynacast: true,
+          audioCaptureDefaults: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1,
+          },
+          publishDefaults: {
+            audioPreset: livekit.AudioPresets.speech,
+            dtx: true,
+            red: true,
+            forceStereo: false,
+          },
         });
         liveKitRoomRef.current = room;
         const attachRemoteAudioTrack = (track: any, publication: any, participant: any) => {
@@ -3305,6 +3400,7 @@ function ChatWorkspace({
               if (mediaEl.parentElement) {
                 mediaEl.parentElement.removeChild(mediaEl);
               }
+              (mediaEl as HTMLAudioElement).srcObject = null;
               liveKitAudioRef.current.delete(key);
               setRemoteAudioTracksCount(readLiveKitAudioState().remoteAudioTrackCount);
             }
@@ -3313,11 +3409,20 @@ function ChatWorkspace({
           }
           void pushCallTelemetry("state_change");
         });
+        room.on(livekit.RoomEvent.AudioPlaybackStatusChanged, () => {
+          if (!room.canPlaybackAudio) {
+            setMediaError("Tap Retry audio to enable remote playback.");
+          } else {
+            playbackStartedRef.current = true;
+            setMediaError((prev) => (prev && /retry audio|autoplay|playback/i.test(prev) ? null : prev));
+          }
+        });
         room.on(livekit.RoomEvent.TrackMuted, () => syncScreenShares());
         room.on(livekit.RoomEvent.TrackUnmuted, () => syncScreenShares());
         await room.connect(tokenData.livekit_url, tokenData.token, {
           autoSubscribe: true,
         });
+        await room.startAudio().catch(() => {});
         await room.localParticipant.setMicrophoneEnabled(true);
         await room.localParticipant.setCameraEnabled(false).catch(() => {});
         liveKitConnectedRef.current = true;
@@ -3332,21 +3437,13 @@ function ChatWorkspace({
         window.setTimeout(() => {
           scanRemoteAudioTracks();
           syncScreenShares();
+          void room.startAudio().catch(() => {});
         }, 800);
         reconnectAttemptedRef.current = false;
         window.setTimeout(() => {
           if (liveKitAudioRef.current.size === 0 && (callStateRef.current === "connected" || callStateRef.current === "connecting")) {
-            if (!reconnectAttemptedRef.current && room?.localParticipant) {
-              reconnectAttemptedRef.current = true;
-              void room.localParticipant.setMicrophoneEnabled(false)
-                .then(() => room.localParticipant.setMicrophoneEnabled(true))
-                .then(() => {
-                  setMicEnabled(true);
-                })
-                .catch(() => {});
-            } else {
-              setMediaError("Connected, waiting for remote audio… tap Retry if it does not recover.");
-            }
+            scanRemoteAudioTracks();
+            void room.startAudio().catch(() => {});
           }
         }, 5000);
         return room;
@@ -3986,8 +4083,8 @@ function ChatWorkspace({
   const copyCallDiagnostics = useCallback(async () => {
     if (!activeCall) return;
     try {
-      const data = await apiFetchJson<{ diagnostics: unknown }>(`/api/chat/calls/${activeCall.id}/diagnostics`);
-      const text = JSON.stringify(data.diagnostics || {}, null, 2);
+      const data = await apiFetchJson<{ diagnostics: Record<string, unknown> }>(`/api/chat/calls/${activeCall.id}/diagnostics`);
+      const text = JSON.stringify({ ...(data.diagnostics || {}), live_webrtc_stats: callStats }, null, 2);
       if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);
       }
@@ -3996,7 +4093,7 @@ function ChatWorkspace({
       const msg = mapCallActionError(error, "Unable to copy diagnostics.");
       onToast(msg, "error");
     }
-  }, [activeCall, onToast]);
+  }, [activeCall, callStats, onToast]);
 
   const requestVoiceRepair = useCallback(async () => {
     if (!activeCall) return;
@@ -4927,6 +5024,20 @@ function ChatWorkspace({
                 Mic {micEnabled ? "on" : "off"}
               </span>
             ) : null}
+            {callState === "connected" && callStats?.rttMs != null ? (
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] tabular-nums ${
+                  callStats.rttMs < 120
+                    ? "border-emerald-400/40 text-emerald-200"
+                    : callStats.rttMs < 250
+                      ? "border-amber-400/40 text-amber-200"
+                      : "border-rose-400/40 text-rose-200"
+                }`}
+                title={`Transport: ${callStats.protocol || "?"} (${callStats.candidateType || "?"}) · Loss: ${callStats.packetLossPct ?? 0}%`}
+              >
+                {callStats.rttMs} ms{callStats.protocol ? ` · ${callStats.protocol}` : ""}{callStats.candidateType === "relay" ? " relay" : ""}
+              </span>
+            ) : null}
             {callState === "incoming-ringing" ? (
               <>
                 <button
@@ -4957,16 +5068,14 @@ function ChatWorkspace({
               <button
                 type="button"
                 onClick={() => {
-                  setMicEnabled((prev) => {
-                    const next = !prev;
-                    if (liveKitRoomRef.current?.localParticipant) {
-                      void liveKitRoomRef.current.localParticipant.setMicrophoneEnabled(next).catch(() => {});
-                    }
-                    if (localStreamRef.current) {
-                      for (const track of localStreamRef.current.getAudioTracks()) track.enabled = next;
-                    }
-                    return next;
-                  });
+                  const next = !micEnabled;
+                  setMicEnabled(next);
+                  if (liveKitRoomRef.current?.localParticipant) {
+                    void liveKitRoomRef.current.localParticipant.setMicrophoneEnabled(next).catch(() => {});
+                  }
+                  if (localStreamRef.current) {
+                    for (const track of localStreamRef.current.getAudioTracks()) track.enabled = next;
+                  }
                 }}
                 className="rounded-full border border-sky-400/50 bg-sky-500/15 px-3 py-1 text-xs font-semibold text-sky-100 hover:bg-sky-500/25"
               >
@@ -4978,13 +5087,11 @@ function ChatWorkspace({
               <button
                 type="button"
                 onClick={() => {
-                  setCameraEnabled((prev) => {
-                    const next = !prev;
-                    if (liveKitRoomRef.current?.localParticipant?.setCameraEnabled) {
-                      void liveKitRoomRef.current.localParticipant.setCameraEnabled(next).catch(() => {});
-                    }
-                    return next;
-                  });
+                  const next = !cameraEnabled;
+                  setCameraEnabled(next);
+                  if (liveKitRoomRef.current?.localParticipant?.setCameraEnabled) {
+                    void liveKitRoomRef.current.localParticipant.setCameraEnabled(next).catch(() => {});
+                  }
                 }}
                 className="rounded-full border border-indigo-400/50 bg-indigo-500/15 px-3 py-1 text-xs font-semibold text-indigo-100 hover:bg-indigo-500/25"
               >

@@ -326,7 +326,8 @@
         allSources = Array.isArray(data && data.sources) ? data.sources : [];
         canShareAudio = Boolean(data && data.canShareAudio);
         audioWrap.style.visibility = canShareAudio ? "visible" : "hidden";
-        audioToggle.checked = Boolean(canShareAudio && data && data.audioRequested);
+        // Default off: Windows loopback captures all system audio (including call voices), which causes delayed echo.
+        audioToggle.checked = false;
         var hasScreens = allSources.some(function (s) { return s.type === "screen"; });
         if (!hasScreens && allSources.some(function (s) { return s.type === "window"; })) {
           setTab("window");
