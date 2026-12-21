@@ -1,9 +1,14 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, "\\$&");
+}
 
 export async function GET(request: Request) {
   try {
@@ -14,24 +19,24 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const q = (searchParams.get("q") || "").trim();
     const scope = (searchParams.get("scope") || "all").trim();
-    const conversationId = Number(searchParams.get("conversation_id"));
-    const senderId = Number(searchParams.get("sender_id"));
+    const conversationId = parsePositiveInt(searchParams.get("conversation_id"));
+    const senderId = parsePositiveInt(searchParams.get("sender_id"));
     const hasAttachment = searchParams.get("has_attachment");
     const fromDate = searchParams.get("from");
     const toDate = searchParams.get("to");
 
     if (!q) return NextResponse.json({ results: [] });
-    if (scope === "conversation" && !Number.isFinite(conversationId)) {
+    if (scope === "conversation" && !conversationId) {
       return NextResponse.json({ error: "conversation_id is required for conversation scope" }, { status: 400 });
     }
 
-    const params: Array<string | number> = [access.user_id, `%${q}%`];
+    const params: Array<string | number> = [access.user_id, `%${escapeLike(q)}%`];
     let filter = "";
-    if (scope === "conversation") {
+    if (scope === "conversation" && conversationId) {
       params.push(conversationId);
       filter += ` AND m.conversation_id = $${params.length}`;
     }
-    if (Number.isFinite(senderId)) {
+    if (senderId) {
       params.push(senderId);
       filter += ` AND m.sender_id = $${params.length}`;
     }
@@ -64,12 +69,12 @@ export async function GET(request: Request) {
        JOIN conversations c ON c.id = m.conversation_id
        JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = $1
        WHERE (
-         m.content ILIKE $2
+         m.content ILIKE $2 ESCAPE '\\'
          OR EXISTS (
            SELECT 1
            FROM message_mentions mm
            WHERE mm.message_id = m.id
-             AND mm.label ILIKE $2
+             AND mm.label ILIKE $2 ESCAPE '\\'
          )
        )
          AND m.parent_message_id IS NULL

@@ -14,6 +14,7 @@ import { apiFetchJson, ApiError } from "@/lib/apiClient";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { UI } from "@/lib/ui";
 import { normalizeResumeLink } from "@/lib/resumeLink";
+import { sanitizeHttpUrl } from "@/lib/security";
 import { ATS_TIMEZONE, ATS_TIMEZONE_LABEL, kolkataLocalToUtcIso } from "@/lib/timezones";
 import { useDensity } from "@/lib/useDensity";
 import DensityToggle from "@/components/ui/DensityToggle";
@@ -1529,12 +1530,12 @@ function InterviewWorkspace() {
                         items={[
                           ...(r.stage === "Interview"
                             ? [
-                                ...(r.meet_link
+                                ...(sanitizeHttpUrl(r.meet_link)
                                   ? [
                                       {
                                         type: "link" as const,
                                         label: "Join Google Meet",
-                                        href: r.meet_link,
+                                        href: sanitizeHttpUrl(r.meet_link)!,
                                       },
                                     ]
                                   : []),
@@ -1705,12 +1706,12 @@ function InterviewWorkspace() {
                         ? selectedInterview.interview_attendee_emails.join(", ")
                         : "—"}
                     </div>
-                    {selectedInterview.meet_link ? (
+                    {sanitizeHttpUrl(selectedInterview.meet_link) ? (
                       <div>
                         <a
-                          href={selectedInterview.meet_link}
+                          href={sanitizeHttpUrl(selectedInterview.meet_link)!}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="font-semibold text-blue-700 hover:text-blue-800"
                         >
                           Join Google Meet

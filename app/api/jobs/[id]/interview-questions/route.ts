@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { query } from "@/lib/db";
+import { pool, query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 
 export const runtime = "nodejs";
@@ -213,9 +213,10 @@ function normalizeQuestions(raw: any): QuestionPayload[] {
 }
 
 async function saveQuestions(jobId: number, questions: QuestionPayload[]) {
-  await query("BEGIN");
+  const client = await pool.connect();
   try {
-    await query(
+    await client.query("BEGIN");
+    await client.query(
       `DELETE FROM job_interview_questions
        WHERE job_id = $1`,
       [jobId]
@@ -223,16 +224,18 @@ async function saveQuestions(jobId: number, questions: QuestionPayload[]) {
 
     for (let i = 0; i < questions.length; i += 1) {
       const q = questions[i];
-      await query(
+      await client.query(
         `INSERT INTO job_interview_questions (job_id, category, question, sort_order, reference_answer)
          VALUES ($1, $2, $3, $4, $5)`,
-      [jobId, q.category, q.question, q.sort_order ?? i + 1, q.reference_answer || null]
+        [jobId, q.category, q.question, q.sort_order ?? i + 1, q.reference_answer || null]
       );
     }
-    await query("COMMIT");
+    await client.query("COMMIT");
   } catch (e) {
-    await query("ROLLBACK");
+    await client.query("ROLLBACK").catch(() => {});
     throw e;
+  } finally {
+    client.release();
   }
 }
 

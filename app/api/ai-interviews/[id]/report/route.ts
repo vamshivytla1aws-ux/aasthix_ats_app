@@ -71,8 +71,11 @@ export async function GET(
       recordingAvailabilityReason = "The database says the recording was uploaded, but this web service cannot read the physical file. Check the Railway volume mount and storage-owner service.";
     }
   }
+  const { secure_token_hash: _tokenHash, recording_path: _recPath, ...safeInterviewRow } = interviewRow;
+  void _tokenHash;
+  void _recPath;
   return NextResponse.json({
-    interview: interviewRow,
+    interview: safeInterviewRow,
     answers: answers.rows,
     evaluation: evaluation.rows[0] || null,
     events: events.rows,

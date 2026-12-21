@@ -7,16 +7,26 @@ export async function listOnboardingExit(params: {
   actorUserId: number;
   role: string;
   workflowType?: WorkflowType;
+  permissions?: Record<string, boolean>;
 }) {
   const values: Array<string | number> = [];
   let whereParts: string[] = [];
   let idx = 1;
+  const normalizedRole = String(params.role || "").toLowerCase();
+  const hasAll =
+    normalizedRole === "admin" ||
+    normalizedRole === "workspace_owner" ||
+    Boolean(params.permissions?.["onboarding_exit.view_all"]);
+  const hasTeam = Boolean(params.permissions?.["onboarding_exit.view_team"]);
 
-  if (params.role === "employee") {
-    whereParts.push(`e.user_id = $${idx++}`);
+  if (hasAll) {
+    // full access
+  } else if (hasTeam) {
+    whereParts.push(`(u.reporting_manager_user_id = $${idx} OR e.user_id = $${idx})`);
+    idx += 1;
     values.push(params.actorUserId);
-  } else if (params.role === "hiring_manager" || params.role === "manager") {
-    whereParts.push(`u.reporting_manager_user_id = $${idx++}`);
+  } else {
+    whereParts.push(`e.user_id = $${idx++}`);
     values.push(params.actorUserId);
   }
 

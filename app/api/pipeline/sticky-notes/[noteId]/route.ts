@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { patchStickyNoteSchema } from "@/lib/pipelineStickyNotes/validation";
+import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -21,8 +22,14 @@ async function loadNote(noteId: number): Promise<NoteRow | null> {
 }
 
 function canMutateNote(user: { user_id: number; role: string }, note: NoteRow): boolean {
-  if (note.visibility === "private") return note.author_user_id === user.user_id;
-  return true;
+  if (note.author_user_id === user.user_id) return true;
+  const role = String(user.role || "").toLowerCase();
+  return role === "admin" || role === "workspace_owner";
+}
+
+function isElevatedNoteAdmin(role: string): boolean {
+  const normalized = String(role || "").toLowerCase();
+  return normalized === "admin" || normalized === "workspace_owner";
 }
 
 export async function PATCH(request: Request, context: { params: { noteId: string } }) {
@@ -31,8 +38,8 @@ export async function PATCH(request: Request, context: { params: { noteId: strin
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
     const user = auth.access;
 
-    const noteId = Number(context.params.noteId);
-    if (!Number.isFinite(noteId) || noteId <= 0) {
+    const noteId = parsePositiveInt(context.params.noteId);
+    if (!noteId) {
       return NextResponse.json({ error: "Invalid note id" }, { status: 400 });
     }
 
@@ -41,8 +48,12 @@ export async function PATCH(request: Request, context: { params: { noteId: strin
       return NextResponse.json({ error: "Note not found" }, { status: 404 });
     }
 
+    if (note.visibility === "private" && note.author_user_id !== user.user_id) {
+      return NextResponse.json({ error: "Note not found" }, { status: 404 });
+    }
+
     if (!canMutateNote(user, note)) {
-      return NextResponse.json({ error: "You can only edit your own private notes." }, { status: 403 });
+      return NextResponse.json({ error: "Only the note author or an admin can edit this note." }, { status: 403 });
     }
 
     const raw = await request.json().catch(() => ({}));
@@ -94,12 +105,14 @@ export async function PATCH(request: Request, context: { params: { noteId: strin
 
     sets.push(`updated_at = NOW()`);
     const idPh = i++;
-    vals.push(noteId, user.user_id);
+    const isAdmin = isElevatedNoteAdmin(user.role);
+    vals.push(noteId, user.user_id, isAdmin);
 
     const sql = `
       UPDATE pipeline_board_sticky_notes
       SET ${sets.join(", ")}
-      WHERE id = $${idPh} AND (visibility <> 'private' OR author_user_id = $${idPh + 1})
+      WHERE id = $${idPh}
+        AND (author_user_id = $${idPh + 1} OR ($${idPh + 2}::boolean AND visibility <> 'private'))
       RETURNING
         id,
         author_user_id,
@@ -137,8 +150,8 @@ export async function DELETE(_request: Request, context: { params: { noteId: str
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
     const user = auth.access;
 
-    const noteId = Number(context.params.noteId);
-    if (!Number.isFinite(noteId) || noteId <= 0) {
+    const noteId = parsePositiveInt(context.params.noteId);
+    if (!noteId) {
       return NextResponse.json({ error: "Invalid note id" }, { status: 400 });
     }
 
@@ -147,11 +160,22 @@ export async function DELETE(_request: Request, context: { params: { noteId: str
       return NextResponse.json({ error: "Note not found" }, { status: 404 });
     }
 
-    if (!canMutateNote(user, note)) {
-      return NextResponse.json({ error: "You can only delete your own private notes." }, { status: 403 });
+    if (note.visibility === "private" && note.author_user_id !== user.user_id) {
+      return NextResponse.json({ error: "Note not found" }, { status: 404 });
     }
 
-    const del = await query(`DELETE FROM pipeline_board_sticky_notes WHERE id = $1 AND (visibility <> 'private' OR author_user_id = $2) RETURNING id`, [noteId, user.user_id]);
+    if (!canMutateNote(user, note)) {
+      return NextResponse.json({ error: "Only the note author or an admin can delete this note." }, { status: 403 });
+    }
+
+    const isAdmin = isElevatedNoteAdmin(user.role);
+    const del = await query(
+      `DELETE FROM pipeline_board_sticky_notes
+       WHERE id = $1
+         AND (author_user_id = $2 OR ($3::boolean AND visibility <> 'private'))
+       RETURNING id`,
+      [noteId, user.user_id, isAdmin]
+    );
     if (del.rowCount === 0) {
       return NextResponse.json({ error: "Note not found" }, { status: 404 });
     }

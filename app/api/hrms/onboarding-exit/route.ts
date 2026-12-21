@@ -22,6 +22,7 @@ export async function GET(request: Request) {
     actorUserId: access.user_id,
     role: access.role,
     workflowType: workflowType === "onboarding" || workflowType === "exit" ? workflowType : undefined,
+    permissions: access.permissions,
   });
   return NextResponse.json({ workflows: rows });
 }

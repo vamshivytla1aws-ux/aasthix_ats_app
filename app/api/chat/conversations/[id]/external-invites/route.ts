@@ -3,6 +3,7 @@ import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { generateExternalInviteToken, hashExternalInviteToken } from "@/lib/chat/externalInvite";
 import { sendTransactionalEmail } from "@/lib/sendTransactionalEmail";
+import { escapeHtml } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -87,12 +88,12 @@ export async function POST(request: Request, { params }: { params: { id: string 
     const subject = `Temporary chat invite: ${conversationName}`;
     const html = `
       <div style="font-family:Arial,sans-serif;line-height:1.5;color:#0f172a">
-        <p>Hi ${externalName},</p>
-        <p>${inviterName}${inviterEmail ? ` (${inviterEmail})` : ""} invited you to a temporary chat on Aasthix Chat.</p>
-        <p><b>Conversation:</b> ${conversationName}</p>
-        <p><b>Expires:</b> ${new Date(expiresAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}</p>
-        <p><a href="${inviteLink}" style="display:inline-block;padding:10px 14px;background:#4f46e5;color:#fff;text-decoration:none;border-radius:8px">Open temporary chat</a></p>
-        <p>If the button doesn't work, use this link:<br/><a href="${inviteLink}">${inviteLink}</a></p>
+        <p>Hi ${escapeHtml(externalName)},</p>
+        <p>${escapeHtml(inviterName)}${inviterEmail ? ` (${escapeHtml(inviterEmail)})` : ""} invited you to a temporary chat on Aasthix Chat.</p>
+        <p><b>Conversation:</b> ${escapeHtml(conversationName)}</p>
+        <p><b>Expires:</b> ${escapeHtml(new Date(expiresAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }))}</p>
+        <p><a href="${escapeHtml(inviteLink)}" style="display:inline-block;padding:10px 14px;background:#4f46e5;color:#fff;text-decoration:none;border-radius:8px">Open temporary chat</a></p>
+        <p>If the button doesn't work, use this link:<br/><a href="${escapeHtml(inviteLink)}">${escapeHtml(inviteLink)}</a></p>
       </div>
     `;
     const text = `Hi ${externalName},\n\n${inviterName}${inviterEmail ? ` (${inviterEmail})` : ""} invited you to a temporary chat on Aasthix Chat.\nConversation: ${conversationName}\nExpires: ${new Date(expiresAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}\n\nOpen link: ${inviteLink}`;

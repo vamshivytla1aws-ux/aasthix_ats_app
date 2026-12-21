@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { sanitizeChatAttachmentUrl } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -41,7 +42,11 @@ export async function POST(
     const body = await request.json();
     const content = (body.content || "").trim();
     const attachmentType = body.attachment_type || null;
-    const attachmentUrl = body.attachment_url || null;
+    const rawAttachmentUrl = body.attachment_url ? String(body.attachment_url).trim() : "";
+    const attachmentUrl = rawAttachmentUrl ? sanitizeChatAttachmentUrl(rawAttachmentUrl) : null;
+    if (rawAttachmentUrl && !attachmentUrl) {
+      return NextResponse.json({ error: "Invalid attachment URL" }, { status: 400 });
+    }
     const attachmentName = body.attachment_name || null;
     const attachmentSize = body.attachment_size || null;
     const mentionsRaw = Array.isArray(body.mentions) ? body.mentions : [];

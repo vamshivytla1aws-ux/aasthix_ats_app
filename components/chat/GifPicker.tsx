@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { sanitizeHttpUrl } from "@/lib/security";
 import { Search, X, Loader2 } from "lucide-react";
 
 type Props = {
@@ -41,6 +42,7 @@ export default function GifPicker({ onSelect, onClose }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [search, setSearch] = useState("");
   const [gifUrl, setGifUrl] = useState("");
+  const [urlError, setUrlError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"trending" | "categories" | "url">("trending");
 
   useEffect(() => {
@@ -52,9 +54,30 @@ export default function GifPicker({ onSelect, onClose }: Props) {
   }, [onClose]);
 
   const handleUrlSubmit = useCallback(() => {
-    const u = gifUrl.trim();
-    if (u && (u.endsWith(".gif") || u.endsWith(".webp") || u.includes("giphy.com") || u.includes("tenor.com") || u.includes("imgur.com"))) {
-      onSelect(u);
+    const safeUrl = sanitizeHttpUrl(gifUrl.trim());
+    if (!safeUrl) {
+      setUrlError("Enter a valid https:// GIF URL.");
+      return;
+    }
+    try {
+      const parsed = new URL(safeUrl);
+      const host = parsed.hostname.toLowerCase();
+      const pathLower = parsed.pathname.toLowerCase();
+      const allowedHost =
+        host === "giphy.com" ||
+        host.endsWith(".giphy.com") ||
+        host === "tenor.com" ||
+        host.endsWith(".tenor.com") ||
+        host === "imgur.com" ||
+        host.endsWith(".imgur.com");
+      if (!allowedHost && !pathLower.endsWith(".gif") && !pathLower.endsWith(".webp")) {
+        setUrlError("Use a Giphy, Tenor, Imgur, .gif, or .webp URL.");
+        return;
+      }
+      setUrlError(null);
+      onSelect(safeUrl);
+    } catch {
+      setUrlError("Enter a valid https:// GIF URL.");
     }
   }, [gifUrl, onSelect]);
 
@@ -166,16 +189,17 @@ export default function GifPicker({ onSelect, onClose }: Props) {
             <input
               type="url"
               value={gifUrl}
-              onChange={(e) => setGifUrl(e.target.value)}
+              onChange={(e) => { setGifUrl(e.target.value); if (urlError) setUrlError(null); }}
               placeholder="https://media.giphy.com/media/.../giphy.gif"
               className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-indigo-300 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
               onKeyDown={(e) => { if (e.key === "Enter") handleUrlSubmit(); }}
             />
-            {gifUrl.trim() && (
+            {urlError ? <p className="text-[11px] text-rose-500">{urlError}</p> : null}
+            {sanitizeHttpUrl(gifUrl.trim()) && (
               <div className="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
-                  src={gifUrl.trim()}
+                  src={sanitizeHttpUrl(gifUrl.trim())!}
                   alt="GIF preview"
                   className="max-h-32 w-full object-contain bg-slate-50 dark:bg-slate-800"
                   onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }}

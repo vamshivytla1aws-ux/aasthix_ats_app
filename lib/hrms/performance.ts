@@ -6,12 +6,29 @@ export async function listPerformanceCycles() {
   return res.rows;
 }
 
-export async function listPerformanceGoals(cycleId?: number, scope?: { actorUserId: number; role: string }) {
+export async function listPerformanceGoals(
+  cycleId?: number,
+  scope?: { actorUserId: number; role: string; permissions?: Record<string, boolean> },
+) {
   const values: number[] = [];
   const conditions: string[] = [];
   if (cycleId && cycleId > 0) { values.push(cycleId); conditions.push(`g.cycle_id = $${values.length}`); }
-  if (scope?.role === "employee") { values.push(scope.actorUserId); conditions.push(`g.employee_id = $${values.length}`); }
-  else if (scope?.role === "hiring_manager" || scope?.role === "manager") { values.push(scope.actorUserId); conditions.push(`u.reporting_manager_user_id = $${values.length}`); }
+  if (scope) {
+    const normalizedRole = String(scope.role || "").toLowerCase();
+    const hasAll =
+      normalizedRole === "admin" ||
+      normalizedRole === "workspace_owner" ||
+      Boolean(scope.permissions?.["performance.view_all"]);
+    const hasTeam = Boolean(scope.permissions?.["performance.view_team"]);
+    if (!hasAll) {
+      values.push(scope.actorUserId);
+      if (hasTeam) {
+        conditions.push(`(u.reporting_manager_user_id = $${values.length} OR g.employee_id = $${values.length})`);
+      } else {
+        conditions.push(`g.employee_id = $${values.length}`);
+      }
+    }
+  }
   const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
   const res = await query(
     `
@@ -82,15 +99,26 @@ export async function listPerformanceReviews(params: {
   actorUserId: number;
   role: string;
   cycleId?: number;
+  permissions?: Record<string, boolean>;
 }) {
   const values: Array<number> = [];
   const where: string[] = [];
   let idx = 1;
-  if (params.role === "employee") {
-    where.push(`r.employee_id = $${idx++}`);
+  const normalizedRole = String(params.role || "").toLowerCase();
+  const hasAll =
+    normalizedRole === "admin" ||
+    normalizedRole === "workspace_owner" ||
+    Boolean(params.permissions?.["performance.view_all"]);
+  const hasTeam = Boolean(params.permissions?.["performance.view_team"]);
+
+  if (hasAll) {
+    // full access
+  } else if (hasTeam) {
+    where.push(`(u.reporting_manager_user_id = $${idx} OR r.employee_id = $${idx})`);
+    idx += 1;
     values.push(params.actorUserId);
-  } else if (params.role === "hiring_manager" || params.role === "manager") {
-    where.push(`u.reporting_manager_user_id = $${idx++}`);
+  } else {
+    where.push(`r.employee_id = $${idx++}`);
     values.push(params.actorUserId);
   }
   if (params.cycleId && Number(params.cycleId) > 0) {

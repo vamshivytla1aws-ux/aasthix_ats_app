@@ -22,11 +22,23 @@ export async function GET() {
   if (!canViewWfh(access)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   const values: number[] = [];
   let where = "";
-  if (access.role === "employee") {
-    where = "WHERE w.user_id = $1";
+  const normalizedRole = String(access.role || "").toLowerCase();
+  const hasAll =
+    normalizedRole === "admin" ||
+    normalizedRole === "workspace_owner" ||
+    Boolean(access.permissions["wfh.manage"] || access.permissions["attendance.view_all"]);
+  const hasTeam =
+    normalizedRole === "hiring_manager" ||
+    normalizedRole === "manager" ||
+    Boolean(access.permissions["attendance.view_team"]);
+
+  if (hasAll) {
+    where = "";
+  } else if (hasTeam) {
+    where = "WHERE (w.manager_user_id = $1 OR w.user_id = $1)";
     values.push(access.user_id);
-  } else if (access.role === "hiring_manager" || access.role === "manager") {
-    where = "WHERE w.manager_user_id = $1 OR w.user_id = $1";
+  } else {
+    where = "WHERE w.user_id = $1";
     values.push(access.user_id);
   }
   const res = await query(

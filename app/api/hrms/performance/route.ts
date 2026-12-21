@@ -31,10 +31,14 @@ export async function GET(request: Request) {
       actorUserId: access.user_id,
       role: access.role,
       cycleId: Number.isFinite(cycleId) && cycleId > 0 ? cycleId : undefined,
+      permissions: access.permissions,
     }),
     
   ]);
-  const goals = await listPerformanceGoals(Number.isFinite(cycleId) && cycleId > 0 ? cycleId : undefined, { actorUserId: access.user_id, role: access.role });
+  const goals = await listPerformanceGoals(
+    Number.isFinite(cycleId) && cycleId > 0 ? cycleId : undefined,
+    { actorUserId: access.user_id, role: access.role, permissions: access.permissions },
+  );
   return NextResponse.json({ cycles, reviews, goals });
 }
 

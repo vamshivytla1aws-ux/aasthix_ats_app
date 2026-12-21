@@ -19,7 +19,7 @@ export async function GET() {
   const access = await getAuthAccess();
   if (!access) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   if (!canViewCorrections(access)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-  const requests = await listCorrectionRequests(access.user_id, access.role);
+  const requests = await listCorrectionRequests(access.user_id, access.role, access.permissions);
   return NextResponse.json({ requests });
 }
 
