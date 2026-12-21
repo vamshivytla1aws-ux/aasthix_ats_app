@@ -10,6 +10,7 @@ import useSWR from "swr";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { apiFetchJson } from "@/lib/apiClient";
 import { sanitizeHttpUrl } from "@/lib/security";
+import ClientPortalAndFeesPanel from "@/components/clients/ClientPortalAndFeesPanel";
 
 function formatClientDate(iso: string | null | undefined): string {
   if (!iso) return "—";
@@ -233,6 +234,10 @@ export default function ClientDetailPage() {
             ))}
           </ul> : <p className="mt-2 text-sm text-[var(--ats-text-muted)]">No visible candidates have applied to this client&apos;s jobs yet.</p>}
         </section>
+        <ClientPortalAndFeesPanel
+          clientId={clientId}
+          canManage={Boolean(session?.permissions?.["vendors.manage"])}
+        />
       </div>
     </ModulePageFrame>
   );

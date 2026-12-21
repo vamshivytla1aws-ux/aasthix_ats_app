@@ -23,6 +23,8 @@ const MORE = [
   { href: "/hrms/performance", title: "Performance", permission: "performance.view_all" },
   { href: "/timesheet", title: "Timesheets", permission: "timesheet.view_all" },
   { href: "/hrms/org-chart", title: "Org Chart", permission: "employee_directory.view_self" },
+  { href: "/hrms/assets", title: "Asset Register", permission: "employee_directory.view_self" },
+  { href: "/hrms/reimbursements", title: "Reimbursements & Loans", permission: "leave.view_self" },
   { href: "/team-calendar", title: "Team calendar", permission: "team_calendar.view" },
 ];
 

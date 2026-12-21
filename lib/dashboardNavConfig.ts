@@ -73,12 +73,16 @@ const WORKFORCE_SELF_SERVICE_ITEMS: DashboardNavItem[] = [
   { id: "team-calendar", label: "Team Calendar", href: "/team-calendar", permissionKey: "team_calendar.view" },
   { id: "timesheet", label: "Timesheet", href: "/timesheet", permissionKey: "timesheet.view_self" },
   { id: "org-chart", label: "Org Chart", href: "/hrms/org-chart", permissionKey: "employee_directory.view_self" },
+  { id: "assets", label: "Assets", href: "/hrms/assets", permissionKey: "employee_directory.view_self" },
+  { id: "reimbursements", label: "Claims & Loans", href: "/hrms/reimbursements", permissionKey: "leave.view_self" },
 ];
 
 const WORKFORCE_ADMIN_ITEMS: DashboardNavItem[] = [
   { id: "hrms-home", label: "HRMS Home", href: "/hrms", permissionKey: "leave.view_self" },
   { id: "employees", label: "Employee Directory", href: "/hrms/employees", permissionKey: "employee_directory.view_all" },
   { id: "org-chart", label: "Org Chart", href: "/hrms/org-chart", permissionKey: "employee_directory.view_self" },
+  { id: "assets", label: "Asset Register", href: "/hrms/assets", permissionKey: "employee_directory.view_self" },
+  { id: "reimbursements", label: "Claims & Loans", href: "/hrms/reimbursements", permissionKey: "leave.view_self" },
   { id: "documents", label: "Documents", href: "/hrms/documents", permissionKey: "documents.view_all" },
   { id: "attendance-rules", label: "Attendance Rules", href: "/hrms/attendance-rules", permissionKey: "attendance.view_all" },
   { id: "payroll", label: "Payroll", href: "/hrms/payroll", permissionKey: "payroll.run" },
@@ -91,6 +95,8 @@ const WORKFORCE_ADMIN_ITEMS: DashboardNavItem[] = [
   { id: "attendance", label: "Attendance", href: "/attendance", permissionKey: "attendance.view_self" },
   { id: "timesheet", label: "Timesheet", href: "/timesheet", permissionKey: "timesheet.view_self" },
   { id: "org-chart", label: "Org Chart", href: "/hrms/org-chart", permissionKey: "employee_directory.view_self" },
+  { id: "assets", label: "Assets", href: "/hrms/assets", permissionKey: "employee_directory.view_self" },
+  { id: "reimbursements", label: "Claims & Loans", href: "/hrms/reimbursements", permissionKey: "leave.view_self" },
 ];
 
 export const DASHBOARD_DOMAIN_ITEMS: Record<DashboardDomain, DashboardNavItem[]> = {
