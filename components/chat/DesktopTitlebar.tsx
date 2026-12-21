@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { MessageSquare, Minus, Moon, Search, Square, Sun, X } from "lucide-react";
+import { Minus, Moon, Search, Square, Sun, X } from "lucide-react";
 import DesktopSettingsButton from "@/components/chat/DesktopSettingsButton";
 import { getDesktopBridge } from "@/lib/chat/desktopBridge";
 import styles from "@/app/(dashboard)/chat/chat-v2.module.css";
@@ -95,11 +95,12 @@ export default function DesktopTitlebar({
     <header className={styles.desktopTitlebar}>
       <div className="flex min-w-0 items-center gap-1.5">
         <div className="flex items-center gap-2 pr-1">
-          <span className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-[var(--chat-primary)] text-white shadow-sm">
-            <MessageSquare className="h-3.5 w-3.5" />
+          <span className="font-display whitespace-nowrap text-[14px] font-bold tracking-tighter text-[var(--chat-text)]">
+            AASTHIX
           </span>
-          <span className="whitespace-nowrap text-[12.5px] font-bold tracking-tight text-[var(--chat-text)]">
-            Aasthix Chat
+          <span className="h-1.5 w-1.5 rounded-full bg-[var(--chat-primary)]" />
+          <span className="whitespace-nowrap text-[12px] font-medium text-[var(--chat-muted)]">
+            Chat
           </span>
         </div>
 

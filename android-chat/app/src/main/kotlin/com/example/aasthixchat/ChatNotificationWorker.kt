@@ -66,7 +66,7 @@ class ChatNotificationWorker(
 
       val notification = NotificationCompat.Builder(context, NOTIFICATION_CHANNEL_ID)
         .setSmallIcon(R.drawable.ic_stat_chat)
-        .setColor(0xFF14B8A6.toInt())
+        .setColor(0xFF2563EB.toInt())
         .setContentTitle(title.ifBlank { "Aasthix Chat" })
         .setContentText(body.ifBlank { "New message" })
         .setStyle(NotificationCompat.BigTextStyle().bigText(body.ifBlank { "New message" }))
