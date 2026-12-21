@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { getAuthAccess } from "@/lib/rbac";
+import { operationsPeriod, periodPredicate, type OperationsPeriod } from "@/lib/operationsPeriod";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,11 +15,11 @@ export async function GET(request: Request) {
     }
 
     const isLeadOrAdmin =
-      access.role === "admin" || access.permissions["hiring_manager.view"] === true;
+      (access.role === "admin" || access.role === "workspace_owner" || access.access_scope === "all") || access.permissions["hiring_manager.view"] === true;
 
     const { searchParams } = new URL(request.url);
-    const from = searchParams.get("from");
-    const to = searchParams.get("to");
+    const period = operationsPeriod(searchParams);
+    if (!period) return NextResponse.json({ error: "Enter a valid date range." }, { status: 400 });
 
     let hasTeamTable = false;
     try {
@@ -36,7 +37,7 @@ export async function GET(request: Request) {
 
     const recruiters: RecruiterAnalytics[] = [];
     for (const uid of userIds) {
-      const row = await buildRecruiterAnalytics(uid, hasTeamTable, from, to);
+      const row = await buildRecruiterAnalytics(uid, hasTeamTable, period);
       if (row && row.assigned_jds > 0) recruiters.push(row);
     }
 
@@ -69,17 +70,16 @@ type RecruiterAnalytics = {
 async function buildRecruiterAnalytics(
   userId: number,
   hasTeamTable: boolean,
-  from: string | null,
-  to: string | null
+  period: OperationsPeriod
 ): Promise<RecruiterAnalytics | null> {
   const ownerOrTeam = hasTeamTable
     ? `(j.created_by_user_id = $1 OR EXISTS (SELECT 1 FROM job_team jt WHERE jt.job_id = j.id AND jt.user_id = $1))`
     : `j.created_by_user_id = $1`;
 
-  let dateFilter = "";
   const params: (string | number)[] = [userId];
-  if (from) { params.push(from); dateFilter += ` AND a.created_at >= $${params.length}::timestamptz`; }
-  if (to) { params.push(to); dateFilter += ` AND a.created_at <= $${params.length}::timestamptz`; }
+  const dateFilter = periodPredicate("a.created_at", period, params);
+  const applicationScope = `(${ownerOrTeam} OR a.assigned_recruiter_user_id = $1)`;
+  const jobScope = `(${ownerOrTeam} OR EXISTS (SELECT 1 FROM applications assigned WHERE assigned.job_id = j.id AND assigned.assigned_recruiter_user_id = $1))`;
 
   const res = await query(
     `SELECT
@@ -91,8 +91,8 @@ async function buildRecruiterAnalytics(
        COUNT(a.id) FILTER (WHERE a.stage = 'Rejected')::int AS rejected,
        COUNT(DISTINCT j.id) FILTER (WHERE LOWER(COALESCE(j.status,'open')) IN ('closed','filled'))::int AS closures
      FROM jobs j
-     LEFT JOIN applications a ON a.job_id = j.id ${dateFilter}
-     WHERE ${ownerOrTeam}`,
+     LEFT JOIN applications a ON a.job_id = j.id AND ${applicationScope} ${dateFilter}
+     WHERE ${jobScope}`,
     params
   );
   const r = res.rows[0] as Record<string, number>;
@@ -115,10 +115,10 @@ async function buildRecruiterAnalytics(
       `SELECT AVG(EXTRACT(EPOCH FROM (first_app - j.created_at)) / 86400)::numeric(10,1) AS avg_days
        FROM jobs j
        JOIN LATERAL (
-         SELECT MIN(a.created_at) AS first_app FROM applications a WHERE a.job_id = j.id
+         SELECT MIN(a.created_at) AS first_app FROM applications a WHERE a.job_id = j.id AND ${applicationScope} ${dateFilter}
        ) fa ON TRUE
-       WHERE ${ownerOrTeam} AND fa.first_app IS NOT NULL`,
-      [userId]
+       WHERE ${jobScope} AND fa.first_app IS NOT NULL`,
+      params
     );
     avgDaysToSubmit = atsRes.rows[0]?.avg_days != null ? Number(atsRes.rows[0].avg_days) : null;
   } catch { /* optional */ }

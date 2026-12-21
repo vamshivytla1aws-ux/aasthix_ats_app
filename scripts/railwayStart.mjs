@@ -57,10 +57,7 @@ async function startWeb() {
   const isProductionLike = process.env.NODE_ENV === 'production' || Boolean(process.env.RAILWAY_ENVIRONMENT_ID);
 
   if (!built && isProductionLike) {
-    console.warn(
-      "[startup] Missing .next/BUILD_ID in production runtime. Falling back to one-time `npm run build`.",
-    );
-    await run("npm", ["run", "build"]);
+    throw new Error("[startup] Missing .next/BUILD_ID in the production image.");
   }
 
   if (!built && !isProductionLike) {

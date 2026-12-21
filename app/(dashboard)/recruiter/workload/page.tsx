@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from"react";
+import React, { useEffect, useMemo, useState } from"react";
 import Link from"next/link";
 import useSWR from"swr";
 import { dashboardFetcher } from"@/lib/swrFetcher";
@@ -53,17 +53,29 @@ const ROLE_LABELS: Record<string, string> = {
 
 export default function RecruiterWorkloadPage() {
  const { density } = useDensity("ats:workload-density","compact");
+ const [period, setPeriod] = useState(() => new URLSearchParams());
+ const [from, setFrom] = useState(period.get("from") ?? "");
+ const [to, setTo] = useState(period.get("to") ?? "");
  const { data, error, isLoading, mutate } = useSWR<{ recruiters: RecruiterRow[] }>(
-"/api/recruiter/workload",
+`/api/recruiter/workload?${period}`,
  dashboardFetcher,
  { refreshInterval: 120_000 }
  );
 
  const recruiters = data?.recruiters ?? [];
  const [expandedUserId, setExpandedUserId] = useState<number | null>(null);
+ useEffect(() => {
+   const initial = new URLSearchParams(window.location.search);
+   const userId = Number(initial.get("user_id"));
+   if (Number.isSafeInteger(userId) && userId > 0) setExpandedUserId(userId);
+   initial.delete("user_id");
+   setFrom(initial.get("from") ?? "");
+   setTo(initial.get("to") ?? "");
+   setPeriod(initial);
+ }, []);
 
- const { data: drillData, isLoading: drillLoading } = useSWR<{ jobs: RecruiterJobRow[] }>(
- expandedUserId ? `/api/recruiter/workload?user_id=${expandedUserId}` : null,
+ const { data: drillData, isLoading: drillLoading, error: drillError, mutate: refreshDrill } = useSWR<{ jobs: RecruiterJobRow[] }>(
+ expandedUserId ? `/api/recruiter/workload?user_id=${expandedUserId}&${period}` : null,
  dashboardFetcher
  );
  const drillJobs = drillData?.jobs ?? [];
@@ -270,6 +282,7 @@ export default function RecruiterWorkloadPage() {
  const loadError = error ? (error as Error).message : null;
  const skeleton = isLoading && recruiters.length === 0;
 
+ const lastActivity = recruiters.flatMap(row => row.last_activity_at ? [Date.parse(row.last_activity_at)] : []).sort((a, b) => b - a)[0];
  const totalActive = recruiters.reduce((s, r) => s + r.active_jds, 0);
  const totalApps = recruiters.reduce((s, r) => s + r.total_applications, 0);
 
@@ -294,11 +307,11 @@ export default function RecruiterWorkloadPage() {
  </span>
  <span>
  <span className="font-semibold text-emerald-700 dark:text-emerald-300">{totalActive}</span>
- <span className="text-[var(--ats-text-muted)]"> active JDs</span>
+ <span className="text-[var(--ats-text-muted)]"> active JD assignments</span>
  </span>
  <span>
  <span className="font-semibold text-[var(--ats-text)]">{totalApps}</span>
- <span className="text-[var(--ats-text-muted)]"> applications</span>
+ <span className="text-[var(--ats-text-muted)]"> application assignments</span>
  </span>
  </span>
  )
@@ -335,6 +348,21 @@ export default function RecruiterWorkloadPage() {
  </div>
  ) : (
  <div className="space-y-4">
+ <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
+   event.preventDefault();
+   const next = new URLSearchParams();
+   if (from) next.set("from", from);
+   if (to) next.set("to", to);
+   setPeriod(next);
+ }}>
+   <label className="text-sm">From (IST)<input className={UI.input} type="date" value={from} max={to || undefined} onChange={event => setFrom(event.target.value)} /></label>
+   <label className="text-sm">Through (IST)<input className={UI.input} type="date" value={to} min={from || undefined} onChange={event => setTo(event.target.value)} /></label>
+   <button className={UI.secondaryButton} type="submit">Apply dates</button>
+ </form>
+ <p className="text-xs text-[var(--ats-text-muted)]">
+   Application counts use the selected creation dates. Shared assignments can count toward multiple recruiters.
+   {Number.isFinite(lastActivity) ? ` Latest activity: ${new Date(lastActivity).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST.` : " No application activity in this period."}
+ </p>
  <ModuleDataTable
  rows={recruiters}
  rowKey={(r) => r.user_id}
@@ -367,7 +395,12 @@ export default function RecruiterWorkloadPage() {
  Close
  </button>
  </div>
- {drillLoading ? (
+ {drillError ? (
+ <div role="alert" className="flex items-center gap-3 text-sm">
+ Could not load these assignments.
+ <button type="button" className={UI.secondaryButton} onClick={() => void refreshDrill()}>Retry assignments</button>
+ </div>
+ ) : drillLoading ? (
  <div className="space-y-2">
  {Array.from({ length: 4 }).map((_, i) => (
  <div key={i} className="h-8 animate-pulse rounded bg-blue-100 dark:bg-blue-900/40" />

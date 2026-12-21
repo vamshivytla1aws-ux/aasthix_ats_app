@@ -11,10 +11,13 @@ function formatAgreementEnd(iso: string | null | undefined): string {
     month: "short",
     day: "numeric",
     year: "numeric",
+    timeZone: "Asia/Kolkata",
   }).format(new Date(t));
 }
 
-function expiryStatus(row: { agreement_days_left?: number | null }): string {
+function expiryStatus(row: { agreement_days_left?: number | null; agreement_status?: string }): string {
+  const mapped = { expired: "Expired", critical: "Critical", warning: "Renew soon", active: "Active", unknown: "Unknown" };
+  if (row.agreement_status && row.agreement_status in mapped) return mapped[row.agreement_status as keyof typeof mapped];
   const days = row?.agreement_days_left;
   if (typeof days !== "number" || !Number.isFinite(days)) return "Unknown";
   if (days < 7) return "Critical";
@@ -23,6 +26,7 @@ function expiryStatus(row: { agreement_days_left?: number | null }): string {
 }
 
 function daysLeftLabel(days: number): string {
+  if (days < 0) return `Expired ${Math.abs(days)} day(s) ago`;
   if (days === 0) return "Ends today";
   if (days === 1) return "1 day left";
   return `${days} days left`;

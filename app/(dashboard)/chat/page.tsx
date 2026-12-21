@@ -950,7 +950,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
           unreadTotal={unreadTotal}
         />
       ) : null}
-      <div className={[
+      <div data-chat-ready={standalone || undefined} className={[
         CHAT_UI_V2_ENABLED ? styles.shell : "font-['Sora','Manrope','Inter','Segoe_UI',sans-serif] flex overflow-hidden bg-[#0a0f1f]",
         desktopFullscreenFit ? styles.desktopShell : standalone ? styles.standaloneShell : "h-[calc(100dvh-7rem)]",
       ].join(" ")}>

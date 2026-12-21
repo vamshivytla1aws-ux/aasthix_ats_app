@@ -1,37 +1,12 @@
 import { redirect } from "next/navigation";
 
-type Vendor = {
-  id: number;
-  name: string;
-  website_url?: string | null;
-  email?: string | null;
-  phone?: string | null;
-  notes?: string | null;
-  created_at?: string;
-};
+type SearchParams = Record<string, string | string[] | undefined>;
 
-type Job = {
-  id: number;
-  title: string;
-  company: string;
-  location: string;
-  status: string;
-  description?: string | null;
-  created_at?: string;
-};
-
-type CandidateApplied = {
-  application_id: number;
-  stage: string;
-  updated_at: string;
-  candidate_id: number;
-  candidate_full_name: string;
-  candidate_email?: string | null;
-  job_id: number;
-  job_title: string;
-};
-
-export default function VendorDetailPage({ params }: { params: { id: string } }) {
-  redirect(`/clients/${params.id}`);
+export default function LegacyVendorPage({ params, searchParams }: { params: { id: string }; searchParams: SearchParams }) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(searchParams ?? {})) {
+    for (const entry of Array.isArray(value) ? value : value === undefined ? [] : [value]) query.append(key, entry);
+  }
+  const suffix = query.size ? `?${query}` : "";
+  redirect(`/clients/${encodeURIComponent(params.id)}${suffix}`);
 }
-

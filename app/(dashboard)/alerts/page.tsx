@@ -23,6 +23,7 @@ type AlertRow = {
  expires_at: string | null;
  application_id?: number | null;
  candidate_id?: number | null;
+ client_id?: number | null;
 };
 
 function buildAlertActions(
@@ -30,6 +31,8 @@ function buildAlertActions(
  onMarkRead: (id: number) => void
 ): RowActionItem[] {
  const items: RowActionItem[] = [];
+
+ if (row.client_id) items.push({ type:"link", label:"Client agreement", href: `/clients/${row.client_id}#agreement` });
 
  if (row.candidate_id != null && row.candidate_id > 0) {
  const candidateHref =
@@ -295,6 +298,7 @@ export default function AlertsPage() {
  <tr key={r.id} className={UI.enterprise.tableRow}>
  <td className="px-4 py-3 break-words text-[var(--ats-text)]">
  <span>{r.message}</span>
+ {r.client_id ? <Link className="ml-2 text-xs font-semibold text-blue-700 hover:underline" href={`/clients/${r.client_id}#agreement`}>Client agreement</Link> : null}
  {r.candidate_id != null && r.candidate_id > 0 ? (
  <>
  {""}

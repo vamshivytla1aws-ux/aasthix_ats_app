@@ -7,15 +7,14 @@ import TeamNotesBoard from "@/components/notes/TeamNotesBoard";
 import { apiFetchJson } from "@/lib/apiClient";
 
 export default function NotesPage() {
-  const [canManage, setCanManage] = useState(true);
+  const [canManage, setCanManage] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     async function loadPermissions() {
       try {
         const me = await apiFetchJson<{ user?: { role?: string }; permissions?: Record<string, boolean> }>("/api/auth/me");
-        const role = (me.user?.role || "user").toLowerCase();
-        const manageAllowed = role === "admin" || me.permissions?.["pipeline.manage"] !== false;
+        const manageAllowed = me.permissions?.["pipeline.manage"] === true;
         if (!cancelled) setCanManage(manageAllowed);
       } catch {
         if (!cancelled) setCanManage(false);
@@ -31,7 +30,7 @@ export default function NotesPage() {
     <AccessGate permissionKey="pipeline.view">
       <ModulePageFrame
         title="Team notes"
-        subtitle="Shared follow-ups for the recruiting team. Everyone with pipeline access can see all notes; add and edit requires pipeline.manage (or admin)."
+        subtitle="Shared follow-ups for the recruiting team. Keep team follow-ups together. Private notes are visible only to their author."
         metrics={
           !canManage ? (
             <span className="text-amber-800 dark:text-amber-200">

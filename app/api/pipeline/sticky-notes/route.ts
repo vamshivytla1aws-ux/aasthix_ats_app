@@ -29,6 +29,7 @@ export async function GET() {
         n.updated_at
       FROM pipeline_board_sticky_notes n
       JOIN users u ON u.id = n.author_user_id
+      WHERE n.visibility <> 'private' OR n.author_user_id = $1
       ORDER BY
         CASE n.board_column
           WHEN 'follow_up' THEN 0
@@ -38,7 +39,8 @@ export async function GET() {
         END,
         n.is_pinned DESC,
         n.updated_at DESC
-      `
+      `,
+      [auth.access.user_id]
     );
 
     return NextResponse.json({ notes: res.rows });

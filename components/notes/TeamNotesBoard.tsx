@@ -55,6 +55,8 @@ function TeamNoteCard({
   const [content, setContent] = useState(note.content);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const sourceLinks = [...new Set(note.content.match(/(?:\/jobs\/\d+|\/candidates\/\d+(?:\?application=\d+)?|\/pipeline\?application=\d+)(?![\w/])/g) ?? [])];
 
   useEffect(() => {
     setContent(note.content);
@@ -64,6 +66,7 @@ function TeamNoteCard({
     async (next: string) => {
       if (!canManage) return;
       setSaving(true);
+      setSaveError(null);
       try {
         const data = await apiFetchJson<{ note: TeamNoteDto }>(`${TEAM_NOTES_API_PATH}/${note.id}`, {
           method: "PATCH",
@@ -72,7 +75,7 @@ function TeamNoteCard({
         });
         if (data.note) onUpdated(data.note);
       } catch (e) {
-        console.error(e);
+        setSaveError(e instanceof Error ? e.message : "Could not save this note.");
       } finally {
         setSaving(false);
       }
@@ -125,8 +128,12 @@ function TeamNoteCard({
         note.is_pinned ? "ring-2 ring-indigo-300/60 dark:ring-indigo-600/50" : "",
       ].join(" ")}
     >
+      {saveError && <p role="alert" className="mb-2 text-xs text-red-700">{saveError} <button type="button" className="underline" onClick={() => void flushSave(content)}>Retry save</button></p>}
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400">{note.author_name}</span>
+        <time className="text-[10px] text-slate-500 dark:text-slate-400" dateTime={note.updated_at} title="Last updated">
+          {new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" }).format(new Date(note.updated_at))}
+        </time>
         <select
           className="ml-auto max-w-[140px] rounded-lg border border-slate-200 bg-white py-0.5 pl-1.5 pr-6 text-[11px] dark:border-slate-600 dark:bg-slate-800"
           disabled={!canManage}
@@ -154,8 +161,16 @@ function TeamNoteCard({
           setContent(v);
           scheduleSave(v);
         }}
-        onBlur={() => void flushSave(content)}
+        onBlur={() => {
+          if (saveTimer.current) clearTimeout(saveTimer.current);
+          if (content !== note.content) void flushSave(content);
+        }}
       />
+      {sourceLinks.length > 0 && <div className="mb-2 flex flex-wrap gap-2">
+        {sourceLinks.map(path => <a key={path} href={path} className="text-xs text-[var(--ats-primary)] underline">
+          {path.startsWith("/jobs/") ? "Job" : path.startsWith("/candidates/") ? "Candidate" : "Application"} {path.match(/\d+$/)?.[0]}
+        </a>)}
+      </div>}
       <div className="flex flex-wrap items-center gap-1 border-t border-slate-100 pt-2 dark:border-slate-700">
         <div className="flex gap-0.5">
           {STICKY_COLORS.map((c) => (
@@ -264,6 +279,7 @@ export default function TeamNotesBoard({ canManage }: { canManage: boolean }) {
     return (
       <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-200">
         {(error as Error)?.message || "Could not load notes"}
+        <button type="button" className="ml-2 underline" onClick={() => void mutate()}>Retry</button>
       </div>
     );
   }

@@ -1,6 +1,6 @@
 /**
  * Post-login default when no `next` query is provided.
- * Recruiter/coordinator → pipeline or activity center; hiring manager → requisitions (approvals) or interviews.
+ * Recruiter/coordinator → pipeline; hiring manager → requisitions (approvals) or interviews.
  */
 export function resolveDefaultLandingPath(role: string, permissions: Record<string, boolean>): string {
   if (role === "employee" || role === "hr") return "/hrms";
@@ -11,7 +11,6 @@ export function resolveDefaultLandingPath(role: string, permissions: Record<stri
 
   if (ok("recruiter.view") || ok("coordinator.view")) {
     if (ok("pipeline.view")) return "/pipeline";
-    if (ok("dashboard.view")) return "/activity-center";
     return "/dashboard";
   }
 

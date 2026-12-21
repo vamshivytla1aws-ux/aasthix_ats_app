@@ -15,6 +15,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
@@ -34,6 +36,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,6 +46,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -83,6 +88,11 @@ class MainActivity : ComponentActivity() {
   private var webViewGeneration by mutableStateOf(0)
   private var rendererAvailable by mutableStateOf(true)
   private var entryUrl = CHAT_ENTRY_URL
+  private val uiHandler = Handler(Looper.getMainLooper())
+  private var navigation = 0
+  private val startupTimeout = Runnable {
+    showLoadProblem("Chat didn’t finish opening. Check your connection, then retry.")
+  }
 
   private val fileChooserLauncher =
     registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -156,6 +166,11 @@ class MainActivity : ComponentActivity() {
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
           ) {
+            Image(
+              painter = painterResource(R.drawable.chat_brand_mark),
+              contentDescription = null,
+              modifier = Modifier.size(84.dp),
+            )
             if (loadProblem == null) {
               CircularProgressIndicator(color = ComposeColor(0xFF14B8A6))
               Spacer(modifier = Modifier.height(18.dp))
@@ -193,6 +208,7 @@ class MainActivity : ComponentActivity() {
     entryUrl = url
     loadProblem = null
     loading = true
+    watchStartup()
     val currentView = webView
     if (currentView == null) {
       webViewGeneration++
@@ -203,8 +219,36 @@ class MainActivity : ComponentActivity() {
   }
 
   private fun showLoadProblem(message: String) {
+    uiHandler.removeCallbacks(startupTimeout)
+    navigation++
     loadProblem = message
     loading = false
+  }
+
+  private fun watchStartup() {
+    uiHandler.removeCallbacks(startupTimeout)
+    uiHandler.postDelayed(startupTimeout, 25_000)
+  }
+
+  private fun revealWhenRendered(view: WebView, expectedNavigation: Int) {
+    if (view !== webView || navigation != expectedNavigation || loadProblem != null || !loading) return
+    view.evaluateJavascript(
+      """Boolean(document.querySelector('[data-chat-ready], form, [data-chat-recovery], [role="status"] h1, main [role="alert"]'))""",
+    ) { rendered ->
+      if (view !== webView || navigation != expectedNavigation || loadProblem != null || !loading) return@evaluateJavascript
+      if (rendered == "true") {
+        uiHandler.removeCallbacks(startupTimeout)
+        loading = false
+      } else {
+        uiHandler.postDelayed({ revealWhenRendered(view, expectedNavigation) }, 350)
+      }
+    }
+  }
+
+  override fun onDestroy() {
+    uiHandler.removeCallbacksAndMessages(null)
+    webView = null
+    super.onDestroy()
   }
 
   @SuppressLint("SetJavaScriptEnabled")
@@ -220,7 +264,7 @@ class MainActivity : ComponentActivity() {
         javaScriptEnabled = true
         domStorageEnabled = true
         allowFileAccess = false
-        userAgentString += " AasthixAndroid/1.0.1"
+        userAgentString += " AasthixAndroid/1.0.2"
         mediaPlaybackRequiresUserGesture = false
         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         useWideViewPort = true
@@ -256,13 +300,15 @@ class MainActivity : ComponentActivity() {
 
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
           if (view !== webView) return
+          navigation++
           loadProblem = null
           loading = true
+          watchStartup()
         }
 
         override fun onPageFinished(view: WebView?, url: String?) {
-          if (view !== webView) return
-          if (url?.let { isAllowedInAppUri(Uri.parse(it)) } == true && loadProblem == null) loading = false
+          if (view == null || view !== webView || url != view.url) return
+          if (url?.let { isAllowedInAppUri(Uri.parse(it)) } == true) revealWhenRendered(view, navigation)
           CookieManager.getInstance().flush()
         }
 

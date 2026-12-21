@@ -21,7 +21,6 @@ async function loadNote(noteId: number): Promise<NoteRow | null> {
 }
 
 function canMutateNote(user: { user_id: number; role: string }, note: NoteRow): boolean {
-  if (user.role === "admin") return true;
   if (note.visibility === "private") return note.author_user_id === user.user_id;
   return true;
 }
@@ -95,12 +94,12 @@ export async function PATCH(request: Request, context: { params: { noteId: strin
 
     sets.push(`updated_at = NOW()`);
     const idPh = i++;
-    vals.push(noteId);
+    vals.push(noteId, user.user_id);
 
     const sql = `
       UPDATE pipeline_board_sticky_notes
       SET ${sets.join(", ")}
-      WHERE id = $${idPh}
+      WHERE id = $${idPh} AND (visibility <> 'private' OR author_user_id = $${idPh + 1})
       RETURNING
         id,
         author_user_id,
@@ -152,7 +151,7 @@ export async function DELETE(_request: Request, context: { params: { noteId: str
       return NextResponse.json({ error: "You can only delete your own private notes." }, { status: 403 });
     }
 
-    const del = await query(`DELETE FROM pipeline_board_sticky_notes WHERE id = $1 RETURNING id`, [noteId]);
+    const del = await query(`DELETE FROM pipeline_board_sticky_notes WHERE id = $1 AND (visibility <> 'private' OR author_user_id = $2) RETURNING id`, [noteId, user.user_id]);
     if (del.rowCount === 0) {
       return NextResponse.json({ error: "Note not found" }, { status: 404 });
     }

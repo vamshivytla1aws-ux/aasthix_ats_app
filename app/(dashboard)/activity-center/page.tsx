@@ -8,6 +8,7 @@ import AccessGate from"@/components/AccessGate";
 import ModulePageFrame from"@/components/enterprise/ModulePageFrame";
 import StatusBadge from"@/components/enterprise/StatusBadge";
 import { UI } from"@/lib/ui";
+import { formatAtsDateTimeWithZone } from "@/lib/timezones";
 type ActivityRow = {
  id: string;
  activity: string;
@@ -15,7 +16,7 @@ type ActivityRow = {
  candidate: string;
  job: string;
  recruiter: string;
- date: string;
+ date: string | null;
  priority:"High" |"Medium" |"Low";
  link: string | null;
 };
@@ -39,11 +40,11 @@ function ActivitySkeleton() {
 }
 
 export default function ActivityCenterPage() {
- const { data, error, isLoading, mutate } = useSWR<{ activities: ActivityRow[] }>("/api/activity-center");
+ const { data, error, isLoading, mutate } = useSWR<{ activities: ActivityRow[]; refreshedAt: string }>("/api/activity-center");
  const rows = data?.activities ?? [];
 
  return (
- <AccessGate permissionKey="dashboard.view">
+ <AccessGate permissionKey="pipeline.view">
  <ModulePageFrame
  title="Activity Center"
  subtitle="Live queue: alerts, screening, interview follow-ups, and empty jobs."
@@ -55,6 +56,7 @@ export default function ActivityCenterPage() {
  ) : (
  <span>
  <span className="font-semibold text-[var(--ats-text)]">{rows.length}</span> items
+ {data?.refreshedAt && ` · Refreshed ${formatAtsDateTimeWithZone(data.refreshedAt)}`}
  </span>
  )
  }

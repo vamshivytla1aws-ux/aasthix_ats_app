@@ -2,6 +2,7 @@
 
 import React, { useCallback, useMemo, useState } from"react";
 import useSWR from"swr";
+import { atsIsoDate } from "@/lib/timezones";
 import { dashboardFetcher } from"@/lib/swrFetcher";
 import ModulePageFrame from"@/components/enterprise/ModulePageFrame";
 import ModuleDataTable, { type ModuleDataTableColumn } from"@/components/enterprise/ModuleDataTable";
@@ -120,26 +121,26 @@ const TAB_ICONS: Record<Tab, React.ReactNode> = {
 type TimeRange ="today" |"week" |"month" |"quarter" |"all" |"custom";
 
 function getTimeParams(range: TimeRange, customFrom?: string, customTo?: string) {
- const now = new Date();
+ const now = new Date(atsIsoDate() + "T00:00:00Z");
  let from ="";
  let to ="";
 
  switch (range) {
  case"today":
- from = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
+ from = atsIsoDate(now);
  break;
  case"week": {
  const d = new Date(now);
- d.setDate(d.getDate() - d.getDay());
- from = new Date(d.getFullYear(), d.getMonth(), d.getDate()).toISOString();
+ d.setUTCDate(d.getUTCDate() - (d.getUTCDay() + 6) % 7);
+ from = atsIsoDate(d);
  break;
  }
  case"month":
- from = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
+ from = atsIsoDate(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
  break;
  case"quarter": {
- const qm = Math.floor(now.getMonth() / 3) * 3;
- from = new Date(now.getFullYear(), qm, 1).toISOString();
+ const qm = Math.floor(now.getUTCMonth() / 3) * 3;
+ from = atsIsoDate(Date.UTC(now.getUTCFullYear(), qm, 1));
  break;
  }
  case"custom":
@@ -182,7 +183,7 @@ export default function AnalyticsPage() {
  <AccessGate permissionKey="jobs.view">
  <ModulePageFrame
  title="Analytics"
- subtitle="Enterprise hiring analytics and insights"
+ subtitle="Application totals use creation dates in IST. Job counts show current assignments and status."
  actions={
  <div className="flex flex-wrap items-center gap-2">
  <TimeFilter
@@ -223,8 +224,8 @@ export default function AnalyticsPage() {
  {tab ==="Overview" && <OverviewTab qs={qs} />}
  {tab ==="Recruiters" && <RecruitersTab qs={qs} />}
  {tab ==="Jobs" && <JobsTab qs={qs} />}
- {tab ==="Pipeline" && <PipelineTab />}
- {tab ==="Sources" && <SourcesTab />}
+ {tab ==="Pipeline" && <PipelineTab qs={qs} />}
+ {tab ==="Sources" && <SourcesTab qs={qs} />}
  </div>
  </ModulePageFrame>
  </AccessGate>
@@ -465,7 +466,7 @@ function RecruitersTab({ qs }: { qs: string }) {
  const leaderboard = [...recruiters].sort((a, b) => b.selected - a.selected).slice(0, 10);
 
  const columns: ModuleDataTableColumn<RecruiterRow>[] = [
- { id:"name", header:"Recruiter", csvValue: (r) => r.full_name, cell: (r) => <span className="font-medium">{r.full_name}</span>, sortValue: (r) => r.full_name },
+ { id:"name", header:"Recruiter", csvValue: (r) => r.full_name, cell: (r) => <Link className="font-medium hover:underline" href={`/recruiter/workload?user_id=${r.user_id}&${qs}`}>{r.full_name}</Link>, sortValue: (r) => r.full_name },
  { id:"assigned", header:"Assigned JDs", csvValue: (r) => String(r.assigned_jds), cell: (r) => r.assigned_jds, sortValue: (r) => r.assigned_jds, align:"right" },
  { id:"active", header:"Active JDs", csvValue: (r) => String(r.active_jds), cell: (r) => r.active_jds, sortValue: (r) => r.active_jds, align:"right" },
  { id:"submitted", header:"Submitted", csvValue: (r) => String(r.candidates_submitted), cell: (r) => r.candidates_submitted, sortValue: (r) => r.candidates_submitted, align:"right" },
@@ -553,9 +554,10 @@ function JobsTab({ qs }: { qs: string }) {
  {
  id:"title", header:"Job Title", csvValue: (r) => r.title,
  cell: (r) => (
- <button type="button" onClick={() => setSelectedJob(r.id)} className="text-left font-medium text-[var(--ats-primary)] hover:underline">
- {r.title}
- </button>
+ <div className="flex flex-wrap gap-x-3">
+ <Link href={`/jobs/${r.id}`} className="font-medium text-[var(--ats-primary)] hover:underline">{r.title}</Link>
+ <button type="button" onClick={() => setSelectedJob(r.id)} className="text-xs underline">Metrics</button>
+ </div>
  ),
  sortValue: (r) => r.title,
  },
@@ -656,9 +658,9 @@ function JobDetailPanel({ job, onClose }: { job: JobRow; onClose: () => void }) 
 /* PIPELINE TAB */
 /* ================================================================== */
 
-function PipelineTab() {
+function PipelineTab({ qs }: { qs: string }) {
  const { data, isLoading, mutate } = useSWR<PipelineData>(
- `/api/analytics/pipeline`,
+ `/api/analytics/pipeline?${qs}`,
  dashboardFetcher,
  { refreshInterval: 120_000 }
  );
@@ -763,9 +765,9 @@ function PipelineTab() {
 /* SOURCES TAB */
 /* ================================================================== */
 
-function SourcesTab() {
+function SourcesTab({ qs }: { qs: string }) {
  const { data, isLoading, mutate } = useSWR<SourceData>(
- `/api/analytics/sources`,
+ `/api/analytics/sources?${qs}`,
  dashboardFetcher,
  { refreshInterval: 120_000 }
  );
