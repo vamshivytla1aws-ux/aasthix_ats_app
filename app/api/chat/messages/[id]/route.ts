@@ -86,7 +86,13 @@ export async function DELETE(_request: Request, { params }: { params: { id: stri
 
     await query(
       `UPDATE messages
-       SET deleted_at = NOW(), deleted_by = $1, content = ''
+       SET deleted_at = NOW(),
+           deleted_by = $1,
+           content = '',
+           attachment_type = NULL,
+           attachment_url = NULL,
+           attachment_name = NULL,
+           attachment_size = NULL
        WHERE id = $2`,
       [access.user_id, messageId]
     );

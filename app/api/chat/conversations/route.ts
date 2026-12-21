@@ -86,7 +86,8 @@ export async function GET(request: Request) {
              jsonb_build_object(
                'user_id', mu.id,
                'full_name', mu.full_name,
-               'email', mu.email
+               'email', mu.email,
+               'last_read_at', cm2.last_read_at
              )
              ORDER BY mu.full_name
            ) AS members

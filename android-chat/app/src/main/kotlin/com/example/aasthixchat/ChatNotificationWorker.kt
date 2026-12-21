@@ -139,10 +139,12 @@ class ChatNotificationWorker(
         if (currentUserId > 0 && senderId == currentUserId) continue
 
         val senderName = lastMsg.optString("sender_name").ifBlank { "Aasthix Chat" }
-        val convName = conv.optString("name").takeIf { it.isNotBlank() && it != "null" } ?: senderName
+        val convType = conv.optString("type", "direct")
+        val groupName = conv.optString("name").takeIf { it.isNotBlank() && it != "null" }
+        val notifTitle = if (convType == "group" && groupName != null) "$groupName · $senderName" else senderName
         val content = lastMsg.optString("content").ifBlank { "New message" }
         val convId = conv.optInt("id", 0)
-        showChatNotification(applicationContext, convName, content.take(140), convId)
+        showChatNotification(applicationContext, notifTitle, content.take(140), convId)
       }
 
       if (highestSeen > lastNotified) {

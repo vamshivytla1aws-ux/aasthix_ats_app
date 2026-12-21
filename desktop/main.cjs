@@ -3,6 +3,11 @@ const { app, BrowserWindow, Menu, shell, Tray, nativeImage, ipcMain, Notificatio
 const { autoUpdater } = require("electron-updater");
 
 const APP_NAME = "Aasthix chat";
+const APP_ID = "com.aasthix.ats.desktop";
+app.setName(APP_NAME);
+if (process.platform === "win32") {
+  app.setAppUserModelId(APP_ID);
+}
 const TARGET_URL = process.env.ATS_DESKTOP_TARGET_URL || "https://app.aasthix.com";
 const ENTRY_PATH = process.env.ATS_DESKTOP_ENTRY_PATH || "/chat-app";
 const CHAT_ENTRY_URL = `${TARGET_URL.replace(/\/+$/, "")}${ENTRY_PATH.startsWith("/") ? ENTRY_PATH : `/${ENTRY_PATH}`}`;
@@ -409,7 +414,12 @@ ipcMain.handle("desktop:setTheme", (_evt, theme) => {
 
 ipcMain.handle("desktop:notify", (_evt, payload) => {
   if (!payload || !payload.title) return { ok: false };
-  const notification = new Notification({ title: payload.title, body: payload.body || "" });
+  const notifIcon = nativeImage.createFromPath(iconPath());
+  const notification = new Notification({
+    title: payload.title,
+    body: payload.body || "",
+    ...(notifIcon.isEmpty() ? {} : { icon: notifIcon }),
+  });
   notification.on("click", () => {
     showMainWindow();
     const conversationId = Number(payload.conversationId || 0);
