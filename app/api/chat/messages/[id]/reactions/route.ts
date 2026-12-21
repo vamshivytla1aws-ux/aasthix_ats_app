@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { requireConversationMember } from "@/lib/chat/v2";
+import { publishChatEvent } from "@/lib/chat/realtimeBus";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -53,10 +54,13 @@ export async function POST(request: Request, { params }: { params: { id: string 
     );
     await query(`UPDATE conversations SET updated_at = NOW() WHERE id = $1`, [conversationId]);
 
+    const reactions = await fetchReactionSummary(messageId);
+    publishChatEvent("reaction.updated", conversationId, { message_id: messageId, reactions });
+
     return NextResponse.json({
       operation_status: "success",
       user_message: "Reaction added.",
-      reactions: await fetchReactionSummary(messageId),
+      reactions,
     });
   } catch (error) {
     console.error("chat/reaction POST", error);
@@ -87,10 +91,13 @@ export async function DELETE(request: Request, { params }: { params: { id: strin
     );
     await query(`UPDATE conversations SET updated_at = NOW() WHERE id = $1`, [conversationId]);
 
+    const reactions = await fetchReactionSummary(messageId);
+    publishChatEvent("reaction.updated", conversationId, { message_id: messageId, reactions });
+
     return NextResponse.json({
       operation_status: "success",
       user_message: "Reaction removed.",
-      reactions: await fetchReactionSummary(messageId),
+      reactions,
     });
   } catch (error) {
     console.error("chat/reaction DELETE", error);

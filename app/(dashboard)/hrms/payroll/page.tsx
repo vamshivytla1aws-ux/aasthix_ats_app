@@ -177,9 +177,12 @@ export default function PayrollControlPage() {
               Generate run
             </button>
           </div>
-          <div className="mt-3">
+          <div className="mt-3 flex flex-wrap gap-2">
             <a className={UI.secondaryButton + " py-2 text-sm"} href={`/api/hrms/payroll?format=csv&month=${encodeURIComponent(String(month))}&year=${encodeURIComponent(String(year))}`}>
               Export payroll CSV
+            </a>
+            <a className={UI.secondaryButton + " py-2 text-sm"} href={`/api/hrms/payroll/neft-export?month=${encodeURIComponent(String(month))}&year=${encodeURIComponent(String(year))}`}>
+              Export NEFT/RTGS CSV
             </a>
           </div>
         </section>

@@ -14,6 +14,7 @@ import { UI } from "@/lib/ui";
 import { toneFromStatus, toToastTone, toastMsForTone } from "@/lib/operationFeedback";
 import { DatePicker } from "@/components/ui/DateTimeFields";
 import { downloadHrmsCsv } from "@/lib/hrms/csv";
+import { atsIsoDate } from "@/lib/timezones";
 
 type LeaveRequest = {
   id: number;
@@ -174,6 +175,44 @@ export default function LeavePage() {
       await Promise.all([dashboardSwr.mutate(), requestsSwr.mutate()]);
     } catch (error) {
       setResult({ tone: "error", message: error instanceof Error ? error.message : "Failed to process leave decision." });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function cancelLeave(requestId: number) {
+    if (!window.confirm("Cancel this leave request?")) return;
+    setBusy(`cancel-${requestId}`);
+    try {
+      const response = await apiFetchJson<{ operation_status?: "success" | "partial" | "blocked" | "error"; user_message?: string; hint?: string }>(
+        `/api/leave/requests/${requestId}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ decision: "cancelled" }),
+        },
+      );
+      setResult({ tone: toneFromStatus(response.operation_status), message: response.user_message || "Leave request cancelled.", hint: response.hint });
+      await Promise.all([dashboardSwr.mutate(), requestsSwr.mutate()]);
+    } catch (error) {
+      setResult({ tone: "error", message: error instanceof Error ? error.message : "Failed to cancel leave request." });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function removeHoliday(holidayId: number) {
+    if (!window.confirm("Remove this holiday from the company calendar?")) return;
+    setBusy(`holiday-del-${holidayId}`);
+    try {
+      const response = await apiFetchJson<{ operation_status?: "success" | "partial" | "blocked" | "error"; user_message?: string; hint?: string }>(
+        `/api/leave/holidays?id=${encodeURIComponent(String(holidayId))}`,
+        { method: "DELETE" },
+      );
+      setResult({ tone: toneFromStatus(response.operation_status), message: response.user_message || "Holiday removed.", hint: response.hint });
+      await dashboardSwr.mutate();
+    } catch (error) {
+      setResult({ tone: "error", message: error instanceof Error ? error.message : "Failed to remove holiday." });
     } finally {
       setBusy(null);
     }
@@ -359,24 +398,44 @@ export default function LeavePage() {
                     <th className="px-2 py-2">Paid</th>
                     <th className="px-2 py-2">LOP</th>
                     <th className="px-2 py-2">Status</th>
+                    <th className="px-2 py-2 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {myRequests.map((row) => (
-                    <tr key={row.id} className="border-t border-[var(--ats-border)]">
-                      <td className="px-2 py-2 capitalize">{row.leave_type}</td>
-                      <td className="px-2 py-2">{formatDate(row.from_date)}</td>
-                      <td className="px-2 py-2">{formatDate(row.to_date)}</td>
-                      <td className="px-2 py-2">{Number(row.paid_days || 0).toFixed(2)}</td>
-                      <td className="px-2 py-2">{Number(row.lop_days || 0).toFixed(2)}</td>
-                      <td className="px-2 py-2">
-                        <StatusBadge status={row.status} />
-                      </td>
-                    </tr>
-                  ))}
+                  {myRequests.map((row) => {
+                    const canCancel =
+                      row.status === "pending" ||
+                      (row.status === "approved" && String(row.from_date || "").slice(0, 10) > atsIsoDate());
+                    return (
+                      <tr key={row.id} className="border-t border-[var(--ats-border)]">
+                        <td className="px-2 py-2 capitalize">{row.leave_type}</td>
+                        <td className="px-2 py-2">{formatDate(row.from_date)}</td>
+                        <td className="px-2 py-2">{formatDate(row.to_date)}</td>
+                        <td className="px-2 py-2">{Number(row.paid_days || 0).toFixed(2)}</td>
+                        <td className="px-2 py-2">{Number(row.lop_days || 0).toFixed(2)}</td>
+                        <td className="px-2 py-2">
+                          <StatusBadge status={row.status} />
+                        </td>
+                        <td className="px-2 py-2 text-right">
+                          {canCancel ? (
+                            <button
+                              type="button"
+                              className="text-xs font-medium text-rose-600 hover:underline disabled:opacity-50"
+                              disabled={busy === `cancel-${row.id}`}
+                              onClick={() => void cancelLeave(row.id)}
+                            >
+                              {busy === `cancel-${row.id}` ? "Cancelling..." : "Cancel"}
+                            </button>
+                          ) : (
+                            <span className="text-xs text-[var(--ats-text-muted)]">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                   {myRequests.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="px-2 py-6 text-center text-sm text-[var(--ats-text-muted)]">
+                      <td colSpan={7} className="px-2 py-6 text-center text-sm text-[var(--ats-text-muted)]">
                         No leave requests yet.
                       </td>
                     </tr>
@@ -468,6 +527,7 @@ export default function LeavePage() {
                   <tr className="text-left text-[var(--ats-text-muted)]">
                     <th className="px-2 py-2">Date</th>
                     <th className="px-2 py-2">Holiday</th>
+                    {canManagePolicy ? <th className="px-2 py-2 text-right">Action</th> : null}
                   </tr>
                 </thead>
                 <tbody>
@@ -475,11 +535,23 @@ export default function LeavePage() {
                     <tr key={Number(row.id)} className="border-t border-[var(--ats-border)]">
                       <td className="px-2 py-2">{formatDate(String(row.holiday_date))}</td>
                       <td className="px-2 py-2">{String(row.holiday_name || "-")}</td>
+                      {canManagePolicy ? (
+                        <td className="px-2 py-2 text-right">
+                          <button
+                            type="button"
+                            className="text-xs font-medium text-rose-600 hover:underline disabled:opacity-50"
+                            disabled={busy === `holiday-del-${row.id}`}
+                            onClick={() => void removeHoliday(Number(row.id))}
+                          >
+                            {busy === `holiday-del-${row.id}` ? "Removing..." : "Remove"}
+                          </button>
+                        </td>
+                      ) : null}
                     </tr>
                   ))}
                   {holidays.length === 0 ? (
                     <tr>
-                      <td colSpan={2} className="px-2 py-6 text-center text-sm text-[var(--ats-text-muted)]">
+                      <td colSpan={canManagePolicy ? 3 : 2} className="px-2 py-6 text-center text-sm text-[var(--ats-text-muted)]">
                         No holidays published yet.
                       </td>
                     </tr>

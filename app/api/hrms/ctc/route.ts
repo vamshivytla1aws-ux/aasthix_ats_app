@@ -193,7 +193,7 @@ export async function POST(request: Request) {
         ) ||
         !Number.isFinite(body.amount) ||
         body.amount <= 0 ||
-        body.amount > (body.basis === "annual_ctc" ? 3000000 : 250000) ||
+        body.amount > (body.basis === "annual_ctc" ? 10_000_000 : 833333) ||
         !String(body.name || "").trim()
       )
         throw new Error("Enter a valid template name, amount and input type.");

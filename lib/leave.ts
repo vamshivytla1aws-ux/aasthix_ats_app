@@ -1,4 +1,5 @@
 import { pool, query } from "@/lib/db";
+import { atsIsoDate } from "@/lib/timezones";
 
 export type LeaveType = "sick" | "casual";
 export type LeaveStatus = "pending" | "approved" | "rejected" | "cancelled";
@@ -366,6 +367,70 @@ export async function updateLeavePolicies(actorUserId: number, input: Partial<Le
   return next;
 }
 
+export async function cancelLeaveRequest(input: {
+  actorUserId: number;
+  requestId: number;
+  note?: string | null;
+}) {
+  const todayIso = atsIsoDate();
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const lockedRes = await client.query(
+      `SELECT id, user_id, leave_type, paid_days, status, from_date::text AS from_date_str
+       FROM leave_requests
+       WHERE id = $1
+       FOR UPDATE`,
+      [input.requestId],
+    );
+    if (!lockedRes.rowCount) {
+      await client.query("ROLLBACK");
+      throw new Error("Leave request not found.");
+    }
+    const lockedReq = lockedRes.rows[0] as any;
+    if (Number(lockedReq.user_id) !== input.actorUserId) {
+      await client.query("ROLLBACK");
+      throw new Error("You can only cancel your own leave requests.");
+    }
+    const status = String(lockedReq.status || "");
+    const fromDateStr = String(lockedReq.from_date_str || "").slice(0, 10);
+    if (status !== "pending" && !(status === "approved" && fromDateStr > todayIso)) {
+      await client.query("ROLLBACK");
+      throw new Error("Only pending requests or future approved leave can be cancelled.");
+    }
+
+    const updatedRes = await client.query(
+      `UPDATE leave_requests
+       SET status = 'cancelled', decision_note = COALESCE($2, decision_note), updated_at = NOW()
+       WHERE id = $1 AND status IN ('pending', 'approved')
+       RETURNING *`,
+      [input.requestId, input.note?.trim() || "Cancelled by employee",],
+    );
+    if (!updatedRes.rowCount) {
+      await client.query("ROLLBACK");
+      throw new Error("Leave request could not be cancelled.");
+    }
+
+    const paidDays = Number(lockedReq.paid_days || 0);
+    if (status === "approved" && paidDays > 0) {
+      await client.query(
+        `UPDATE employee_leave_balances
+         SET used_days = GREATEST(0, used_days - $3), updated_at = NOW()
+         WHERE user_id = $1 AND leave_type = $2`,
+        [lockedReq.user_id, lockedReq.leave_type, paidDays],
+      );
+    }
+
+    await client.query("COMMIT");
+    return updatedRes.rows[0];
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 export async function addHoliday(actorUserId: number, holidayDate: string, holidayName: string, locationScope?: string | null) {
   if (!holidayDate || !holidayName?.trim()) throw new Error("Holiday date and name are required.");
   const res = await query(
@@ -377,6 +442,14 @@ export async function addHoliday(actorUserId: number, holidayDate: string, holid
     [holidayDate, holidayName.trim(), locationScope || null, actorUserId],
   );
   return res.rows[0];
+}
+
+export async function deleteHoliday(holidayId: number) {
+  const res = await query(
+    `DELETE FROM holiday_calendar WHERE id = $1 RETURNING id, holiday_date, holiday_name`,
+    [holidayId],
+  );
+  return res.rows[0] || null;
 }
 
 export async function getMonthlyApprovedLopDays(userId: number, year: number, month: number) {

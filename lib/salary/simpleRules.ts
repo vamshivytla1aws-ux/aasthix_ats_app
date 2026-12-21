@@ -93,8 +93,8 @@ export const simpleInputSchema = z
   })
   .strict()
   .refine(
-    (v) => v.amount <= (v.basis === "annual_ctc" ? 3000000 : 250000),
-    "Packages are limited to ₹30 lakh annual CTC.",
+    (v) => v.amount <= (v.basis === "annual_ctc" ? 10_000_000 : 833333),
+    "Packages are limited to ₹1 crore annual CTC.",
   );
 export const employeeFactsSchema = z
   .object({

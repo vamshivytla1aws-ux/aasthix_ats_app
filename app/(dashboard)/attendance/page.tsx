@@ -157,6 +157,13 @@ export default function AttendancePage() {
   const [shiftRow, setShiftRow] = useState<AttendanceRegisterRow | null>(null);
   const [shiftStart, setShiftStart] = useState("09:30");
   const [shiftGrace, setShiftGrace] = useState(15);
+  const [corrDate, setCorrDate] = useState(() => atsIsoDate());
+  const [corrCheckIn, setCorrCheckIn] = useState("");
+  const [corrCheckOut, setCorrCheckOut] = useState("");
+  const [corrReason, setCorrReason] = useState("");
+  const [wfhFrom, setWfhFrom] = useState(() => atsIsoDate());
+  const [wfhTo, setWfhTo] = useState(() => atsIsoDate());
+  const [wfhReason, setWfhReason] = useState("");
 
   React.useEffect(() => {
     let active = true;
@@ -174,6 +181,7 @@ export default function AttendancePage() {
 
   const canViewAll = me?.user?.role === "admin" || me?.permissions?.["attendance.view_all"] === true;
   const canManageAll = me?.user?.role === "admin" || me?.permissions?.["attendance.manage_all"] === true;
+  const canManageSelf = me?.user?.role === "admin" || me?.permissions?.["attendance.manage_self"] === true;
 
   const meSwr = useSWR<AttendanceMeResponse>("/api/attendance/me", dashboardFetcher, {
     refreshInterval: 60_000,
@@ -314,6 +322,59 @@ export default function AttendancePage() {
       await Promise.all([registerSwr.mutate(), meSwr.mutate(), summarySwr.mutate()]);
     } catch (error) {
       setToast({ message: error instanceof Error ? error.message : "Failed to update shift settings.", variant: "error" });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function submitCorrectionRequest() {
+    if (!corrDate || !corrReason.trim()) {
+      setToast({ message: "Attendance date and reason are required.", variant: "error" });
+      return;
+    }
+    setBusy("submit-corr");
+    try {
+      await apiFetchJson("/api/hrms/attendance-corrections", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          attendanceDate: corrDate,
+          requestedCheckIn: corrCheckIn ? kolkataLocalToUtcIso(corrDate, corrCheckIn) : null,
+          requestedCheckOut: corrCheckOut ? kolkataLocalToUtcIso(corrDate, corrCheckOut) : null,
+          reason: corrReason.trim(),
+        }),
+      });
+      setToast({ message: "Attendance regularization request submitted.", variant: "success" });
+      setCorrCheckIn("");
+      setCorrCheckOut("");
+      setCorrReason("");
+    } catch (error) {
+      setToast({ message: error instanceof Error ? error.message : "Failed to submit regularization request.", variant: "error" });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function submitWfhRequest() {
+    if (!wfhFrom || !wfhTo || !wfhReason.trim()) {
+      setToast({ message: "From date, to date, and reason are required.", variant: "error" });
+      return;
+    }
+    if (wfhTo < wfhFrom) {
+      setToast({ message: "To date must be on or after from date.", variant: "error" });
+      return;
+    }
+    setBusy("submit-wfh");
+    try {
+      await apiFetchJson("/api/hrms/wfh-requests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fromDate: wfhFrom, toDate: wfhTo, reason: wfhReason.trim() }),
+      });
+      setToast({ message: "WFH request submitted.", variant: "success" });
+      setWfhReason("");
+    } catch (error) {
+      setToast({ message: error instanceof Error ? error.message : "Failed to submit WFH request.", variant: "error" });
     } finally {
       setBusy(null);
     }
@@ -533,6 +594,86 @@ export default function AttendancePage() {
                 </section>
               ) : null}
             </>
+          ) : null}
+
+          {canManageSelf ? (
+            <section className={UI.enterprise.elevatedCard + " p-5"}>
+              <div className="text-sm font-semibold text-[var(--ats-text)]">Self-service requests</div>
+              <div className="mt-1 text-xs text-[var(--ats-text-muted)]">
+                Submit a missed punch regularization or Work From Home request for manager review.
+              </div>
+              <div className="mt-4 grid gap-5 lg:grid-cols-2">
+                <div className={UI.sectionCard + " p-4"}>
+                  <div className="text-sm font-semibold text-[var(--ats-text)]">Attendance regularization</div>
+                  <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                    <div>
+                      <label className={UI.label}>Date</label>
+                      <DatePicker value={corrDate} onChange={setCorrDate} aria-label="Regularization date" />
+                    </div>
+                    <div>
+                      <label className={UI.label}>Check-in (IST)</label>
+                      <TimePicker value={corrCheckIn} onChange={setCorrCheckIn} />
+                    </div>
+                    <div>
+                      <label className={UI.label}>Check-out (IST)</label>
+                      <TimePicker value={corrCheckOut} onChange={setCorrCheckOut} />
+                    </div>
+                  </div>
+                  <div className="mt-3">
+                    <label className={UI.label}>Reason</label>
+                    <input
+                      value={corrReason}
+                      onChange={(e) => setCorrReason(e.target.value)}
+                      placeholder="Forgot check-in / client visit / connectivity issue"
+                      className={UI.input}
+                    />
+                  </div>
+                  <div className="mt-3 flex justify-end">
+                    <button
+                      type="button"
+                      className={UI.primaryButton + " py-2 text-xs"}
+                      disabled={busy !== null}
+                      onClick={() => void submitCorrectionRequest()}
+                    >
+                      {busy === "submit-corr" ? "Submitting…" : "Request regularization"}
+                    </button>
+                  </div>
+                </div>
+
+                <div className={UI.sectionCard + " p-4"}>
+                  <div className="text-sm font-semibold text-[var(--ats-text)]">Work from home request</div>
+                  <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className={UI.label}>From date</label>
+                      <DatePicker value={wfhFrom} onChange={setWfhFrom} aria-label="WFH start date" />
+                    </div>
+                    <div>
+                      <label className={UI.label}>To date</label>
+                      <DatePicker value={wfhTo} onChange={setWfhTo} min={wfhFrom} aria-label="WFH end date" />
+                    </div>
+                  </div>
+                  <div className="mt-3">
+                    <label className={UI.label}>Reason</label>
+                    <input
+                      value={wfhReason}
+                      onChange={(e) => setWfhReason(e.target.value)}
+                      placeholder="Remote focus day / travel / personal need"
+                      className={UI.input}
+                    />
+                  </div>
+                  <div className="mt-3 flex justify-end">
+                    <button
+                      type="button"
+                      className={UI.primaryButton + " py-2 text-xs"}
+                      disabled={busy !== null}
+                      onClick={() => void submitWfhRequest()}
+                    >
+                      {busy === "submit-wfh" ? "Submitting…" : "Request WFH"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </section>
           ) : null}
 
           <section className={UI.enterprise.elevatedCard + " p-5"}>

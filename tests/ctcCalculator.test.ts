@@ -148,7 +148,7 @@ describe("verified Indian salary arithmetic, tax-year 2025-26/2026-27", () => {
     expect(q.selected.net).toBeGreaterThanOrEqual(15000);
     expect(q.selected.net).toBeLessThan(15001);
     expect(q.grossMonthly).toBeGreaterThan(15000);
-    expect(q.ctcAnnual).toBeLessThan(3000000);
+    expect(q.ctcAnnual).toBeLessThan(10000000);
   });
   it("accepts a monthly company package with the same result as its annual budget", () => {
     const monthly = quoteCtc("monthly_ctc", 25000, policy, profile, "2026-10");
@@ -157,13 +157,13 @@ describe("verified Indian salary arithmetic, tax-year 2025-26/2026-27", () => {
     expect(monthly.grossMonthly).toBe(annual.grossMonthly);
     expect(monthly.selected.net).toBe(annual.selected.net);
     expect(() =>
-      quoteCtc("monthly_ctc", 250000.01, policy, profile, "2026-10"),
-    ).toThrow(/30/);
+      quoteCtc("monthly_ctc", 833333.34, policy, profile, "2026-10"),
+    ).toThrow(/1,00,00,000|1 crore/i);
   });
   it("checks budget, minimum wages, unsupported years and incomplete inputs", () => {
     expect(() =>
-      quoteCtc("annual_ctc", 3000000.01, policy, profile, "2026-10"),
-    ).toThrow(/30/);
+      quoteCtc("annual_ctc", 10000000.01, policy, profile, "2026-10"),
+    ).toThrow(/1,00,00,000|1 crore/i);
     expect(() =>
       quoteCtc("monthly_gross", 1000, policy, profile, "2026-10"),
     ).toThrow(/minimum wage/);
@@ -171,8 +171,8 @@ describe("verified Indian salary arithmetic, tax-year 2025-26/2026-27", () => {
       quoteCtc("annual_ctc", 10000, policy, profile, "2026-10"),
     ).toThrow(/minimum wages/);
     expect(() =>
-      quoteCtc("monthly_net", 250000, policy, profile, "2026-10"),
-    ).toThrow(/30 lakh/);
+      quoteCtc("monthly_net", 850000, policy, profile, "2026-10"),
+    ).toThrow(/1 crore/i);
     expect(() =>
       quoteCtc("monthly_gross", 15000, policy, profile, "2027-10"),
     ).toThrow(/year/);

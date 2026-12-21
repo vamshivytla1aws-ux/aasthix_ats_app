@@ -515,6 +515,33 @@ export default function Employee360SalaryTab({
     }
   }
 
+  async function emailPayslip(payslipId: number) {
+    setBusy(true);
+    try {
+      const response = await apiFetchJson<{
+        operation_status?: "success" | "partial" | "blocked" | "error";
+        user_message?: string;
+      }>(`/api/payslips/${payslipId}/email`, { method: "POST" });
+      setToast({
+        message: response.user_message || "Payslip PDF emailed.",
+        variant:
+          response.operation_status === "blocked"
+            ? "blocked"
+            : response.operation_status === "error"
+              ? "error"
+              : "success",
+      });
+    } catch (error) {
+      setToast({
+        message:
+          error instanceof Error ? error.message : "Failed to email payslip PDF",
+        variant: "error",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function deletePayslip(payslipId: number) {
     const confirmed = window.confirm("Delete this payslip permanently?");
     if (!confirmed) return;
@@ -999,6 +1026,16 @@ export default function Employee360SalaryTab({
                       >
                         PDF
                       </a>
+                      {canManage ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void emailPayslip(row.id)}
+                          className="text-[var(--ats-accent)] hover:underline disabled:opacity-50"
+                        >
+                          Email PDF
+                        </button>
+                      ) : null}
                       <PayslipRevisions payslipId={row.id} />
                       {canManage ? (
                         <button

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { parsePositiveInt } from "@/lib/security";
+import { publishChatEvent } from "@/lib/chat/realtimeBus";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -66,6 +67,7 @@ export async function POST(
         [convId, access.user_id, `Added ${names} to the group`]
       );
       await query(`UPDATE conversations SET updated_at = NOW() WHERE id = $1`, [convId]);
+      publishChatEvent("member.changed", convId, { added });
     }
 
     return NextResponse.json({ added });
@@ -137,6 +139,7 @@ export async function DELETE(
       [convId, access.user_id, systemText]
     );
     await query(`UPDATE conversations SET updated_at = NOW() WHERE id = $1`, [convId]);
+    publishChatEvent("member.changed", convId, { removed: targetUserId });
 
     return NextResponse.json({ ok: true });
   } catch (error) {

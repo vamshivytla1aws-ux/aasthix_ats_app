@@ -3,6 +3,7 @@ import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { writeAuditLog } from "@/lib/auditLog";
 import { requireConversationMember } from "@/lib/chat/v2";
+import { publishChatEvent } from "@/lib/chat/realtimeBus";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -54,6 +55,7 @@ export async function PATCH(request: Request, { params }: { params: { id: string
       action: "chat.message.updated",
       metadata: { message_id: messageId, conversation_id: meta.conversation_id },
     });
+    publishChatEvent("message.updated", meta.conversation_id, upd.rows[0] as Record<string, unknown>);
 
     return NextResponse.json({
       operation_status: "success",
@@ -101,6 +103,11 @@ export async function DELETE(_request: Request, { params }: { params: { id: stri
       actorUserId: access.user_id,
       action: "chat.message.deleted",
       metadata: { message_id: messageId, conversation_id: meta.conversation_id },
+    });
+    publishChatEvent("message.deleted", meta.conversation_id, {
+      id: messageId,
+      conversation_id: meta.conversation_id,
+      deleted_at: new Date().toISOString(),
     });
 
     return NextResponse.json({

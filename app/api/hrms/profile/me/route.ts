@@ -50,7 +50,8 @@ export async function PATCH(request: Request) {
   const details: Record<string, string> = {};
   for (const field of PAYSLIP_DETAIL_FIELDS) {
     if (payload[field.key] === undefined) continue;
-    const value = payload[field.key].trim().toUpperCase();
+    const value =
+      field.key === "bankName" ? payload[field.key].trim() : payload[field.key].trim().toUpperCase();
     if (!field.pattern.test(value)) return NextResponse.json({ error: field.error }, { status: 400 });
     details[field.key] = value;
   }
