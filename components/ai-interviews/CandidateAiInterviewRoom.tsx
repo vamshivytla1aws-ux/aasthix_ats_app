@@ -226,6 +226,11 @@ export default function CandidateAiInterviewRoom({
     },
     [questions, current],
   );
+  const sendEventRef = useRef(sendEvent);
+  sendEventRef.current = sendEvent;
+  const captureIncidentSnapshotRef = useRef(captureIncidentSnapshot);
+  captureIncidentSnapshotRef.current = captureIncidentSnapshot;
+  const finishingRef = useRef(false);
   useEffect(() => {
     if (step !== "interview") return;
     const stopVoice = () => {
@@ -449,7 +454,7 @@ export default function CandidateAiInterviewRoom({
                 Math.max(3, interview.face_missing_threshold_seconds || 5) *
                   1000
             ) {
-              sendEvent("FACE_NOT_VISIBLE", { approximate: true });
+              sendEventRef.current("FACE_NOT_VISIBLE", { approximate: true });
               noFaceLogged = true;
             }
           } else {
@@ -459,9 +464,9 @@ export default function CandidateAiInterviewRoom({
           if (faces.length > 1) {
             if (!multipleSince) multipleSince = Date.now();
             if (!multipleLogged && Date.now() - multipleSince > 2000) {
-              sendEvent("MULTIPLE_FACES", { approximate: true });
+              sendEventRef.current("MULTIPLE_FACES", { approximate: true });
               multipleLogged = true;
-              captureIncidentSnapshot();
+              captureIncidentSnapshotRef.current();
               setWarning("Multiple faces detected and flagged for human review.");
             }
           } else {
@@ -484,7 +489,7 @@ export default function CandidateAiInterviewRoom({
                   Date.now() - awaySince > 2000 &&
                   Date.now() - lastAwayEvent > 5000
                 ) {
-                  sendEvent("LOOKING_AWAY", {
+                  sendEventRef.current("LOOKING_AWAY", {
                     approximate: true,
                     head_offset: Number(offset.toFixed(2)),
                   });
@@ -504,7 +509,12 @@ export default function CandidateAiInterviewRoom({
       if (timer) clearInterval(timer);
       detector?.close();
     };
-  }, [step, interview, sendEvent]);
+  }, [
+    step,
+    interview?.face_monitoring_enabled,
+    interview?.gaze_monitoring_enabled,
+    interview?.face_missing_threshold_seconds,
+  ]);
 
       // Background Voice Audio Monitoring
   useEffect(() => {
@@ -1025,7 +1035,6 @@ export default function CandidateAiInterviewRoom({
     recognitionRef.current = null;
     setListening(false);
     setPreparing(interview?.interview_mode === "ADAPTIVE");
-    await stopAndUploadAnswerAudio(q.id);
     try {
         await stopAndUploadAnswerAudio(q.id);
         const r = await fetch("/api/ai-interview/answer", {
@@ -1097,29 +1106,32 @@ export default function CandidateAiInterviewRoom({
     }
   }
   async function finishInterview() {
-    if (step === "thanks") return;
-    setStep("thanks");
+    if (step === "thanks" || finishingRef.current) return;
+    finishingRef.current = true;
     try {
-      // Fire completion immediately so it reaches server even if user closes window during cleanup
-      fetch("/api/ai-interview/complete", {
+      const activeQuestion = questions[current];
+      if (activeQuestion) await stopAndUploadAnswerAudio(activeQuestion.id).catch(() => {});
+      await finishRecording();
+
+      await fetch("/api/ai-interview/complete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         keepalive: true,
         body: JSON.stringify({ idempotency_key: `complete-${interview?.id}` }),
       }).catch(() => {});
 
-      const activeQuestion = questions[current];
-      if (activeQuestion) await stopAndUploadAnswerAudio(activeQuestion.id).catch(() => {});
-      await finishRecording();
-      
       mediaRef.current?.getTracks().forEach((t) => t.stop());
       screenRef.current?.getTracks().forEach((t) => t.stop());
       if (document.fullscreenElement)
         await document.exitFullscreen().catch(() => {});
+      setStep("thanks");
     } catch {
       setWarning(
         "Your answers were submitted. Recording processing may require recruiter review.",
       );
+      setStep("thanks");
+    } finally {
+      finishingRef.current = false;
     }
   }
   async function cancelInterview(reason: string = "USER_EXIT") {
@@ -1677,8 +1689,26 @@ export default function CandidateAiInterviewRoom({
               The time limit for this exam has been reached. Please submit your answers to complete the interview.
             </p>
             <button
-              onClick={() => {
+              onClick={async () => {
                 setTimeUp(false);
+                const q = questions[current];
+                if (q) {
+                  const text = q.question_type === "CODING" ? codeAnswer : answer;
+                  if (text.trim()) {
+                    await fetch("/api/ai-interview/answer", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      keepalive: true,
+                      body: JSON.stringify({
+                        action: "complete",
+                        question_id: q.id,
+                        transcript: text,
+                        duration_seconds: Math.round((Date.now() - (questionStartedAt.current || Date.now())) / 1000),
+                        idempotency_key: `timeout-${q.id}`,
+                      }),
+                    }).catch(() => {});
+                  }
+                }
                 void finishInterview();
               }}
               className="w-full rounded-xl bg-cyan-500 py-3 font-bold text-slate-950 hover:bg-cyan-400 transition-colors"

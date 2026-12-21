@@ -2,16 +2,21 @@
 
 import React, { useState } from "react";
 import useSWR from "swr";
-import { Key, Plus, Trash2, Copy, CheckCircle2, ShieldAlert } from "lucide-react";
+import { Key, Plus, Trash2, Copy, CheckCircle2, ShieldAlert, AlertCircle } from "lucide-react";
+import AccessGate from "@/components/AccessGate";
 import ModulePageFrame from "@/components/enterprise/ModulePageFrame";
+import { apiFetchJson } from "@/lib/apiClient";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 
 export default function DeveloperSettingsPage() {
-  const { data, mutate } = useSWR<{ tokens: any[] }>("/api/settings/developer/tokens", dashboardFetcher);
+  const { data, error, isLoading, mutate } = useSWR<{ tokens: any[] }>("/api/settings/developer/tokens", dashboardFetcher);
   const [loading, setLoading] = useState(false);
   const [newTokenName, setNewTokenName] = useState("");
   const [generatedSecret, setGeneratedSecret] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [confirmRevokeId, setConfirmRevokeId] = useState<number | null>(null);
+  const [revokingId, setRevokingId] = useState<number | null>(null);
 
   const tokens = data?.tokens || [];
 
@@ -19,49 +24,61 @@ export default function DeveloperSettingsPage() {
     e.preventDefault();
     if (!newTokenName.trim()) return;
     setLoading(true);
+    setActionError(null);
     try {
-      const res = await fetch("/api/settings/developer/tokens", {
+      const json = await apiFetchJson<{ secret: string }>("/api/settings/developer/tokens", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newTokenName }),
+        body: JSON.stringify({ name: newTokenName.trim() }),
       });
-      if (res.ok) {
-        const json = await res.json();
-        setGeneratedSecret(json.secret);
-        setNewTokenName("");
-        mutate();
-      } else {
-        alert("Failed to create token");
-      }
+      setGeneratedSecret(json.secret);
+      setNewTokenName("");
+      await mutate();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to create token");
     } finally {
       setLoading(false);
     }
   };
 
   const handleDeleteToken = async (id: number) => {
-    if (!confirm("Are you sure you want to revoke this token? Any integrations using it will immediately break.")) return;
+    setRevokingId(id);
+    setActionError(null);
     try {
-      const res = await fetch(`/api/settings/developer/tokens?id=${id}`, { method: "DELETE" });
-      if (res.ok) mutate();
-    } catch (e) {
-      console.error(e);
+      await apiFetchJson(`/api/settings/developer/tokens?id=${encodeURIComponent(String(id))}`, { method: "DELETE" });
+      setConfirmRevokeId(null);
+      await mutate();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to revoke token");
+    } finally {
+      setRevokingId(null);
     }
   };
 
-  const handleCopy = () => {
-    if (generatedSecret) {
-      navigator.clipboard.writeText(generatedSecret);
+  const handleCopy = async () => {
+    if (!generatedSecret) return;
+    try {
+      await navigator.clipboard.writeText(generatedSecret);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setActionError("Could not copy automatically. Select and copy the token manually.");
     }
   };
 
   return (
+    <AccessGate permissionKey="settings.view">
     <ModulePageFrame
       title="Developer Settings"
       subtitle="Manage Personal Access Tokens (PAT) for API integrations."
     >
       <div className="mx-auto max-w-4xl space-y-8">
+        {actionError ? (
+          <div role="alert" className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{actionError}</span>
+          </div>
+        ) : null}
         
         {/* Token Creation Section */}
         <section className="rounded-xl border border-[var(--ats-border)] bg-white p-6 shadow-sm dark:bg-slate-900">
@@ -132,7 +149,16 @@ export default function DeveloperSettingsPage() {
             <h3 className="font-semibold text-slate-900 dark:text-white">Active Tokens</h3>
           </div>
           <div className="divide-y divide-[var(--ats-border)]">
-            {tokens.length === 0 ? (
+            {isLoading ? (
+              <div className="p-8 text-center text-sm text-slate-500">Loading tokens…</div>
+            ) : error ? (
+              <div role="alert" className="flex flex-col items-center gap-2 p-8 text-center text-sm text-rose-600">
+                <span>Could not load access tokens.</span>
+                <button type="button" onClick={() => void mutate()} className="rounded-lg border border-rose-200 px-3 py-1 text-xs font-semibold hover:bg-rose-50">
+                  Retry
+                </button>
+              </div>
+            ) : tokens.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-500">
                 You haven&apos;t generated any access tokens yet.
               </div>
@@ -157,13 +183,36 @@ export default function DeveloperSettingsPage() {
                       )}
                     </div>
                   </div>
-                  <button
-                    onClick={() => handleDeleteToken(token.id)}
-                    className="rounded-lg p-2 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-900/30"
-                    title="Revoke Token"
-                  >
-                    <Trash2 className="h-5 w-5" />
-                  </button>
+                  {confirmRevokeId === token.id ? (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={revokingId === token.id}
+                        onClick={() => void handleDeleteToken(token.id)}
+                        className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                      >
+                        {revokingId === token.id ? "Revoking…" : "Confirm revoke"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={revokingId === token.id}
+                        onClick={() => setConfirmRevokeId(null)}
+                        className="rounded-lg border border-[var(--ats-border)] px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRevokeId(token.id)}
+                      className="rounded-lg p-2 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-900/30"
+                      title="Revoke Token"
+                      aria-label={`Revoke token ${token.name}`}
+                    >
+                      <Trash2 className="h-5 w-5" />
+                    </button>
+                  )}
                 </div>
               ))
             )}
@@ -172,5 +221,6 @@ export default function DeveloperSettingsPage() {
 
       </div>
     </ModulePageFrame>
+    </AccessGate>
   );
 }

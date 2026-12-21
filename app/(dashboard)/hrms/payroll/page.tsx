@@ -208,7 +208,7 @@ export default function PayrollControlPage() {
                 {(varianceSwr.data?.variance || []).length === 0 ? (
                   <tr>
                     <td colSpan={4} className="px-2 py-4 text-center text-[var(--ats-text-muted)]">
-                      No variance rows for selected month.
+                      {varianceSwr.error ? "Unable to load variance report." : !varianceSwr.data ? "Loading variance…" : "No variance rows for selected month."}
                     </td>
                   </tr>
                 ) : null}
@@ -290,7 +290,7 @@ export default function PayrollControlPage() {
                 {(runsSwr.data?.runs || []).length === 0 ? (
                   <tr>
                     <td colSpan={6} className="px-2 py-4 text-center text-[var(--ats-text-muted)]">
-                      No payroll runs yet.
+                      {runsSwr.error ? "Unable to load payroll runs." : !runsSwr.data ? "Loading payroll runs…" : "No payroll runs yet."}
                     </td>
                   </tr>
                 ) : null}

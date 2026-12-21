@@ -104,6 +104,9 @@ function CandidatesPageInner() {
   }
 
   async function handleDelete(candidate: Candidate) {
+    if (typeof window !== "undefined" && !window.confirm(`Delete candidate "${candidate.full_name || candidate.email}" and all linked applications?`)) {
+      return;
+    }
     try {
       await apiFetchJson("/api/candidates", {
         method: "DELETE",
@@ -327,7 +330,7 @@ function CandidatesPageInner() {
           onClose={() => setFilterOpen(false)}
           title="Refine candidates"
           onReset={resetFilters}
-          onApply={() => {}}
+          onApply={() => setFilterOpen(false)}
         >
           <div className="space-y-4">
             <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -346,14 +349,6 @@ function CandidatesPageInner() {
                 locations={locationOptions}
                 onClear={resetFilters}
               />
-            </div>
-            <div>
-              <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-400">Experience</h3>
-              <p className="text-xs text-slate-500">Coming soon — years of experience filter.</p>
-            </div>
-            <div>
-              <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-400">Priority</h3>
-              <p className="text-xs text-slate-500">Coming soon — priority tagging.</p>
             </div>
           </div>
         </FilterDrawer>

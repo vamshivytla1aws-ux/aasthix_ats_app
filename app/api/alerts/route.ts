@@ -256,7 +256,25 @@ export async function PATCH(request: Request) {
     const user = auth.access;
 
     const body = await request.json();
-    const { id, ids } = body as { id?: number | string; ids?: Array<number | string> };
+    const { id, ids, mark_all } = body as { id?: number | string; ids?: Array<number | string>; mark_all?: boolean };
+
+    if (mark_all === true) {
+      await query(
+        `UPDATE alerts SET read_at = NOW(), status = 'read' WHERE user_id = $1 AND status = 'unread'`,
+        [user.user_id]
+      );
+      await query(
+        `UPDATE client_renewal_alerts SET read_at = NOW(), status = 'read' WHERE user_id = $1 AND status = 'unread'`,
+        [user.user_id]
+      ).catch(() => {});
+      return NextResponse.json({
+        ok: true,
+        mark_all: true,
+        operation_status: "success",
+        user_message: "All alerts marked as read.",
+        trace_id: `alerts-read-all-${Date.now()}`,
+      });
+    }
 
     const singleId = id !== undefined && id !== null ? Number(id) : null;
     const listIds = Array.isArray(ids) ? ids.map((x) => Number(x)).filter((x) => Number.isFinite(x)) : [];

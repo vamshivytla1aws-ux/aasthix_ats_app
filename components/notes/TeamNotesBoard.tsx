@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
-import { Pin, Trash2 } from "lucide-react";
+import { Lock, Pin, Trash2, Users } from "lucide-react";
 import { apiFetchJson, ApiError } from "@/lib/apiClient";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { UI } from "@/lib/ui";
@@ -25,6 +25,13 @@ const COLOR_DOT: Record<StickyNoteColor, string> = {
   blue: "bg-sky-300 border-sky-500",
   green: "bg-emerald-300 border-emerald-500",
   pink: "bg-rose-300 border-rose-500",
+};
+
+const CARD_BG: Record<StickyNoteColor, string> = {
+  yellow: "bg-amber-50/70 border-amber-200 dark:bg-amber-950/20 dark:border-amber-900/50",
+  blue: "bg-sky-50/70 border-sky-200 dark:bg-sky-950/20 dark:border-sky-900/50",
+  green: "bg-emerald-50/70 border-emerald-200 dark:bg-emerald-950/20 dark:border-emerald-900/50",
+  pink: "bg-rose-50/70 border-rose-200 dark:bg-rose-950/20 dark:border-rose-900/50",
 };
 
 export type TeamNoteDto = {
@@ -54,12 +61,18 @@ function TeamNoteCard({
 }) {
   const [content, setContent] = useState(note.content);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestContentRef = useRef(note.content);
+  const dirtyRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const sourceLinks = [...new Set(note.content.match(/(?:\/jobs\/\d+|\/candidates\/\d+(?:\?application=\d+)?|\/pipeline\?application=\d+)(?![\w/])/g) ?? [])];
 
   useEffect(() => {
-    setContent(note.content);
+    if (!dirtyRef.current) {
+      setContent(note.content);
+      latestContentRef.current = note.content;
+    }
   }, [note.content]);
 
   const flushSave = useCallback(
@@ -73,6 +86,7 @@ function TeamNoteCard({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ content: next }),
         });
+        dirtyRef.current = latestContentRef.current !== next;
         if (data.note) onUpdated(data.note);
       } catch (e) {
         setSaveError(e instanceof Error ? e.message : "Could not save this note.");
@@ -84,47 +98,67 @@ function TeamNoteCard({
   );
 
   function scheduleSave(next: string) {
+    latestContentRef.current = next;
+    dirtyRef.current = true;
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => void flushSave(next), 450);
   }
 
   useEffect(() => {
+    const noteId = note.id;
     return () => {
       if (saveTimer.current) clearTimeout(saveTimer.current);
+      if (canManage && dirtyRef.current) {
+        void fetch(`${TEAM_NOTES_API_PATH}/${noteId}`, {
+          method: "PATCH",
+          keepalive: true,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content: latestContentRef.current }),
+        }).catch(() => {});
+      }
     };
-  }, []);
+  }, [canManage, note.id]);
 
   async function patch(p: Record<string, unknown>) {
     if (!canManage) return;
+    setSaveError(null);
+    const payload = dirtyRef.current ? { ...p, content: latestContentRef.current } : p;
+    if (dirtyRef.current && saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
     try {
       const data = await apiFetchJson<{ note: TeamNoteDto }>(`${TEAM_NOTES_API_PATH}/${note.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(p),
+        body: JSON.stringify(payload),
       });
+      if ("content" in payload) dirtyRef.current = false;
       if (data.note) onUpdated(data.note);
     } catch (e) {
-      const msg = e instanceof ApiError ? e.message : "Update failed";
-      alert(msg);
+      setSaveError(e instanceof ApiError ? e.message : "Update failed");
     }
   }
 
   async function handleDelete() {
     if (!canManage) return;
-    if (!window.confirm("Delete this note?")) return;
+    setSaveError(null);
     try {
+      dirtyRef.current = false;
+      if (saveTimer.current) clearTimeout(saveTimer.current);
       await apiFetchJson(`${TEAM_NOTES_API_PATH}/${note.id}`, { method: "DELETE" });
       onDeleted(note.id);
     } catch (e) {
-      const msg = e instanceof ApiError ? e.message : "Delete failed";
-      alert(msg);
+      setSaveError(e instanceof ApiError ? e.message : "Delete failed");
+      setConfirmDelete(false);
     }
   }
 
   return (
     <div
       className={[
-        "rounded-xl border border-slate-200 bg-white p-3 shadow-sm dark:border-slate-600 dark:bg-slate-900/80",
+        "rounded-xl border p-3 shadow-sm",
+        CARD_BG[note.color] ?? CARD_BG.yellow,
         note.is_pinned ? "ring-2 ring-indigo-300/60 dark:ring-indigo-600/50" : "",
       ].join(" ")}
     >
@@ -193,21 +227,52 @@ function TeamNoteCard({
         <button
           type="button"
           disabled={!canManage}
-          aria-label={note.is_pinned ? "Unpin" : "Pin"}
-          className="ml-auto rounded p-1 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-          onClick={() => void patch({ is_pinned: !note.is_pinned })}
+          aria-label={note.visibility === "private" ? "Make team note" : "Make private note"}
+          title={note.visibility === "private" ? "Private note (click to share with team)" : "Team note (click to make private)"}
+          className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-white/70 dark:text-slate-300 dark:hover:bg-slate-800"
+          onClick={() => void patch({ visibility: note.visibility === "private" ? "team" : "private" })}
         >
-          <Pin className={`h-4 w-4 ${note.is_pinned ? "text-indigo-600" : ""}`} />
+          {note.visibility === "private" ? <Lock className="h-3 w-3" /> : <Users className="h-3 w-3" />}
+          {note.visibility === "private" ? "Private" : "Team"}
         </button>
         <button
           type="button"
           disabled={!canManage}
-          aria-label="Delete"
-          className="rounded p-1 text-slate-600 hover:bg-rose-50 hover:text-rose-700 dark:text-slate-300 dark:hover:bg-rose-950/40"
-          onClick={() => void handleDelete()}
+          aria-label={note.is_pinned ? "Unpin" : "Pin"}
+          className="rounded p-1 text-slate-600 hover:bg-white/70 dark:text-slate-300 dark:hover:bg-slate-800"
+          onClick={() => void patch({ is_pinned: !note.is_pinned })}
         >
-          <Trash2 className="h-4 w-4" />
+          <Pin className={`h-4 w-4 ${note.is_pinned ? "text-indigo-600" : ""}`} />
         </button>
+        {confirmDelete ? (
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={!canManage}
+              onClick={() => void handleDelete()}
+              className="rounded bg-rose-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-rose-700"
+            >
+              Delete
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(false)}
+              className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            disabled={!canManage}
+            aria-label="Delete"
+            className="rounded p-1 text-slate-600 hover:bg-rose-50 hover:text-rose-700 dark:text-slate-300 dark:hover:bg-rose-950/40"
+            onClick={() => setConfirmDelete(true)}
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+        )}
         {saving ? <span className="text-[10px] text-slate-400">Saving…</span> : null}
       </div>
     </div>
@@ -215,9 +280,10 @@ function TeamNoteCard({
 }
 
 export default function TeamNotesBoard({ canManage }: { canManage: boolean }) {
-  const { data, error, mutate } = useSWR<NotesResponse>(TEAM_NOTES_API_PATH, dashboardFetcher, {
+  const { data, error, isLoading, mutate } = useSWR<NotesResponse>(TEAM_NOTES_API_PATH, dashboardFetcher, {
     revalidateOnFocus: true,
   });
+  const [boardError, setBoardError] = useState<string | null>(null);
 
   const notes = useMemo(() => data?.notes ?? [], [data?.notes]);
 
@@ -262,6 +328,7 @@ export default function TeamNotesBoard({ canManage }: { canManage: boolean }) {
 
   async function addNote(column: BoardColumn) {
     if (!canManage) return;
+    setBoardError(null);
     try {
       await apiFetchJson(TEAM_NOTES_API_PATH, {
         method: "POST",
@@ -270,8 +337,7 @@ export default function TeamNotesBoard({ canManage }: { canManage: boolean }) {
       });
       await mutate();
     } catch (e) {
-      const msg = e instanceof ApiError ? e.message : "Could not add note";
-      alert(msg);
+      setBoardError(e instanceof ApiError ? e.message : "Could not add note");
     }
   }
 
@@ -284,7 +350,27 @@ export default function TeamNotesBoard({ canManage }: { canManage: boolean }) {
     );
   }
 
+  if (isLoading && !data) {
+    return (
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        {BOARD_COLUMNS.map((col) => (
+          <div key={col} className="min-h-[280px] rounded-2xl border border-slate-200/90 bg-slate-50/50 p-3 space-y-3">
+            <div className="h-5 w-24 animate-pulse rounded bg-slate-200" />
+            <div className="h-28 animate-pulse rounded-xl bg-white border border-slate-200" />
+            <div className="h-28 animate-pulse rounded-xl bg-white border border-slate-200" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
   return (
+    <div className="space-y-3">
+      {boardError ? (
+        <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-700">
+          {boardError}
+        </div>
+      ) : null}
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
       {BOARD_COLUMNS.map((col) => (
         <section
@@ -322,6 +408,7 @@ export default function TeamNotesBoard({ canManage }: { canManage: boolean }) {
           </div>
         </section>
       ))}
+    </div>
     </div>
   );
 }

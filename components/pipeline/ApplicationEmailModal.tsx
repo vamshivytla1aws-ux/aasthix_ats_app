@@ -159,15 +159,6 @@ export default function ApplicationEmailModal({
           >
             <X className="h-5 w-5" />
           </button>
-          <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300">
-            <input
-              type="checkbox"
-              checked={confirmSend}
-              onChange={(e) => setConfirmSend(e.target.checked)}
-              disabled={sendBusy}
-            />
-            Send this email to the candidate
-          </label>
         </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
@@ -247,7 +238,17 @@ export default function ApplicationEmailModal({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 px-5 py-4 dark:border-slate-600">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-5 py-4 dark:border-slate-600">
+          <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300">
+            <input
+              type="checkbox"
+              checked={confirmSend}
+              onChange={(e) => setConfirmSend(e.target.checked)}
+              disabled={sendBusy}
+            />
+            Send this email to the candidate
+          </label>
+          <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => void handleCopy()}
@@ -269,6 +270,7 @@ export default function ApplicationEmailModal({
             {sendBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
             {sendBusy ? "Sending…" : "Send email"}
           </button>
+          </div>
         </div>
       </div>
     </div>

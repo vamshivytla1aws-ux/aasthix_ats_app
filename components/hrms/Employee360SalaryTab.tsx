@@ -1000,6 +1000,16 @@ export default function Employee360SalaryTab({
                         PDF
                       </a>
                       <PayslipRevisions payslipId={row.id} />
+                      {canManage ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void deletePayslip(row.id)}
+                          className="text-rose-600 hover:underline disabled:opacity-50"
+                        >
+                          Delete
+                        </button>
+                      ) : null}
                     </td>
                   </tr>
                 ))

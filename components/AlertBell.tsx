@@ -84,23 +84,30 @@ export default function AlertBell({ variant = "default" }: { variant?: "default"
     [activeAlerts, dismissedIds]
   );
 
-  const alertCount = activeAlerts.filter((alert) => {
+  const [unreadCount, setUnreadCount] = useState<number | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [markingAll, setMarkingAll] = useState(false);
+
+  const visibleCount = activeAlerts.filter((alert) => {
     const normalizedId = normalizeAlertId(alert.id);
     return normalizedId != null && !dismissedIds.includes(normalizedId);
   }).length;
+  const alertCount = unreadCount !== null ? Math.max(0, unreadCount) : visibleCount;
 
   async function load() {
     setLoading(true);
     try {
-      const data = await apiFetchJson<{ alerts: AlertRow[] }>("/api/alerts");
+      const data = await apiFetchJson<{ alerts: AlertRow[]; unreadCount?: number }>("/api/alerts");
       const next = normalizeRows(data.alerts || []);
       setAlerts(next);
+      setUnreadCount(typeof data.unreadCount === "number" ? data.unreadCount : null);
+      setLoadError(null);
       setDismissedIds((prev) =>
         prev.filter((dismissedId) => next.some((alert) => normalizeAlertId(alert.id) === dismissedId))
       );
     } catch (err) {
       console.warn("AlertBell: could not load alerts", err);
-      setAlerts([]);
+      setLoadError("Could not load alerts.");
     } finally {
       setLoading(false);
     }
@@ -151,11 +158,32 @@ export default function AlertBell({ variant = "default" }: { variant?: "default"
           normalizeAlertId(alert.id) === id ? { ...alert, status: "read", expires_at: alert.expires_at } : alert
         )
       );
+      setUnreadCount((prev) => (prev === null ? null : Math.max(0, prev - 1)));
     } catch (err) {
       setDismissedIds((prev) => prev.filter((x) => x !== id));
+      setLoadError("Could not mark alert as read.");
       console.error("Failed to dismiss alert", err);
     } finally {
       setDismissingIds((prev) => prev.filter((x) => x !== id));
+    }
+  }
+
+  async function markAllAsRead() {
+    setMarkingAll(true);
+    try {
+      await apiFetchJson("/api/alerts", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mark_all: true }),
+      });
+      setAlerts((prev) => prev.map((alert) => ({ ...alert, status: "read" })));
+      setUnreadCount(0);
+      setLoadError(null);
+    } catch (err) {
+      console.error("Failed to mark all alerts as read", err);
+      setLoadError("Could not mark all alerts as read.");
+    } finally {
+      setMarkingAll(false);
     }
   }
 
@@ -201,12 +229,32 @@ export default function AlertBell({ variant = "default" }: { variant?: "default"
                     {alertCount > 0 ? `${alertCount} active alerts` : "All clear"}
                   </div>
                 </div>
-                {loading ? <Loader2 className="h-4 w-4 animate-spin text-[var(--ats-text-soft)]" /> : null}
+                <div className="flex items-center gap-2">
+                  {alertCount > 0 ? (
+                    <button
+                      type="button"
+                      disabled={markingAll}
+                      onClick={() => void markAllAsRead()}
+                      className="rounded-lg border border-[var(--ats-border)] bg-[var(--ats-bg-elevated)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ats-text)] transition hover:bg-[var(--ats-bg-panel-strong)] disabled:opacity-50"
+                    >
+                      {markingAll ? "Marking…" : "Mark all read"}
+                    </button>
+                  ) : null}
+                  {loading ? <Loader2 className="h-4 w-4 animate-spin text-[var(--ats-text-soft)]" /> : null}
+                </div>
               </div>
             </div>
 
             <div className="max-h-[26rem] overflow-y-auto p-3">
-              {visibleAlerts.length === 0 && !loading ? (
+              {loadError ? (
+                <div role="alert" className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                  <span>{loadError}</span>
+                  <button type="button" onClick={() => void load()} className="font-semibold underline">
+                    Retry
+                  </button>
+                </div>
+              ) : null}
+              {visibleAlerts.length === 0 && !loading && !loadError ? (
                 <div className="rounded-2xl border border-dashed border-[var(--ats-border)] bg-[var(--ats-bg-panel)] px-4 py-6 text-center">
                   <div className="text-sm font-semibold text-[var(--ats-text)]">No active alerts</div>
                   <div className="mt-1 text-xs text-[var(--ats-text-muted)]">

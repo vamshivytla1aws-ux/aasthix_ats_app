@@ -103,6 +103,11 @@ export default function AiInterviewCreate() {
     setError("");
     try {
       const windowStart = windowStartDate && windowStartTime ? new Date(`${windowStartDate}T${windowStartTime}`) : new Date();
+      if (Number.isNaN(windowStart.getTime())) {
+        setError("Please select a valid interview start date and time.");
+        setSaving(false);
+        return;
+      }
       const startDate = windowStart;
       const expiryIso = new Date(startDate.getTime() + windowHours * 60 * 60 * 1000).toISOString();
         const skillsArray = form.skills
@@ -125,6 +130,7 @@ export default function AiInterviewCreate() {
         application_id: form.application_id ? Number(form.application_id) : null,
         skills: skillsArray,
         instructions,
+        windowStart: startDate.toISOString(),
         expires_at: expiryIso,
         recruiter_experience_override:
           form.recruiter_experience_override === ""

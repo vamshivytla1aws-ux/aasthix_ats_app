@@ -255,7 +255,7 @@ export default function PerformancePage() {
                 {goals.length === 0 ? (
                   <tr>
                     <td colSpan={4} className="px-2 py-4 text-center text-[var(--ats-text-muted)]">
-                      No goals found for this cycle.
+                      {perfSwr.error ? "Unable to load goals." : !perfSwr.data ? "Loading goals…" : "No goals found for this cycle."}
                     </td>
                   </tr>
                 ) : null}

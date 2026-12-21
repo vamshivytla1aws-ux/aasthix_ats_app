@@ -290,15 +290,6 @@ function JobDetail() {
       metrics={
         <span className="flex flex-wrap items-center gap-2">
           <StatusBadge status={job.status || "Open"} />
-          {String(job.status || "").toLowerCase().includes("open") && Number(job.open_positions || 0) > 0 ? (
-            <button
-              type="button"
-              onClick={() => setShareOpen(true)}
-              className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-200 dark:hover:bg-indigo-950/60"
-            >
-              Post in social media
-            </button>
-          ) : null}
           {canManage ? (
             <select
               value={job.status || "Open"}

@@ -1,11 +1,12 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { apiFetchJson } from "@/lib/apiClient";
 import { UI } from "@/lib/ui";
 import {
   Settings, User, Bell, Palette, LayoutGrid, Monitor,
-  Shield, Save, CheckCircle2, Info, Clock, KeyRound, Calendar,
+  Shield, Save, CheckCircle2, AlertCircle, Info, Clock, KeyRound, Calendar,
 } from "lucide-react";
 
 /* ------------------------------------------------------------------ */
@@ -39,10 +40,38 @@ export default function SettingsPage() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [permissions, setPermissions] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
+  const [calendarNotice, setCalendarNotice] = useState<{ message: string; tone: "success" | "error" } | null>(null);
 
   useEffect(() => {
     apiFetchJson<{ user: UserProfile; permissions?: Record<string, boolean> }>("/api/auth/me")
-      .then((d) => { setUser(d.user); setPermissions(d.permissions || {}); })
+      .then((d) => {
+        setUser(d.user);
+        const perms = d.permissions || {};
+        setPermissions(perms);
+        if (typeof window !== "undefined") {
+          const url = new URL(window.location.href);
+          const state = url.searchParams.get("calendar");
+          if (state) {
+            const map: Record<string, string> = {
+              connected: "Shared Google Calendar connected.",
+              connect_failed: "Google Calendar connection failed.",
+              forbidden: "Workspace settings access is required to connect the shared Google account.",
+              unauthorized: "Please sign in again to complete Google Calendar connection.",
+              invalid_auth_state: "Google OAuth state check failed. Please try again.",
+              missing_auth_state: "Google OAuth could not be completed. Please try again.",
+            };
+            setCalendarNotice({
+              message: map[state] || `Calendar status: ${state}`,
+              tone: state === "connected" ? "success" : "error",
+            });
+            if (perms["settings.manage"] === true) {
+              setTab("calendar");
+            }
+            url.searchParams.delete("calendar");
+            window.history.replaceState({}, "", url.toString());
+          }
+        }
+      })
       .catch(() => {})
       .finally(() => setLoading(false));
   }, []);
@@ -100,10 +129,13 @@ export default function SettingsPage() {
             </div>
           ) : (
             <>
+              {calendarNotice && tab !== "calendar" ? (
+                <Toast message={calendarNotice.message} tone={calendarNotice.tone} />
+              ) : null}
               {tab === "profile" && <ProfileSection user={user} />}
               {tab === "appearance" && <AppearanceSection />}
               {tab === "notifications" && <NotificationsSection />}
-              {tab === "calendar" && <CalendarMeetSection user={user} />}
+              {tab === "calendar" && <CalendarMeetSection user={user} initialNotice={calendarNotice} onClearNotice={() => setCalendarNotice(null)} />}
               {tab === "session" && <SessionSection user={user} />}
             </>
           )}
@@ -120,7 +152,7 @@ export default function SettingsPage() {
 function ProfileSection({ user }: { user: UserProfile | null }) {
   const [fullName, setFullName] = useState(user?.full_name ?? "");
   const [saving, setSaving] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; tone: "success" | "error" } | null>(null);
 
   useEffect(() => { if (user?.full_name) setFullName(user.full_name); }, [user]);
 
@@ -133,10 +165,10 @@ function ProfileSection({ user }: { user: UserProfile | null }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ full_name: fullName.trim() }),
       });
-      setToast("Profile updated");
+      setToast({ message: "Profile updated", tone: "success" });
       setTimeout(() => setToast(null), 3000);
     } catch {
-      setToast("Failed to update profile");
+      setToast({ message: "Failed to update profile", tone: "error" });
       setTimeout(() => setToast(null), 3000);
     } finally {
       setSaving(false);
@@ -145,7 +177,7 @@ function ProfileSection({ user }: { user: UserProfile | null }) {
 
   return (
     <SettingsCard title="Profile" subtitle="Your personal information" icon={<User className="h-5 w-5" />}>
-      {toast && <Toast message={toast} />}
+      {toast && <Toast message={toast.message} tone={toast.tone} />}
 
       <div className="space-y-5">
         <div className="flex items-center gap-4">
@@ -293,7 +325,7 @@ function NotificationsSection() {
     chat_sounds: true,
     daily_digest: false,
   });
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; tone: "success" | "error" } | null>(null);
 
   useEffect(() => {
     try {
@@ -308,7 +340,7 @@ function NotificationsSection() {
       try { localStorage.setItem(NOTIF_STORAGE_KEY, JSON.stringify(next)); } catch { /* ignore */ }
       return next;
     });
-    setToast("Preference saved");
+    setToast({ message: "Preference saved", tone: "success" });
     setTimeout(() => setToast(null), 2000);
   }
 
@@ -321,7 +353,7 @@ function NotificationsSection() {
 
   return (
     <SettingsCard title="Notifications" subtitle="Control how you receive updates" icon={<Bell className="h-5 w-5" />}>
-      {toast && <Toast message={toast} />}
+      {toast && <Toast message={toast.message} tone={toast.tone} />}
       <div className="space-y-1">
         {items.map((item) => (
           <div
@@ -343,11 +375,19 @@ function NotificationsSection() {
   );
 }
 
-function CalendarMeetSection({ user }: { user: UserProfile | null }) {
+function CalendarMeetSection({
+  user,
+  initialNotice,
+  onClearNotice,
+}: {
+  user: UserProfile | null;
+  initialNotice?: { message: string; tone: "success" | "error" } | null;
+  onClearNotice?: () => void;
+}) {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [testBusy, setTestBusy] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; tone: "success" | "error" } | null>(initialNotice ?? null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<{
     provider_env_ready?: { google?: boolean };
@@ -380,22 +420,10 @@ function CalendarMeetSection({ user }: { user: UserProfile | null }) {
   }, [loadStatus]);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const url = new URL(window.location.href);
-    const state = url.searchParams.get("calendar");
-    if (!state) return;
-    const map: Record<string, string> = {
-      connected: "Shared Google Calendar connected.",
-      connect_failed: "Google Calendar connection failed.",
-      forbidden: "Workspace settings access is required to connect the shared Google account.",
-      unauthorized: "Please sign in again to complete Google Calendar connection.",
-      invalid_auth_state: "Google OAuth state check failed. Please try again.",
-      missing_auth_state: "Google OAuth could not be completed. Please try again.",
-    };
-    setToast(map[state] || `Calendar status: ${state}`);
-    url.searchParams.delete("calendar");
-    window.history.replaceState({}, "", url.toString());
-  }, []);
+    if (!initialNotice) return;
+    setToast(initialNotice);
+    onClearNotice?.();
+  }, [initialNotice, onClearNotice]);
 
   async function connectGoogle() {
     setBusy(true);
@@ -416,7 +444,7 @@ function CalendarMeetSection({ user }: { user: UserProfile | null }) {
     setError(null);
     try {
       await apiFetchJson("/api/settings/calendar/google/disconnect", { method: "POST" });
-      setToast("Shared Google Calendar disconnected.");
+      setToast({ message: "Shared Google Calendar disconnected.", tone: "success" });
       await loadStatus();
     } catch (err: any) {
       setError(err?.message || "Failed to disconnect Google Calendar");
@@ -430,7 +458,7 @@ function CalendarMeetSection({ user }: { user: UserProfile | null }) {
     setError(null);
     try {
       const result = await apiFetchJson<{ health?: { ok?: boolean; account_email?: string | null } }>("/api/settings/calendar/test", { method: "POST" });
-      setToast(result.health?.ok ? `Google Calendar is healthy${result.health.account_email ? ` for ${result.health.account_email}` : ""}.` : "Google Calendar test completed with warnings.");
+      setToast({ message: result.health?.ok ? `Google Calendar is healthy${result.health.account_email ? ` for ${result.health.account_email}` : ""}.` : "Google Calendar test completed with warnings.", tone: result.health?.ok ? "success" : "error" });
       await loadStatus();
     } catch (err: any) {
       setError(err?.message || "Google Calendar health test failed");
@@ -448,7 +476,7 @@ function CalendarMeetSection({ user }: { user: UserProfile | null }) {
       subtitle="Connect a shared company Google account to auto-create Meet invites for interviews."
       icon={<Calendar className="h-5 w-5" />}
     >
-      {toast && <Toast message={toast} />}
+      {toast && <Toast message={toast.message} tone={toast.tone} />}
       {error ? (
         <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           {error}
@@ -533,16 +561,16 @@ function SessionSection({ user }: { user: UserProfile | null }) {
   const [newPw, setNewPw] = useState("");
   const [confirmPw, setConfirmPw] = useState("");
   const [saving, setSaving] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; tone: "success" | "error" } | null>(null);
 
   async function handleChangePassword() {
     if (!currentPw || !newPw || newPw !== confirmPw) {
-      setToast("Passwords don't match");
+      setToast({ message: "Passwords don't match", tone: "error" });
       setTimeout(() => setToast(null), 3000);
       return;
     }
-    if (newPw.length < 6) {
-      setToast("Password must be at least 6 characters");
+    if (newPw.length < 8) {
+      setToast({ message: "Password must be at least 8 characters", tone: "error" });
       setTimeout(() => setToast(null), 3000);
       return;
     }
@@ -553,14 +581,14 @@ function SessionSection({ user }: { user: UserProfile | null }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ current_password: currentPw, new_password: newPw }),
       });
-      setToast("Password updated successfully");
+      setToast({ message: "Password updated successfully", tone: "success" });
       setChangingPw(false);
       setCurrentPw("");
       setNewPw("");
       setConfirmPw("");
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to change password";
-      setToast(msg);
+      setToast({ message: msg, tone: "error" });
     } finally {
       setSaving(false);
       setTimeout(() => setToast(null), 3000);
@@ -569,7 +597,7 @@ function SessionSection({ user }: { user: UserProfile | null }) {
 
   return (
     <SettingsCard title="Session & Security" subtitle="Manage your session and password" icon={<KeyRound className="h-5 w-5" />}>
-      {toast && <Toast message={toast} />}
+      {toast && <Toast message={toast.message} tone={toast.tone} />}
 
       <div className="space-y-5">
         {/* Session info */}
@@ -645,6 +673,16 @@ function SessionSection({ user }: { user: UserProfile | null }) {
             </div>
           )}
         </div>
+        <hr className="border-slate-100 dark:border-slate-800" />
+        <div className="flex items-center justify-between">
+          <div>
+            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">Developer API Tokens</div>
+            <div className="text-xs text-slate-500">Manage Personal Access Tokens for integrations.</div>
+          </div>
+          <Link href="/settings/developer" className={UI.secondaryButton + " text-xs py-2"}>
+            Manage Tokens
+          </Link>
+        </div>
       </div>
     </SettingsCard>
   );
@@ -693,10 +731,19 @@ function ToggleSwitch({ checked, onChange }: { checked: boolean; onChange: () =>
   );
 }
 
-function Toast({ message }: { message: string }) {
+function Toast({ message, tone = "success" }: { message: string; tone?: "success" | "error" }) {
+  const isError = tone === "error";
   return (
-    <div className="mb-4 flex items-center gap-2 rounded-xl bg-emerald-50 px-4 py-2.5 text-sm font-medium text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300">
-      <CheckCircle2 className="h-4 w-4 shrink-0" />
+    <div
+      role={isError ? "alert" : "status"}
+      className={[
+        "mb-4 flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium",
+        isError
+          ? "bg-rose-50 text-rose-700 dark:bg-rose-950/30 dark:text-rose-300"
+          : "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300",
+      ].join(" ")}
+    >
+      {isError ? <AlertCircle className="h-4 w-4 shrink-0" /> : <CheckCircle2 className="h-4 w-4 shrink-0" />}
       {message}
     </div>
   );

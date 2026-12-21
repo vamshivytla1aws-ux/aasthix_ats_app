@@ -257,7 +257,10 @@ export default function AiInterviewReport({ id }: { id: number }) {
         <div className="ai-print-card rounded-2xl border border-slate-200 bg-white p-5 lg:col-span-2 print:col-span-2 print:p-4">
           <h2 className="font-bold">Overall evaluation</h2>
           <p className="mt-2 text-sm leading-6 text-slate-700">
-            {evaluation?.summary || "Evaluation is still processing."}
+            {evaluation?.summary ||
+              (interview.status === "FAILED" || interview.evaluation_status === "FAILED"
+                ? "Evaluation failed. Open the interview details page to retry evaluation."
+                : "Evaluation is still processing.")}
           </p>
           <div className="mt-4 grid gap-3 sm:grid-cols-2 print:grid-cols-2">
             <div>
@@ -546,43 +549,6 @@ export default function AiInterviewReport({ id }: { id: number }) {
         </section>
       )}
 
-      {false && interview.video_status === "UPLOADED" && data.recording_available && (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 print:hidden">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="font-bold">Recording</h2>
-              <p className="text-sm text-slate-500">
-                Stored privately and available only to authorized reviewers.
-              </p>
-            </div>
-            <div className="flex gap-2">
-              <a
-                href={`/api/ai-interviews/${id}/recording?download=1`}
-                className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm font-semibold"
-              >
-                <Download className="h-4 w-4" />
-                Download recording
-              </a>
-              {data.capabilities?.can_delete_recording && (
-                <button
-                  disabled={saving}
-                  onClick={() => void deleteRecording()}
-                  className="inline-flex items-center gap-2 rounded-xl border border-rose-200 px-3 py-2 text-sm font-semibold text-rose-700 disabled:opacity-50"
-                >
-                  <Trash2 className="h-4 w-4" />
-                  Delete recording
-                </button>
-              )}
-            </div>
-          </div>
-          <video
-            ref={videoRef}
-            controls
-            className="mt-3 max-h-[520px] w-full rounded-xl bg-black"
-            src={`/api/ai-interviews/${id}/recording`}
-          />
-        </section>
-      )}
       {interview.video_status === "UPLOADED" && data.recording_available === false && (
         <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 print:hidden"><strong>Recording storage needs attention.</strong><p className="mt-1">{data.recording_availability_reason || "The physical recording cannot be read from this web service."}</p></div>
       )}

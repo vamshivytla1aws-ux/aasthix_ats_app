@@ -605,31 +605,42 @@ export default function PipelineBoard({
     };
   }, []);
 
+  const screeningIdsKey = useMemo(
+    () =>
+      localApplications
+        .filter((x) => x.stage === "Screening" || x.stage === "Screening Failed")
+        .map((x) => x.id)
+        .sort((a, b) => a - b)
+        .join(","),
+    [localApplications]
+  );
+
   useEffect(() => {
-    const target = localApplications.filter((x) => x.stage === "Screening" || x.stage === "Screening Failed");
-    if (target.length === 0) {
+    if (!screeningIdsKey) {
       setScreeningByApplication({});
       return;
     }
     let cancelled = false;
     void (async () => {
-      const next: Record<number, ScreeningTestSummary | null> = {};
-      for (const row of target) {
-        try {
-          const res = await apiFetchJson<{ test: ScreeningTestSummary | null }>(
-            `/api/screening-tests/by-application/${row.id}`
-          );
-          next[row.id] = res.test || null;
-        } catch {
-          next[row.id] = null;
+      try {
+        const res = await apiFetchJson<{ tests?: Record<string, ScreeningTestSummary | null> }>(
+          `/api/screening-tests/by-applications?ids=${encodeURIComponent(screeningIdsKey)}`
+        );
+        if (cancelled) return;
+        const next: Record<number, ScreeningTestSummary | null> = {};
+        for (const idStr of screeningIdsKey.split(",")) {
+          const idNum = Number(idStr);
+          if (Number.isFinite(idNum)) next[idNum] = res.tests?.[idStr] || null;
         }
+        setScreeningByApplication(next);
+      } catch {
+        if (!cancelled) setScreeningByApplication({});
       }
-      if (!cancelled) setScreeningByApplication(next);
     })();
     return () => {
       cancelled = true;
     };
-  }, [localApplications]);
+  }, [screeningIdsKey]);
 
   async function updateStage(id: number, stage: Stage) {
     if (!canManage) {
@@ -1009,6 +1020,7 @@ export default function PipelineBoard({
     setSuccess(null);
     const previousApplications = localApplications;
     let scheduleSaved = false;
+    let inviteStarted = false;
     const optimisticUpdated: ApplicationRow = {
       ...scheduleApp,
       stage: "Interview",
@@ -1041,7 +1053,14 @@ export default function PipelineBoard({
         setScheduleApp(updated);
         reconcileLocalApplication(updated);
         onStageUpdated(updated);
-        await saveChecklist(scheduleApp.id);
+        try {
+          await saveChecklist(scheduleApp.id);
+        } catch (checkErr: any) {
+          if (!sendInvite) {
+            setScheduleDialogError(checkErr?.message || "Schedule saved, but checklist notes could not be saved.");
+            return;
+          }
+        }
       } else {
         scheduleSaved = true;
       }
@@ -1050,6 +1069,7 @@ export default function PipelineBoard({
         | { operation_status?: string; delivery_channel?: string; delivery_warning?: string | null; calendar_sync_status?: string; meet_link?: string | null; external_calendar_event_id?: string | null }
         | null = null;
       if (sendInvite) {
+        inviteStarted = true;
         setScheduleActionState("creating_google_event");
         inviteResult = await apiFetchJson(`/api/applications/${scheduleApp.id}/send-interview-invite`, {
           method: "POST",
@@ -1099,12 +1119,14 @@ export default function PipelineBoard({
         flushSync(() => setLocalApplications(previousApplications));
         onStageUpdated(scheduleApp);
       }
-      const message = scheduleSaved
+      const message = inviteStarted
         ? `The schedule is saved, but Google could not send the invitation. ${err.message || "Test or reconnect Google Calendar, then retry."}`
-        : err.message || "The interview schedule could not be saved.";
+        : scheduleSaved
+          ? `The schedule is saved, but a follow-up step failed. ${err.message || ""}`.trim()
+          : err.message || "The interview schedule could not be saved.";
       if (!notifyForbidden(err)) setScheduleDialogError(message);
       setScheduleActionState("failed");
-      if (scheduleSaved && sendInvite) setScheduleDeliveryRetry(true);
+      if (inviteStarted) setScheduleDeliveryRetry(true);
     } finally {
       setBusyId(null);
     }
@@ -1289,6 +1311,7 @@ export default function PipelineBoard({
     setError(null);
     setRescheduleDialogError(null);
     let scheduleSaved = false;
+    let inviteStarted = false;
     try {
       let updated = rescheduleApp;
       if (!(sendInvite && rescheduleDeliveryRetry)) {
@@ -1311,7 +1334,14 @@ export default function PipelineBoard({
         setRescheduleApp(updated);
         reconcileLocalApplication(updated);
         onStageUpdated(updated);
-        await saveChecklist(rescheduleApp.id);
+        try {
+          await saveChecklist(rescheduleApp.id);
+        } catch (checkErr: any) {
+          if (!sendInvite) {
+            setRescheduleDialogError(checkErr?.message || "New time saved, but checklist notes could not be saved.");
+            return;
+          }
+        }
       } else {
         scheduleSaved = true;
       }
@@ -1320,6 +1350,7 @@ export default function PipelineBoard({
         | { operation_status?: string; delivery_channel?: string; delivery_warning?: string | null; calendar_sync_status?: string; meet_link?: string | null; external_calendar_event_id?: string | null }
         | null = null;
       if (sendInvite) {
+        inviteStarted = true;
         setRescheduleActionState("creating_google_event");
         inviteResult = await apiFetchJson(`/api/applications/${rescheduleApp.id}/send-interview-invite`, {
           method: "POST",
@@ -1364,12 +1395,14 @@ export default function PipelineBoard({
           : "Updated interview schedule saved without sending an invitation."
       );
     } catch (err: any) {
-      const message = scheduleSaved
+      const message = inviteStarted
         ? `The new time is saved, but Google could not update the invitation. ${err.message || "Test or reconnect Google Calendar, then retry."}`
-        : err.message || "The interview could not be rescheduled.";
+        : scheduleSaved
+          ? `The new time is saved, but a follow-up step failed. ${err.message || ""}`.trim()
+          : err.message || "The interview could not be rescheduled.";
       if (!notifyForbidden(err)) setRescheduleDialogError(message);
       setRescheduleActionState("failed");
-      if (scheduleSaved && sendInvite) setRescheduleDeliveryRetry(true);
+      if (inviteStarted) setRescheduleDeliveryRetry(true);
     } finally {
       setBusyId(null);
     }
@@ -1418,11 +1451,11 @@ export default function PipelineBoard({
   ) {
     setUndoStage(null);
     if (decision === "rejected") {
+      const shouldSendEmail = decisionSendEmail;
       setDecisionOpen(false);
       setDecisionApp(null);
       setDecisionSendEmail(false);
-      setDecisionSendEmail(false);
-      setPendingReject({ kind: "interview", app, sendEmail: decisionSendEmail });
+      setPendingReject({ kind: "interview", app, sendEmail: shouldSendEmail });
       return;
     }
     setBusyId(app.id);

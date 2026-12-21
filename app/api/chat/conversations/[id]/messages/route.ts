@@ -34,7 +34,7 @@ export async function GET(
     }
 
     const { searchParams } = new URL(request.url);
-    const limit = Math.min(Number(searchParams.get("limit")) || 50, 100);
+    const limit = Math.max(1, Math.min(Math.trunc(Number(searchParams.get("limit")) || 50), 100));
     const before = searchParams.get("before");
     const search = searchParams.get("search")?.trim() || "";
     const parentMessageIdParam = searchParams.get("parent_message_id");
@@ -62,7 +62,7 @@ export async function GET(
       whereExtra += ` AND m.content ILIKE $${qParams.length}`;
     }
 
-    qParams.push(limit);
+    qParams.push(limit + 1);
 
     const res = await query(
       `SELECT
@@ -107,8 +107,9 @@ export async function GET(
       qParams
     );
 
-    const messages = (res.rows as Array<Record<string, unknown>>).reverse();
-    const hasMore = messages.length === limit;
+    const rawRows = res.rows as Array<Record<string, unknown>>;
+    const hasMore = rawRows.length > limit;
+    const messages = rawRows.slice(0, limit).reverse();
 
     return NextResponse.json(
       { messages, has_more: hasMore },

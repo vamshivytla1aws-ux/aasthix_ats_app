@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
+import { signAuthToken, tokenCookieName } from "@/lib/auth";
 import { getAuthAccess } from "@/lib/rbac";
 
 export const runtime = "nodejs";
@@ -22,8 +23,8 @@ export async function PATCH(request: Request) {
     if (!currentPassword || !newPassword) {
       return NextResponse.json({ error: "Both passwords required" }, { status: 400 });
     }
-    if (newPassword.length < 6) {
-      return NextResponse.json({ error: "Password must be at least 6 characters" }, { status: 400 });
+    if (newPassword.length < 8) {
+      return NextResponse.json({ error: "Password must be at least 8 characters" }, { status: 400 });
     }
 
     // Verify current password
@@ -53,14 +54,28 @@ export async function PATCH(request: Request) {
 
     const newHash = await bcrypt.hash(newPassword, 10);
     const result = await query(
-      `UPDATE users SET password_hash = $1, updated_at = NOW()
+      `UPDATE users SET password_hash = $1, token_version = COALESCE(token_version, 1) + 1, updated_at = NOW()
        WHERE id = $2 AND password_hash IS NOT DISTINCT FROM $3 AND temporary_password_expires_at IS NULL
-       RETURNING id`,
+       RETURNING id, email, COALESCE(token_version, 1) AS token_version`,
       [newHash, access.user_id, storedHash]
     );
     if (!result.rows.length) return NextResponse.json({ error: "Your password changed. Sign in again." }, { status: 409 });
 
-    return NextResponse.json({ ok: true });
+    const row = result.rows[0] as { id: number; email: string; token_version: number };
+    const refreshedToken = await signAuthToken({
+      user_id: Number(row.id),
+      email: String(row.email || access.email),
+      token_version: Number(row.token_version),
+    });
+    const res = NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+    res.cookies.set(tokenCookieName(), refreshedToken, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+      path: "/",
+      maxAge: 7 * 24 * 60 * 60,
+    });
+    return res;
   } catch (error) {
     console.error("settings/password PATCH", error);
     return NextResponse.json({ error: "Failed to change password" }, { status: 500 });

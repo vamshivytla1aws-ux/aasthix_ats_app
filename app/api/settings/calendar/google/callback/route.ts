@@ -12,11 +12,23 @@ function redirectToSettings(message: string) {
   return url;
 }
 
+function redirectWithCleanup(message: string) {
+  const res = NextResponse.redirect(redirectToSettings(message));
+  res.cookies.set("google_calendar_oauth_state", "", {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    maxAge: 0,
+    path: "/",
+  });
+  return res;
+}
+
 export async function GET(request: Request) {
   const access = await getAuthAccess();
-  if (!access) return NextResponse.redirect(redirectToSettings("unauthorized"));
+  if (!access) return redirectWithCleanup("unauthorized");
   if (!access.permissions["settings.manage"]) {
-    return NextResponse.redirect(redirectToSettings("forbidden"));
+    return redirectWithCleanup("forbidden");
   }
 
   const url = new URL(request.url);
@@ -29,30 +41,21 @@ export async function GET(request: Request) {
     .find((part) => part.startsWith("google_calendar_oauth_state="))
     ?.split("=")[1];
 
-  const response = NextResponse.redirect(redirectToSettings("connected"));
-  response.cookies.set("google_calendar_oauth_state", "", {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    maxAge: 0,
-    path: "/",
-  });
-
   if (!code || !state || !cookie) {
-    return NextResponse.redirect(redirectToSettings("missing_auth_state"));
+    return redirectWithCleanup("missing_auth_state");
   }
 
   const decoded = decodeURIComponent(cookie);
   const [cookieUserId, cookieState] = decoded.split(":");
   if (cookieState !== state || Number(cookieUserId) !== Number(access.user_id)) {
-    return NextResponse.redirect(redirectToSettings("invalid_auth_state"));
+    return redirectWithCleanup("invalid_auth_state");
   }
 
   try {
     await completeGoogleOAuth({ code, userId: Number(access.user_id) });
-    return response;
+    return redirectWithCleanup("connected");
   } catch (error) {
     console.error("calendar/google/callback", error);
-    return NextResponse.redirect(redirectToSettings("connect_failed"));
+    return redirectWithCleanup("connect_failed");
   }
 }

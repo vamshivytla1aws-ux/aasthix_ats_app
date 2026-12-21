@@ -220,6 +220,19 @@ export default function ClientDetailPage() {
             ))}
           </ul> : <p className="mt-2 text-sm text-[var(--ats-text-muted)]">No visible jobs are linked to this client.</p>}
         </section>
+        <section className={`${UI.enterprise.elevatedCard} p-6`}>
+          <h2 className="font-semibold">Candidates applied</h2>
+          {data.candidates_applied?.length ? <ul className="mt-3 divide-y divide-[var(--ats-border)]">
+            {data.candidates_applied.map((row: { application_id: number; candidate_id: number; full_name?: string; candidate_name?: string; job_title?: string; stage?: string }) => (
+              <li key={row.application_id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                <Link className="font-medium text-[var(--ats-primary)] hover:underline" href={`/candidates/${row.candidate_id}?application=${row.application_id}`}>
+                  {row.full_name || row.candidate_name || `Candidate #${row.candidate_id}`}
+                </Link>
+                <span className="text-[var(--ats-text-muted)]">{[row.job_title, row.stage].filter(Boolean).join(" · ")}</span>
+              </li>
+            ))}
+          </ul> : <p className="mt-2 text-sm text-[var(--ats-text-muted)]">No visible candidates have applied to this client&apos;s jobs yet.</p>}
+        </section>
       </div>
     </ModulePageFrame>
   );

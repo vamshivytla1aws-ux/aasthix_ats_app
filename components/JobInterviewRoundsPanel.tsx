@@ -35,7 +35,8 @@ export default function JobInterviewRoundsPanel({
     { revalidateOnFocus: false }
   );
 
-  const [draft, setDraft] = useState<RoundRow[] | null>(null);
+  const [draft, setDraft] = useState<Array<RoundRow & { _clientKey?: string }> | null>(null);
+  const clientKeyCounterRef = React.useRef(1);
   const sorted = useMemo(() => {
     const rounds = draft ?? data?.rounds ?? [];
     return [...rounds].sort((a, b) => a.round_order - b.round_order || (a.id ?? 0) - (b.id ?? 0));
@@ -53,8 +54,9 @@ export default function JobInterviewRoundsPanel({
     return { ...base, ...wipDraft };
   }, [pipelineWipLimits, wipDraft]);
 
-  function sameRow(a: RoundRow, b: RoundRow) {
+  function sameRow(a: RoundRow & { _clientKey?: string }, b: RoundRow & { _clientKey?: string }) {
     if (a.id != null && b.id != null) return a.id === b.id;
+    if (a._clientKey && b._clientKey) return a._clientKey === b._clientKey;
     return a.round_order === b.round_order && a.round_label === b.round_label;
   }
 
@@ -77,9 +79,11 @@ export default function JobInterviewRoundsPanel({
     setDraft((prev) => {
       const base = prev ?? data?.rounds ?? [];
       const maxOrder = base.reduce((m, r) => Math.max(m, r.round_order || 0), 0);
+      const key = `tmp-${clientKeyCounterRef.current++}`;
       return [
         ...base,
         {
+          _clientKey: key,
           round_label: `Round ${maxOrder + 1}`,
           round_order: maxOrder + 1,
           is_final: false,
@@ -102,6 +106,19 @@ export default function JobInterviewRoundsPanel({
 
   async function saveRounds() {
     if (!canManage) return;
+    const seenOrders = new Set<number>();
+    for (let i = 0; i < sorted.length; i += 1) {
+      const ord = Number(sorted[i].round_order || i + 1);
+      if (!Number.isInteger(ord) || ord < 1) {
+        onToast?.("Each round order must be a positive whole number.", "error");
+        return;
+      }
+      if (seenOrders.has(ord)) {
+        onToast?.(`Duplicate round order ${ord}. Each round must have a unique order.`, "error");
+        return;
+      }
+      seenOrders.add(ord);
+    }
     setBusy(true);
     try {
       const payload = sorted.map((r, i) => ({
@@ -169,7 +186,7 @@ export default function JobInterviewRoundsPanel({
         <div className="mt-4 space-y-2">
           {sorted.map((r, idx) => (
             <div
-              key={r.id ?? `new-${idx}`}
+              key={r.id ?? (r as { _clientKey?: string })._clientKey ?? `new-${idx}`}
               className="flex flex-wrap items-end gap-2 rounded-lg border border-slate-200 p-3 dark:border-slate-600"
             >
               <label className="min-w-[140px] flex-1 text-xs">

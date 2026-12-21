@@ -12,7 +12,7 @@ export async function GET() {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     const result = await query(
-      `SELECT id, full_name, email, role FROM users WHERE id = $1`,
+      `SELECT id, full_name, email, role, created_at FROM users WHERE id = $1`,
       [access.user_id]
     );
     if (result.rowCount === 0) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

@@ -291,7 +291,16 @@ export default function TeamCalendarPage() {
             />
           </div>
           <div className="space-y-3">
-            {events.length === 0 ? <div className="text-sm text-[var(--ats-text-muted)]">No upcoming team meetings yet.</div> : null}
+            {eventsSwr.error ? (
+              <div role="alert" className="text-sm text-rose-700">
+                Unable to load team meetings.{" "}
+                <button type="button" className="underline" onClick={() => void eventsSwr.mutate()}>Retry</button>
+              </div>
+            ) : !eventsSwr.data ? (
+              <div className="text-sm text-[var(--ats-text-muted)]">Loading meetings…</div>
+            ) : events.length === 0 ? (
+              <div className="text-sm text-[var(--ats-text-muted)]">No upcoming team meetings yet.</div>
+            ) : null}
             {events.map((event) => (
               <div key={event.id} className={UI.sectionCard + " p-3"}>
                 <div className="flex items-start justify-between gap-3">

@@ -112,6 +112,7 @@ export default function TimesheetPage() {
   const [busy, setBusy] = useState<string | null>(null);
 
   const [newEntry, setNewEntry] = useState(emptyEntry);
+  const [editingEntryId, setEditingEntryId] = useState<number | null>(null);
   const [notes, setNotes] = useState("");
   const [status, setStatus] = useState<TimesheetStatus>("draft");
 
@@ -205,28 +206,30 @@ export default function TimesheetPage() {
   async function addEntry() {
     setBusy("add-entry");
     try {
+      const isEditing = editingEntryId !== null;
       const response = await apiFetchJson<{
         operation_status?: "success" | "partial" | "blocked" | "error";
         user_message?: string;
         hint?: string;
       }>("/api/timesheet/entries", {
-        method: "POST",
+        method: isEditing ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           header_id: meSwr.data?.header?.id,
-          entry_date: date,
+          ...(isEditing ? { entry_id: editingEntryId } : { entry_date: date }),
           ...newEntry,
         }),
       });
       setNewEntry(emptyEntry());
+      setEditingEntryId(null);
       setResult({
         tone: toneFromStatus(response.operation_status),
-        message: response.user_message || "Task entry added.",
+        message: response.user_message || (isEditing ? "Task entry updated." : "Task entry added."),
         hint: response.hint,
       });
       await refreshAll();
     } catch (error) {
-      setResult({ tone: "error", message: error instanceof Error ? error.message : "Failed to add task entry." });
+      setResult({ tone: "error", message: error instanceof Error ? error.message : "Failed to save task entry." });
     } finally {
       setBusy(null);
     }
@@ -326,7 +329,7 @@ export default function TimesheetPage() {
           </section>
 
           <section className={UI.enterprise.elevatedCard + " p-5"}>
-            <div className="mb-3 text-sm font-semibold text-[var(--ats-text)]">Add task row</div>
+            <div className="mb-3 text-sm font-semibold text-[var(--ats-text)]">{editingEntryId !== null ? "Edit task row" : "Add task row"}</div>
             <div className="grid gap-3 md:grid-cols-6">
               <div>
                 <label className={UI.label}>Ticket #</label>
@@ -353,11 +356,25 @@ export default function TimesheetPage() {
               <label className={UI.label}>Description (optional)</label>
               <textarea value={newEntry.task_description} onChange={(e) => setNewEntry((p) => ({ ...p, task_description: e.target.value }))} className={UI.input + " min-h-[90px]"} />
             </div>
-            <div className="mt-3">
+            <div className="mt-3 flex flex-wrap gap-2">
               <button type="button" onClick={() => void addEntry()} disabled={busy !== null || auth?.permissions?.["timesheet.manage_self"] !== true} className={UI.primaryButton + " py-2 text-sm"}>
                 <Plus className="h-4 w-4" />
-                {busy === "add-entry" ? "Adding..." : "Add entry"}
+                {busy === "add-entry"
+                  ? editingEntryId !== null ? "Updating..." : "Adding..."
+                  : editingEntryId !== null ? "Update entry" : "Add entry"}
               </button>
+              {editingEntryId !== null ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingEntryId(null);
+                    setNewEntry(emptyEntry());
+                  }}
+                  className={UI.secondaryButton + " py-2 text-sm"}
+                >
+                  Cancel edit
+                </button>
+              ) : null}
             </div>
           </section>
 
@@ -385,16 +402,38 @@ export default function TimesheetPage() {
                     <td className="px-4 py-3 text-[var(--ats-text-muted)]">{entry.work_type || "—"}</td>
                     <td className="px-4 py-3 text-[var(--ats-text-muted)]">{entry.project_or_client || "—"}</td>
                     <td className="px-4 py-3">
-                      <button type="button" className={UI.secondaryButton + " py-1.5 text-xs"} onClick={() => void removeEntry(entry)} disabled={busy !== null || auth?.permissions?.["timesheet.manage_self"] !== true}>
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Delete
-                      </button>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          className={UI.secondaryButton + " py-1.5 text-xs"}
+                          onClick={() => {
+                            setEditingEntryId(entry.id);
+                            setNewEntry({
+                              ticket_number: entry.ticket_number || "",
+                              task_title: entry.task_title || "",
+                              task_description: entry.task_description || "",
+                              minutes_spent: Number(entry.minutes_spent || 60),
+                              work_type: entry.work_type || "",
+                              project_or_client: entry.project_or_client || "",
+                            });
+                          }}
+                          disabled={busy !== null || auth?.permissions?.["timesheet.manage_self"] !== true}
+                        >
+                          Edit
+                        </button>
+                        <button type="button" className={UI.secondaryButton + " py-1.5 text-xs"} onClick={() => void removeEntry(entry)} disabled={busy !== null || auth?.permissions?.["timesheet.manage_self"] !== true}>
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Delete
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
                 {(meSwr.data?.entries || []).length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="px-4 py-8 text-center text-sm text-[var(--ats-text-muted)]">No task rows added for this date.</td>
+                    <td colSpan={7} className="px-4 py-8 text-center text-sm text-[var(--ats-text-muted)]">
+                      {meSwr.error ? "Unable to load timesheet entries." : !meSwr.data ? "Loading entries…" : "No task rows added for this date."}
+                    </td>
                   </tr>
                 ) : null}
               </tbody>

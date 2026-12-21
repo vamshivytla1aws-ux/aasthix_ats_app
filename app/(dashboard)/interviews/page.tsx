@@ -62,6 +62,7 @@ type ApplicationRow = {
   calendar_last_synced_at?: string | null;
   calendar_sync_status?: "meet_created" | "invite_sent" | "calendar_sync_failed" | "google_not_connected" | "calendar_event_cancelled" | null;
   calendar_sync_error?: string | null;
+  interview_duration_minutes?: number | null;
 };
 
 type InterviewAlert = {
@@ -159,7 +160,18 @@ function appendMeetingDetailsToBody(body: string, opts: { meetLink?: string | nu
   return `${next}\n\n${details.join("\n")}`.trim();
 }
 
-function getSlaBadge(value: string | null | undefined) {
+function getSlaBadge(row: ApplicationRow) {
+  if (
+    row.stage !== "Interview" ||
+    !row.interview_scheduled ||
+    row.interview_no_show ||
+    row.interview_substatus === "completed_followup" ||
+    row.interview_substatus === "cancelled" ||
+    row.interview_substatus === "no_show"
+  ) {
+    return { label: "Closed", className: "bg-slate-100 text-slate-600 ring-slate-200" };
+  }
+  const value = row.interview_datetime;
   if (!value) {
     return { label: "No slot", className: "bg-slate-100 text-slate-600 ring-slate-200" };
   }
@@ -233,6 +245,9 @@ function InterviewWorkspace() {
   const [view, setView] = useState<"table" | "calendar">("table");
   const [calendarBusy, setCalendarBusy] = useState<number | null>(null);
   const [calendarView, setCalendarView] = useState<any>(Views.WEEK);
+  const [calendarDate, setCalendarDate] = useState<Date>(() => new Date());
+  const draftDirtyRef = useRef(false);
+  const draftAbortRef = useRef<AbortController | null>(null);
 
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [selectedInterview, setSelectedInterview] = useState<ApplicationRow | null>(null);
@@ -454,7 +469,8 @@ function InterviewWorkspace() {
       .filter((r) => interviewMatchesPreset(r, "scheduled", Date.now()))
       .map((r) => {
         const start = new Date(r.interview_datetime as string);
-        const end = new Date(start.getTime() + 60 * 60 * 1000);
+        const mins = [15, 30, 45, 60].includes(Number(r.interview_duration_minutes)) ? Number(r.interview_duration_minutes) : 60;
+        const end = new Date(start.getTime() + mins * 60 * 1000);
         return {
           title: `${r.candidate_full_name} — ${r.job_title}`,
           start,
@@ -486,8 +502,11 @@ function InterviewWorkspace() {
     };
   }
 
-  const generateRescheduleInviteDraft = useCallback(async function generateRescheduleInviteDraft() {
+  const generateRescheduleInviteDraft = useCallback(async function generateRescheduleInviteDraft(force = false) {
     if (!selectedInterview || !rescheduleDate || !rescheduleTime) return;
+    draftAbortRef.current?.abort();
+    const controller = new AbortController();
+    draftAbortRef.current = controller;
     setRescheduleDraftBusy(true);
     setRescheduleDraftError(null);
     try {
@@ -505,6 +524,7 @@ function InterviewWorkspace() {
       }>(`/api/applications/${selectedInterview.id}/draft-interview-invite`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           interviewDatetime: iso,
           timezoneLabel: ATS_TIMEZONE_LABEL,
@@ -517,15 +537,20 @@ function InterviewWorkspace() {
           isReschedule: true,
         }),
       });
-      if (typeof data.subject === "string") setRescheduleDraftSubject(data.subject);
-      if (typeof data.body === "string") setRescheduleDraftBody(data.body);
+      if (controller.signal.aborted) return;
+      if (force || !draftDirtyRef.current) {
+        if (typeof data.subject === "string") setRescheduleDraftSubject(data.subject);
+        if (typeof data.body === "string") setRescheduleDraftBody(data.body);
+        if (Array.isArray(data.defaultCc)) setRescheduleDraftCc(data.defaultCc.join(", "));
+        if (force) draftDirtyRef.current = false;
+      }
       if (typeof data.defaultTo === "string") setRescheduleDraftTo(data.defaultTo);
-      if (Array.isArray(data.defaultCc)) setRescheduleDraftCc(data.defaultCc.join(", "));
       setRescheduleDraftSource(data.source ?? null);
     } catch (err: any) {
+      if (err?.name === "AbortError" || controller.signal.aborted) return;
       setRescheduleDraftError(err?.message || "Failed to generate interview invite draft.");
     } finally {
-      setRescheduleDraftBusy(false);
+      if (!controller.signal.aborted) setRescheduleDraftBusy(false);
     }
   }, [
     selectedInterview,
@@ -543,7 +568,10 @@ function InterviewWorkspace() {
     const timer = window.setTimeout(() => {
       void generateRescheduleInviteDraft();
     }, 350);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      draftAbortRef.current?.abort();
+    };
   }, [
     rescheduleOpen,
     selectedInterview,
@@ -588,39 +616,11 @@ function InterviewWorkspace() {
     const start = args?.start as string | Date | undefined;
     if (!event || !start) return;
 
-    const appId: number | undefined = (event.resource as ApplicationRow | undefined)?.id;
-    if (!appId) return;
-    if (calendarBusy !== null) return;
-
+    const app = event.resource as ApplicationRow | undefined;
+    if (!app?.id) return;
     const moved = new Date(start);
     if (!Number.isFinite(moved.getTime())) return;
-    const newIso = moved.toISOString();
-    setCalendarBusy(appId);
-    setError(null);
-    try {
-      const updated = await apiFetchJson<ApplicationRow>("/api/applications", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: appId,
-          interview_datetime: newIso,
-          reminder_sent: false,
-          send_email: false,
-        }),
-      });
-
-      await mutateInterviews(
-        (prev) => (prev ?? []).map((r) => (r.id === updated.id ? { ...r, ...updated } : r)),
-        { revalidate: false }
-      );
-      showSuccessToast("Interview time updated.");
-      void mutateAlerts();
-    } catch (err: any) {
-      showPermissionToast(err);
-      setError(err.message || "Failed to update interview time");
-    } finally {
-      setCalendarBusy(null);
-    }
+    openRescheduleFor({ ...app, interview_datetime: moved.toISOString() });
   }
 
   async function updateInterviewInState(updated: ApplicationRow) {
@@ -767,17 +767,18 @@ function InterviewWorkspace() {
     }
   }
 
-  async function cancelInterview(app: ApplicationRow) {
+  async function cancelInterview(app: ApplicationRow, reasonOverride?: string) {
     setError(null);
     setActionBusyId(app.id);
     try {
+      const reasonText = (reasonOverride !== undefined ? reasonOverride : cancelReason).trim() || "Cancelled by recruiter";
       const updated = await apiFetchJson<ApplicationRow>("/api/applications", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           id: app.id,
           interview_scheduled: false,
-          interview_cancel_reason: cancelReason.trim() || "Cancelled by recruiter",
+          interview_cancel_reason: reasonText,
           interview_no_show: false,
           reminder_sent: false,
         }),
@@ -815,7 +816,9 @@ function InterviewWorkspace() {
     setRescheduleActionState("idle");
     setRescheduleAttendees(Array.isArray(app.interview_attendee_emails) ? app.interview_attendee_emails.join(", ") : "");
     setRescheduleTimezone(ATS_TIMEZONE_LABEL);
-    setRescheduleDurationMinutes(60);
+    const storedMins = Number(app.interview_duration_minutes);
+    setRescheduleDurationMinutes(([15, 30, 45, 60].includes(storedMins) ? storedMins : 60) as 15 | 30 | 45 | 60);
+    draftDirtyRef.current = false;
     setRescheduleMeetingMode("Google Meet");
     setRescheduleMeetingLocation("");
     setRescheduleNotes(app.interview_status_note || "");
@@ -1107,7 +1110,7 @@ function InterviewWorkspace() {
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-7">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-4 2xl:grid-cols-8">
         <div className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm">
           <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">Total Interviews</div>
           <div className="mt-1 text-2xl font-bold text-slate-900">{kpis.total}</div>
@@ -1166,6 +1169,44 @@ function InterviewWorkspace() {
 
         {view === "calendar" && (
           <>
+            <button
+              type="button"
+              onClick={() => setCalendarDate(new Date())}
+              className="px-3 py-2 rounded-xl text-sm font-semibold bg-white text-slate-700 border hover:bg-gray-50"
+            >
+              Today
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const next = new Date(calendarDate);
+                if (calendarView === Views.MONTH) next.setMonth(next.getMonth() - 1);
+                else if (calendarView === Views.WEEK) next.setDate(next.getDate() - 7);
+                else next.setDate(next.getDate() - 1);
+                setCalendarDate(next);
+              }}
+              className="px-3 py-2 rounded-xl text-sm font-semibold bg-white text-slate-700 border hover:bg-gray-50"
+              aria-label="Previous period"
+            >
+              Prev
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const next = new Date(calendarDate);
+                if (calendarView === Views.MONTH) next.setMonth(next.getMonth() + 1);
+                else if (calendarView === Views.WEEK) next.setDate(next.getDate() + 7);
+                else next.setDate(next.getDate() + 1);
+                setCalendarDate(next);
+              }}
+              className="px-3 py-2 rounded-xl text-sm font-semibold bg-white text-slate-700 border hover:bg-gray-50"
+              aria-label="Next period"
+            >
+              Next
+            </button>
+            <span className="px-2 text-sm font-semibold text-slate-700">
+              {calendarDate.toLocaleDateString("en-IN", { month: "short", year: "numeric", ...(calendarView === Views.DAY ? { day: "numeric" } : {}) })}
+            </span>
             <button
               type="button"
               onClick={() => setCalendarView(Views.DAY)}
@@ -1515,7 +1556,7 @@ function InterviewWorkspace() {
                   </td> : null}
                   <td className={[rowPadClass, "whitespace-nowrap"].join(" ")}>
                     {(() => {
-                      const badge = getSlaBadge(r.interview_datetime);
+                      const badge = getSlaBadge(r);
                       return (
                         <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ${badge.className}`}>
                           {badge.label}
@@ -1573,7 +1614,7 @@ function InterviewWorkspace() {
                                   label: "Cancel interview",
                                   icon: <XCircle className="h-3.5 w-3.5" />,
                                   danger: true as const,
-                                  onClick: () => cancelInterview(r),
+                                  onClick: () => cancelInterview(r, ""),
                                 },
                               ]
                             : []),
@@ -1604,6 +1645,8 @@ function InterviewWorkspace() {
             events={events}
             defaultView={Views.WEEK}
             view={calendarView}
+            date={calendarDate}
+            onNavigate={(nextDate: Date) => setCalendarDate(nextDate)}
             views={[Views.DAY, Views.WEEK, Views.MONTH]}
             toolbar={false}
             startAccessor={(e: any) => e.start}
@@ -1642,10 +1685,11 @@ function InterviewWorkspace() {
       )}
 
       {detailsOpen && selectedInterview && (
-        <div className="fixed inset-0 z-50">
-          <div className="absolute inset-0 bg-black/30" onClick={() => setDetailsOpen(false)} />
+        <ViewportPortal onClose={() => { setDetailsOpen(false); setCancelReason(""); }} busy={actionBusyId === selectedInterview.id}>
+        <div className="fixed inset-0 z-[var(--ats-layer-dialog)]" role="dialog" aria-modal="true" aria-label="Interview details">
+          <div data-viewport-close className="absolute inset-0 bg-black/30" />
           <div className="absolute inset-0 flex items-center justify-center p-4">
-            <div className="w-full max-w-2xl rounded-2xl bg-white shadow-md border border-slate-200 p-6">
+            <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-md">
               <div className="flex items-start justify-between gap-6">
                 <div>
                   <div className="text-lg font-semibold">{selectedInterview.candidate_full_name}</div>
@@ -1826,6 +1870,7 @@ function InterviewWorkspace() {
             </div>
           </div>
         </div>
+        </ViewportPortal>
       )}
 
       {rescheduleOpen && selectedInterview && (
@@ -1989,7 +2034,7 @@ function InterviewWorkspace() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => void generateRescheduleInviteDraft()}
+                    onClick={() => void generateRescheduleInviteDraft(true)}
                     disabled={rescheduleDraftBusy || actionBusyId === selectedInterview.id || !rescheduleDate || !rescheduleTime}
                     className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                   >
@@ -2019,7 +2064,7 @@ function InterviewWorkspace() {
                       type="text"
                       className="w-full rounded-xl border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                       value={rescheduleDraftCc}
-                      onChange={(e) => setRescheduleDraftCc(e.target.value)}
+                      onChange={(e) => { draftDirtyRef.current = true; setRescheduleDraftCc(e.target.value); }}
                       disabled={actionBusyId === selectedInterview.id}
                     />
                   </div>
@@ -2030,7 +2075,7 @@ function InterviewWorkspace() {
                     type="text"
                     className="w-full rounded-xl border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                     value={rescheduleDraftSubject}
-                    onChange={(e) => setRescheduleDraftSubject(e.target.value)}
+                    onChange={(e) => { draftDirtyRef.current = true; setRescheduleDraftSubject(e.target.value); }}
                     disabled={actionBusyId === selectedInterview.id}
                   />
                 </div>
@@ -2044,7 +2089,7 @@ function InterviewWorkspace() {
                   <textarea
                     className="min-h-[220px] w-full rounded-xl border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                     value={rescheduleDraftBody}
-                    onChange={(e) => setRescheduleDraftBody(e.target.value)}
+                    onChange={(e) => { draftDirtyRef.current = true; setRescheduleDraftBody(e.target.value); }}
                     disabled={actionBusyId === selectedInterview.id}
                   />
                 </div>

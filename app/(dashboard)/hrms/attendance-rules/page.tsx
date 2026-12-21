@@ -271,7 +271,7 @@ export default function AttendanceRulesPage() {
                 {rules.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="px-2 py-4 text-center text-[var(--ats-text-muted)]">
-                      No shift rules available.
+                      {rulesSwr.error ? "Unable to load shift rules." : !rulesSwr.data ? "Loading shift rules…" : "No shift rules available."}
                     </td>
                   </tr>
                 ) : null}
