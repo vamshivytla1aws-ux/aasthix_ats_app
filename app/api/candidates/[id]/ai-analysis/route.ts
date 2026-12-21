@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
 import { pool } from "@/lib/db";
+import { requirePermission } from "@/lib/rbac";
+import { candidateAccessPredicate } from "@/lib/dataScope";
+import { parsePositiveInt } from "@/lib/security";
 import OpenAI from "openai";
 
 export const runtime = "nodejs";
@@ -8,16 +11,24 @@ export async function POST(
   request: Request,
   { params }: { params: { id: string } }
 ) {
-  const candidateId = Number(params.id);
-  if (isNaN(candidateId)) {
+  const auth = await requirePermission("candidates.manage");
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
+  const candidateId = parsePositiveInt(params.id);
+  if (!candidateId) {
     return NextResponse.json({ error: "Invalid candidate ID" }, { status: 400 });
   }
 
   const client = await pool.connect();
   try {
     const result = await client.query(
-      `SELECT id, full_name, resume_url, resume_text, ai_resume_analysis FROM candidates WHERE id = $1`,
-      [candidateId]
+      `SELECT id, full_name, resume_url, resume_text, ai_resume_analysis
+       FROM candidates
+       WHERE id = $1
+         AND ${candidateAccessPredicate("candidates", "$2")}`,
+      [candidateId, auth.access.user_id]
     );
 
     if (result.rows.length === 0) {

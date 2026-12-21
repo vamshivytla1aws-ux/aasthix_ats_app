@@ -305,9 +305,14 @@ export async function POST(request: Request) {
         }
       }
 
+      const { secure_token_hash: _tokenHash, recording_path: _recPath, ...safeInterview } =
+        (inserted.rows[0] || {}) as Record<string, unknown>;
+      void _tokenHash;
+      void _recPath;
+
       return NextResponse.json(
         {
-          interview: inserted.rows[0],
+          interview: safeInterview,
           questions: generated.questions,
           generation_mode: generated.mode,
           public_url: (emailResult as any)?.public_url || buildPublicUrl(`/ai-interview/${token}`),

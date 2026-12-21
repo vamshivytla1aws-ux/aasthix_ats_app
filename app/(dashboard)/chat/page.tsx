@@ -2952,16 +2952,16 @@ function ChatWorkspace({
       setRemoteAudioTracksCount(remoteAudioTrackCount);
       const roomState = String(liveKitRoom?.state || "").toLowerCase();
       const normalizedConnectionState: "idle" | "connecting" | "connected" | "reconnecting" | "failed" =
-        roomState.includes("reconnecting")
-          ? "reconnecting"
-          : roomState.includes("connected")
-            ? "connected"
-            : roomState.includes("connecting")
-              ? "connecting"
-              : roomState.includes("disconnected")
-                ? activeCall?.is_active
-                  ? "failed"
-                  : "idle"
+        roomState === "disconnected" || roomState.includes("disconnected")
+          ? activeCall?.is_active
+            ? "failed"
+            : "idle"
+          : roomState === "reconnecting" || roomState.includes("reconnecting")
+            ? "reconnecting"
+            : roomState === "connected"
+              ? "connected"
+              : roomState === "connecting" || roomState.includes("connecting")
+                ? "connecting"
                 : connectionState;
       const normalizedActiveConnectionState =
         normalizedConnectionState === "idle" ? "connecting" : normalizedConnectionState;

@@ -236,14 +236,15 @@ export default function CandidateAiInterviewRoom({
     let blurTimeout: ReturnType<typeof setTimeout> | null = null;
     const hidden = () => {
       if (document.hidden) {
+        if (blurTimeout) {
+          clearTimeout(blurTimeout);
+          blurTimeout = null;
+        }
         stopVoice();
         hiddenAtRef.current = Date.now();
         sendEvent("TAB_HIDDEN");
-        setTabSwitchCount((c) => {
-          if (c + 1 >= 4) void cancelInterviewRef.current("TAB_SWITCH_LIMIT");
-          return c + 1;
-        });
-        setWarning("Window switching was detected. Your exam will be cancelled if repeated.");
+        setTabSwitchCount((c) => c + 1);
+        setWarning("Tab switching was detected and logged for human review.");
       } else {
         if (hiddenAtRef.current) {
           const duration = Math.round((Date.now() - hiddenAtRef.current) / 1000);
@@ -253,19 +254,22 @@ export default function CandidateAiInterviewRoom({
       }
     };
     const blur = () => {
+      if (document.hidden) return;
       stopVoice();
       blurAtRef.current = Date.now();
+      if (blurTimeout) clearTimeout(blurTimeout);
       blurTimeout = setTimeout(() => {
+        if (document.hidden) return;
         sendEvent("WINDOW_BLUR");
-        setTabSwitchCount((c) => {
-          if (c + 1 >= 4) void cancelInterviewRef.current("TAB_SWITCH_LIMIT");
-          return c + 1;
-        });
-        setWarning("Window switching was detected. Your exam will be cancelled if repeated.");
+        setTabSwitchCount((c) => c + 1);
+        setWarning("Window focus loss was detected and logged for human review.");
       }, 3500);
     };
     const focus = () => {
-      if (blurTimeout) clearTimeout(blurTimeout);
+      if (blurTimeout) {
+        clearTimeout(blurTimeout);
+        blurTimeout = null;
+      }
       if (blurAtRef.current) {
         const duration = Math.round((Date.now() - blurAtRef.current) / 1000);
         if (duration >= 3.5) {
@@ -285,25 +289,23 @@ export default function CandidateAiInterviewRoom({
     };
     const offline = () => sendEvent("CONNECTION_LOST");
     const online = () => sendEvent("CONNECTION_RESTORED");
+    const isInsideCodeEditor = (target: EventTarget | null) =>
+      target instanceof Element && Boolean(target.closest(".monaco-editor"));
     const copy = (e: ClipboardEvent) => {
+      if (isInsideCodeEditor(e.target)) return;
       e.preventDefault();
       const text = document.getSelection()?.toString() || "";
       sendEvent("COPY_ATTEMPT", { text: text.substring(0, 1000) });
-      setCopyPasteCount((c) => {
-        if (c + 1 >= 2) void cancelInterviewRef.current("COPY_PASTE_LIMIT");
-        return c + 1;
-      });
-      setWarning("Copying text is strictly prohibited.");
+      setCopyPasteCount((c) => c + 1);
+      setWarning("Copying text outside the code editor is flagged for human review.");
     };
     const paste = (e: ClipboardEvent) => {
+      if (isInsideCodeEditor(e.target)) return;
       e.preventDefault();
       const text = e.clipboardData?.getData("text") || "";
       sendEvent("PASTE_ATTEMPT", { text: text.substring(0, 1000) });
-      setCopyPasteCount((c) => {
-        if (c + 1 >= 2) void cancelInterviewRef.current("COPY_PASTE_LIMIT");
-        return c + 1;
-      });
-      setWarning("Pasting text is strictly prohibited.");
+      setCopyPasteCount((c) => c + 1);
+      setWarning("Pasting text outside the code editor is flagged for human review.");
     };
     const keydown = (e: KeyboardEvent) => {
       // Block F12, Ctrl+Shift+I, Ctrl+Shift+J, Ctrl+U
@@ -326,6 +328,7 @@ export default function CandidateAiInterviewRoom({
     document.addEventListener("paste", paste);
     document.addEventListener("keydown", keydown);
     return () => {
+      if (blurTimeout) clearTimeout(blurTimeout);
       document.removeEventListener("visibilitychange", hidden);
       window.removeEventListener("blur", blur);
       window.removeEventListener("focus", focus);
@@ -458,8 +461,8 @@ export default function CandidateAiInterviewRoom({
             if (!multipleLogged && Date.now() - multipleSince > 2000) {
               sendEvent("MULTIPLE_FACES", { approximate: true });
               multipleLogged = true;
-              captureIncidentSnapshot(); // strictly capture proof
-              void cancelInterviewRef.current("MULTIPLE_FACES");
+              captureIncidentSnapshot();
+              setWarning("Multiple faces detected and flagged for human review.");
             }
           } else {
             multipleSince = 0;
@@ -534,19 +537,12 @@ export default function CandidateAiInterviewRoom({
         for (let i = 0; i < bufferLength; i++) sum += dataArray[i];
         const avg = sum / bufferLength;
         
-        if (avg > 35) { // tuned threshold
+        if (avg > 35) { // sustained loud audio indicator (never auto-cancels candidate speech)
           loudCount++;
-          if (loudCount > 4) { // Sustained for 2 seconds (4 * 500ms)
+          if (loudCount > 4) { // Sustained for ~2 seconds (4 * 500ms)
             setScrambledWaveform(true);
-            setBackgroundVoicesCount((c) => {
-              if (c + 1 >= 3) {
-                 captureIncidentSnapshot();
-                 void cancelInterviewRef.current("BACKGROUND_VOICES");
-              }
-              return c + 1;
-            });
-            setWarning("Background voices detected. Ensure you are alone in a quiet room.");
-            loudCount = 0; // reset to avoid immediate consecutive strike
+            setBackgroundVoicesCount((c) => c + 1);
+            loudCount = 0;
           }
         } else {
           loudCount = Math.max(0, loudCount - 1);
@@ -1379,9 +1375,8 @@ export default function CandidateAiInterviewRoom({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          questionId: q.id,
           code: codeAnswer,
-          language: q.coding_language || "python",
-          testCases: q.test_cases_json || [],
         }),
       });
       const data = await res.json();

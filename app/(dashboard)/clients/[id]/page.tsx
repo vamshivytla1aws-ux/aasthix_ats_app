@@ -9,6 +9,7 @@ import ClientModal, { type ClientRow } from "@/components/ClientModal";
 import useSWR from "swr";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { apiFetchJson } from "@/lib/apiClient";
+import { sanitizeHttpUrl } from "@/lib/security";
 
 function formatClientDate(iso: string | null | undefined): string {
   if (!iso) return "—";
@@ -134,9 +135,13 @@ export default function ClientDetailPage() {
                 <dt className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--ats-text-soft)]">Website</dt>
                 <dd className="mt-1 text-sm text-[var(--ats-text)]">
                   {c.website ? (
-                    <a className="font-medium text-[var(--ats-primary)] hover:underline" href={c.website} target="_blank" rel="noreferrer">
-                      {c.website}
-                    </a>
+                    sanitizeHttpUrl(c.website) ? (
+                      <a className="font-medium text-[var(--ats-primary)] hover:underline" href={sanitizeHttpUrl(c.website)!} target="_blank" rel="noopener noreferrer">
+                        {c.website}
+                      </a>
+                    ) : (
+                      <span>{c.website}</span>
+                    )
                   ) : (
                     "—"
                   )}

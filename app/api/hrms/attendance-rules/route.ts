@@ -18,7 +18,12 @@ export async function GET(request: Request) {
   }
   const url = new URL(request.url);
   const userId = Number(url.searchParams.get("userId") || 0);
-  const rules = await listShiftRules(access.user_id, access.role, Number.isFinite(userId) && userId > 0 ? userId : undefined);
+  const rules = await listShiftRules(
+    access.user_id,
+    access.role,
+    Number.isFinite(userId) && userId > 0 ? userId : undefined,
+    access.permissions,
+  );
   return NextResponse.json({ rules });
 }
 

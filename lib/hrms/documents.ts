@@ -21,22 +21,34 @@ export async function listEmployeeDocuments(params: {
   actorUserId: number;
   role: string;
   employeeId?: number;
+  permissions?: Record<string, boolean>;
 }) {
   const values: Array<number> = [];
   let where = "";
-  if (params.role === "employee") {
-    where = "WHERE d.user_id = $1";
-    values.push(params.actorUserId);
-  } else if (params.role === "hiring_manager" || params.role === "manager") {
+  const normalizedRole = String(params.role || "").toLowerCase();
+  const hasAll =
+    normalizedRole === "admin" ||
+    normalizedRole === "workspace_owner" ||
+    Boolean(params.permissions?.["documents.view_all"]);
+  const hasTeam =
+    Boolean(params.permissions?.["documents.view_team"]) ||
+    (params.permissions === undefined && (normalizedRole === "hiring_manager" || normalizedRole === "manager"));
+
+  if (hasAll) {
+    if (params.employeeId && Number(params.employeeId) > 0) {
+      where = "WHERE d.user_id = $1";
+      values.push(Number(params.employeeId));
+    }
+  } else if (hasTeam) {
     where = "WHERE u.reporting_manager_user_id = $1";
     values.push(params.actorUserId);
     if (params.employeeId && Number(params.employeeId) > 0) {
       where += " AND d.user_id = $2";
       values.push(Number(params.employeeId));
     }
-  } else if (params.employeeId && Number(params.employeeId) > 0) {
+  } else {
     where = "WHERE d.user_id = $1";
-    values.push(Number(params.employeeId));
+    values.push(params.actorUserId);
   }
 
   const res = await query(

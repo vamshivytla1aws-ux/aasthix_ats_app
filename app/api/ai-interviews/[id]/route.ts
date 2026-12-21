@@ -57,8 +57,12 @@ export async function GET(
         { error: "AI interview not found" },
         { status: 404 },
       );
+    const { secure_token_hash: _tokenHash, recording_path: _recPath, ...safeInterview } =
+      interview.rows[0] as Record<string, unknown>;
+    void _tokenHash;
+    void _recPath;
     return NextResponse.json({
-      interview: interview.rows[0],
+      interview: safeInterview,
       questions: questions.rows,
       recruiter_questions: recruiterQuestions.rows,
       events: events.rows,

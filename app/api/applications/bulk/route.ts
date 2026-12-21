@@ -54,13 +54,7 @@ export async function POST(request: Request) {
       )
       SELECT u.cid, $1, 'Applied', 'Applied', NOW(), $2, 'bulk', NULL, NULL, 'not_started'
       FROM unnest($3::bigint[]) AS u(cid)
-      ON CONFLICT (candidate_id, job_id) DO UPDATE SET
-        stage = 'Applied',
-        status = 'Applied',
-        updated_at = NOW(),
-        current_interview_round_id = NULL,
-        current_interview_round_order = NULL,
-        interview_round_status = 'not_started'
+      ON CONFLICT (candidate_id, job_id) DO NOTHING
       RETURNING id, candidate_id
       `,
       [jid, user.user_id, ids]

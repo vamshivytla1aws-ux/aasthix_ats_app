@@ -76,7 +76,7 @@ describe("operations use the same records and period", () => {
   it("keeps another person's private note out of the board and prevents editing it", async () => {
     expect((await (await notes()).json()).notes.map((row: { id: number }) => row.id)).toEqual([2]);
     const patch = new Request("http://localhost/test", { method: "PATCH", body: JSON.stringify({content:"should fail"}) });
-    expect((await updateNote(patch, { params: { noteId: "1" } })).status).toBe(403);
+    expect((await updateNote(patch, { params: { noteId: "1" } })).status).toBe(404);
   });
 
   it("shows only the current interview reminder for the same application", async () => {

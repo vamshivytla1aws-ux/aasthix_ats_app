@@ -26,8 +26,9 @@ const MIME_BY_EXT: Record<string, string> = {
   ".png": "image/png",
   ".gif": "image/gif",
   ".webp": "image/webp",
-  ".svg": "image/svg+xml",
 };
+
+const INLINE_SAFE_EXTS = new Set([".jpg", ".jpeg", ".png", ".gif", ".webp", ".pdf"]);
 
 function isSafeFilename(value: string): boolean {
   return /^[A-Za-z0-9._-]+$/.test(value);
@@ -69,9 +70,27 @@ export async function GET(
     const filePath = path.join(CHAT_UPLOAD_DIR, filename);
     const normalizedDir = path.resolve(CHAT_UPLOAD_DIR);
     const normalizedPath = path.resolve(filePath);
-    if (!normalizedPath.startsWith(normalizedDir)) {
+    if (!normalizedPath.startsWith(normalizedDir + path.sep)) {
       return NextResponse.json({ error: "Invalid file path" }, { status: 400 });
     }
+
+    const dbRes = await query(
+      `SELECT m.attachment_name
+       FROM messages m
+       JOIN conversation_members cm ON cm.conversation_id = m.conversation_id
+       WHERE m.attachment_url = $1
+         AND cm.user_id = $2
+         AND m.deleted_at IS NULL
+       ORDER BY m.id DESC
+       LIMIT 1`,
+      [`/uploads/chat/${filename}`, auth.access.user_id]
+    );
+    if (!dbRes.rowCount) {
+      return NextResponse.json({ error: "File not found" }, { status: 404 });
+    }
+    const originalName = String(
+      (dbRes.rows?.[0] as { attachment_name?: string } | undefined)?.attachment_name || ""
+    ).trim();
 
     const fileBuffer = await readFile(normalizedPath);
     const ext = path.extname(filename).toLowerCase();
@@ -81,26 +100,8 @@ export async function GET(
     const wantsDownload = urlObj.searchParams.get("download") === "1";
     const queryName = urlObj.searchParams.get("name")?.trim() || "";
 
-    let originalName = "";
-    try {
-      const dbRes = await query(
-        `SELECT m.attachment_name
-         FROM messages m
-         JOIN conversation_members cm ON cm.conversation_id = m.conversation_id
-         WHERE m.attachment_url = $1
-           AND cm.user_id = $2
-           AND m.attachment_name IS NOT NULL
-         ORDER BY m.id DESC
-         LIMIT 1`,
-        [`/uploads/chat/${filename}`, auth.access.user_id]
-      );
-      originalName = String((dbRes.rows?.[0] as { attachment_name?: string } | undefined)?.attachment_name || "").trim();
-    } catch {
-      // Fallback to queryName or disk filename if DB lookup is unavailable.
-    }
-
     const displayName = sanitizeDisplayFilename(originalName || queryName || filename, ext);
-    const disposition = wantsDownload ? "attachment" : "inline";
+    const disposition = wantsDownload || !INLINE_SAFE_EXTS.has(ext) ? "attachment" : "inline";
 
     return new NextResponse(fileBuffer, {
       status: 200,
@@ -108,6 +109,8 @@ export async function GET(
         "Content-Type": contentType,
         "Content-Length": String(fileBuffer.byteLength),
         "Content-Disposition": buildContentDisposition(disposition, displayName),
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox; default-src 'none'",
         "Cache-Control": "private, max-age=3600",
       },
     });

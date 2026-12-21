@@ -13,18 +13,39 @@ export type ShiftRuleInput = {
   wfhAllowed: boolean;
 };
 
-export async function listShiftRules(actorUserId: number, role: string, userId?: number) {
+export async function listShiftRules(
+  actorUserId: number,
+  role: string,
+  userId?: number,
+  permissions?: Record<string, boolean>,
+) {
   const values: Array<number> = [];
   let where = "";
-  if (role === "employee") {
+  const normalizedRole = String(role || "").toLowerCase();
+  const hasAll =
+    normalizedRole === "admin" ||
+    normalizedRole === "workspace_owner" ||
+    Boolean(permissions?.["attendance.view_all"] || permissions?.["attendance_rules.manage"]);
+  const hasTeam =
+    normalizedRole === "hiring_manager" ||
+    normalizedRole === "manager" ||
+    Boolean(permissions?.["attendance.view_team"]);
+
+  if (hasAll) {
+    if (userId && Number(userId) > 0) {
+      where = "WHERE r.user_id = $1";
+      values.push(Number(userId));
+    }
+  } else if (hasTeam) {
+    where = "WHERE (u.reporting_manager_user_id = $1 OR r.user_id = $1)";
+    values.push(actorUserId);
+    if (userId && Number(userId) > 0) {
+      where += " AND r.user_id = $2";
+      values.push(Number(userId));
+    }
+  } else {
     where = "WHERE r.user_id = $1";
     values.push(actorUserId);
-  } else if (role === "hiring_manager" || role === "manager") {
-    where = "WHERE u.reporting_manager_user_id = $1";
-    values.push(actorUserId);
-  } else if (userId && Number(userId) > 0) {
-    where = "WHERE r.user_id = $1";
-    values.push(Number(userId));
   }
 
   const res = await query(
@@ -108,14 +129,30 @@ export async function createCorrectionRequest(input: {
   return Number(ins.rows[0]?.id || 0);
 }
 
-export async function listCorrectionRequests(actorUserId: number, role: string) {
+export async function listCorrectionRequests(
+  actorUserId: number,
+  role: string,
+  permissions?: Record<string, boolean>,
+) {
   const values: Array<number> = [];
   let where = "";
-  if (role === "employee") {
-    where = "WHERE c.user_id = $1";
+  const normalizedRole = String(role || "").toLowerCase();
+  const hasAll =
+    normalizedRole === "admin" ||
+    normalizedRole === "workspace_owner" ||
+    Boolean(permissions?.["attendance_corrections.manage"] || permissions?.["attendance.view_all"]);
+  const hasTeam =
+    normalizedRole === "hiring_manager" ||
+    normalizedRole === "manager" ||
+    Boolean(permissions?.["attendance.view_team"]);
+
+  if (hasAll) {
+    where = "";
+  } else if (hasTeam) {
+    where = "WHERE (c.manager_user_id = $1 OR c.user_id = $1)";
     values.push(actorUserId);
-  } else if (role === "hiring_manager" || role === "manager") {
-    where = "WHERE c.manager_user_id = $1";
+  } else {
+    where = "WHERE c.user_id = $1";
     values.push(actorUserId);
   }
   const res = await query(
