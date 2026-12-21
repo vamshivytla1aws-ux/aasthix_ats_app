@@ -18,6 +18,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
@@ -73,13 +74,19 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import java.util.concurrent.TimeUnit
 
 class MainActivity : ComponentActivity() {
   companion object {
+    const val EXTRA_CONVERSATION_ID = "conversation_id"
     private const val TARGET_ORIGIN = "https://app.aasthix.com"
     private const val CHAT_ENTRY_URL = "$TARGET_ORIGIN/chat-app"
     private const val CHAT_SIGN_IN_URL = "$TARGET_ORIGIN/login?next=%2Fchat-app"
-    private const val NOTIFICATION_CHANNEL_ID = "aasthix_chat_messages"
     private const val STARTUP_TIMEOUT_MS = 20_000L
     private const val VISIBILITY_CHECK_MS = 1_000L
     private val VISIBLE_SCREEN_SCRIPT = """
@@ -91,8 +98,20 @@ class MainActivity : ComponentActivity() {
         return Array.prototype.some.call(document.querySelectorAll(selector), function (el) {
           var rect = el.getBoundingClientRect();
           var style = getComputedStyle(el);
-          return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 &&
-            rect.top < innerHeight && rect.left < innerWidth && style.visibility === 'visible';
+          if (!(rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 &&
+            rect.top < innerHeight && rect.left < innerWidth && style.visibility === 'visible')) {
+            return false;
+          }
+          var parent = el.parentElement;
+          while (parent) {
+            var ps = getComputedStyle(parent);
+            if ((ps.overflowY === 'hidden' || ps.overflowY === 'auto' || ps.overflowY === 'scroll' || ps.overflowY === 'clip') &&
+              parent.clientHeight <= 0) {
+              return false;
+            }
+            parent = parent.parentElement;
+          }
+          return true;
         });
       })()
     """.trimIndent()
@@ -145,8 +164,12 @@ class MainActivity : ComponentActivity() {
       navigationBarStyle = SystemBarStyle.dark(darkBg),
     )
 
-    createNotificationChannel()
+    ChatNotificationWorker.ensureChannel(this)
     requestNotificationPermissionIfNeeded()
+    scheduleNotificationPolling()
+    intent?.getIntExtra(EXTRA_CONVERSATION_ID, 0)?.takeIf { it > 0 }?.let { convId ->
+      entryUrl = "$CHAT_ENTRY_URL?conversation=$convId"
+    }
 
     onBackPressedDispatcher.addCallback(
       this,
@@ -173,14 +196,14 @@ class MainActivity : ComponentActivity() {
           .imePadding(),
       ) {
         Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+          modifier = Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 12.dp),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          Text("Aasthix Chat", color = ComposeColor(0xFFE8EEF5), fontWeight = FontWeight.Bold)
+          Text("Aasthix Chat", color = ComposeColor(0xFFE8EEF5), fontSize = 15.sp, fontWeight = FontWeight.Bold)
           Box {
             TextButton(onClick = { showOptions = true }) {
-              Text("Options", color = ComposeColor(0xFF5EEAD4))
+              Text("Options", color = ComposeColor(0xFF5EEAD4), fontSize = 13.sp)
             }
             DropdownMenu(expanded = showOptions, onDismissRequest = { showOptions = false }) {
               DropdownMenuItem(text = { Text("Reload chat") }, onClick = {
@@ -201,7 +224,18 @@ class MainActivity : ComponentActivity() {
             factory = { ctx ->
               createConfiguredWebView(ctx).also { created ->
                 webView = created
-                created.loadUrl(entryUrl)
+                created.post {
+                  if (webView === created) created.loadUrl(entryUrl)
+                }
+              }
+            },
+            update = { view ->
+              val lp = view.layoutParams
+              if (lp == null || lp.width != ViewGroup.LayoutParams.MATCH_PARENT || lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
+                view.layoutParams = ViewGroup.LayoutParams(
+                  ViewGroup.LayoutParams.MATCH_PARENT,
+                  ViewGroup.LayoutParams.MATCH_PARENT,
+                )
               }
             },
             onRelease = { released ->
@@ -352,6 +386,10 @@ class MainActivity : ComponentActivity() {
   @SuppressLint("SetJavaScriptEnabled")
   private fun createConfiguredWebView(ctx: Context): WebView {
     return WebView(ctx).apply {
+      layoutParams = ViewGroup.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.MATCH_PARENT,
+      )
       setBackgroundColor(Color.parseColor("#0F141C"))
 
       val cookieManager = CookieManager.getInstance()
@@ -362,7 +400,7 @@ class MainActivity : ComponentActivity() {
         javaScriptEnabled = true
         domStorageEnabled = true
         allowFileAccess = false
-        userAgentString += " AasthixAndroid/1.0.3"
+        userAgentString += " AasthixAndroid/1.0.6"
         mediaPlaybackRequiresUserGesture = false
         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         useWideViewPort = true
@@ -385,6 +423,10 @@ class MainActivity : ComponentActivity() {
           // Older web deployments can send a completed sign-in to the main workspace.
           if (isAppOrigin(uri) && (uri.path == "/dashboard" || uri.path == "/hrms")) {
             view?.loadUrl(CHAT_ENTRY_URL)
+            return true
+          }
+          if (isAppOrigin(uri) && uri.path?.startsWith("/uploads/chat/") == true) {
+            enqueueAttachmentDownload(uri, view?.settings?.userAgentString, null, null)
             return true
           }
           return if (isAllowedInAppUri(uri)) {
@@ -465,23 +507,43 @@ class MainActivity : ComponentActivity() {
       }
 
       setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-        try {
-          val req = DownloadManager.Request(Uri.parse(url)).apply {
-            setMimeType(mimeType)
-            val cookies = if (isAppOrigin(Uri.parse(url))) CookieManager.getInstance().getCookie(url) else null
-            if (!cookies.isNullOrBlank()) addRequestHeader("cookie", cookies)
-            addRequestHeader("User-Agent", userAgent)
-            val filename = URLUtil.guessFileName(url, contentDisposition, mimeType)
-            setTitle(filename)
-            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
-          }
-          val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-          dm.enqueue(req)
-        } catch (_: Exception) {
-          openExternalUri(Uri.parse(url))
-        }
+        enqueueAttachmentDownload(Uri.parse(url), userAgent, contentDisposition, mimeType)
       }
+    }
+  }
+
+  private fun enqueueAttachmentDownload(
+    parsed: Uri,
+    userAgent: String?,
+    contentDisposition: String?,
+    mimeType: String?,
+  ) {
+    try {
+      val url = parsed.toString()
+      val req = DownloadManager.Request(parsed).apply {
+        if (!mimeType.isNullOrBlank()) setMimeType(mimeType)
+        val cookies = if (isAppOrigin(parsed)) CookieManager.getInstance().getCookie(url) else null
+        if (!cookies.isNullOrBlank()) addRequestHeader("cookie", cookies)
+        if (!userAgent.isNullOrBlank()) addRequestHeader("User-Agent", userAgent)
+        val guessed = URLUtil.guessFileName(url, contentDisposition, mimeType)
+        val queryName = parsed.getQueryParameter("name")?.trim()
+          ?.replace(Regex("[<>:\"/\\\\|?*\\u0000-\\u001f]"), "_")
+          ?.trim()
+        val looksGenerated = Regex("^\\d{10,}-[0-9a-f]{8,}\\.", RegexOption.IGNORE_CASE).containsMatchIn(guessed)
+        val filename = if (!queryName.isNullOrEmpty() && (contentDisposition.isNullOrBlank() || looksGenerated)) {
+          val ext = guessed.substringAfterLast('.', "")
+          if (ext.isNotEmpty() && !queryName.endsWith(".$ext", ignoreCase = true)) "$queryName.$ext" else queryName
+        } else {
+          guessed
+        }
+        setTitle(filename)
+        setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+        setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
+      }
+      val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+      dm.enqueue(req)
+    } catch (_: Exception) {
+      openExternalUri(parsed)
     }
   }
 
@@ -501,18 +563,27 @@ class MainActivity : ComponentActivity() {
     } catch (_: Exception) {}
   }
 
-  private fun createNotificationChannel() {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      val channel = NotificationChannel(
-        NOTIFICATION_CHANNEL_ID,
-        "Chat Messages",
-        NotificationManager.IMPORTANCE_HIGH,
-      ).apply {
-        description = "Notifications for incoming Aasthix Chat messages"
-      }
-      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-      nm.createNotificationChannel(channel)
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    val convId = intent.getIntExtra(EXTRA_CONVERSATION_ID, 0)
+    if (convId > 0) {
+      openChat("$CHAT_ENTRY_URL?conversation=$convId")
     }
+  }
+
+  private fun scheduleNotificationPolling() {
+    val constraints = Constraints.Builder()
+      .setRequiredNetworkType(NetworkType.CONNECTED)
+      .build()
+    val work = PeriodicWorkRequestBuilder<ChatNotificationWorker>(15, TimeUnit.MINUTES)
+      .setConstraints(constraints)
+      .build()
+    WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+      ChatNotificationWorker.WORK_NAME,
+      ExistingPeriodicWorkPolicy.KEEP,
+      work,
+    )
   }
 
   private fun requestNotificationPermissionIfNeeded() {
@@ -530,35 +601,19 @@ class MainActivity : ComponentActivity() {
   inner class AndroidChatBridge {
     @JavascriptInterface
     fun notify(title: String, body: String, conversationId: Int) {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        val granted = ContextCompat.checkSelfPermission(
-          this@MainActivity,
-          Manifest.permission.POST_NOTIFICATIONS,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!granted) return
+      ChatNotificationWorker.showChatNotification(this@MainActivity, title, body, conversationId)
+    }
+
+    @JavascriptInterface
+    fun notifyWithId(title: String, body: String, conversationId: Int, messageId: Long) {
+      if (messageId > 0L) {
+        val prefs = getSharedPreferences(ChatNotificationWorker.PREFS_NAME, Context.MODE_PRIVATE)
+        val prev = prefs.getLong(ChatNotificationWorker.KEY_LAST_MSG_ID, 0L)
+        if (messageId > prev) {
+          prefs.edit().putLong(ChatNotificationWorker.KEY_LAST_MSG_ID, messageId).apply()
+        }
       }
-
-      val intent = Intent(this@MainActivity, MainActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-      }
-      val pendingIntent = PendingIntent.getActivity(
-        this@MainActivity,
-        conversationId,
-        intent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-      )
-
-      val notification = NotificationCompat.Builder(this@MainActivity, NOTIFICATION_CHANNEL_ID)
-        .setSmallIcon(R.mipmap.ic_launcher)
-        .setContentTitle(title.ifBlank { "Aasthix Chat" })
-        .setContentText(body.ifBlank { "New message" })
-        .setPriority(NotificationCompat.PRIORITY_HIGH)
-        .setAutoCancel(true)
-        .setContentIntent(pendingIntent)
-        .build()
-
-      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-      nm.notify(if (conversationId > 0) conversationId else System.currentTimeMillis().toInt(), notification)
+      ChatNotificationWorker.showChatNotification(this@MainActivity, title, body, conversationId)
     }
   }
 }

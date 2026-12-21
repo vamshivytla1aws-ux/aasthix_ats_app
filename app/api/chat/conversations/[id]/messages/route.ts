@@ -101,7 +101,7 @@ export async function GET(
        FROM messages m
        JOIN users u ON u.id = m.sender_id
        WHERE m.conversation_id = $1 ${whereExtra}
-       ORDER BY m.created_at DESC
+       ORDER BY m.created_at DESC, m.id DESC
        LIMIT $${qParams.length}`,
       qParams
     );

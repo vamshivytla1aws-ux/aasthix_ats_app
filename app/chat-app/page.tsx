@@ -1,8 +1,10 @@
 import ChatPage from "@/app/(dashboard)/chat/page";
+import { headers } from "next/headers";
 
 export default function ChatDesktopPage() {
+  const embeddedAndroid = /\bAasthixAndroid\//i.test(headers().get("user-agent") ?? "");
   return (
-    <div className="h-dvh w-full overflow-auto bg-[var(--ats-bg-page)]">
+    <div data-chat-android={embeddedAndroid || undefined} className="h-dvh w-full bg-[var(--ats-bg-page)]">
       <ChatPage />
     </div>
   );
