@@ -17,7 +17,14 @@ import { toneFromStatus, toToastTone, toastMsForTone } from "@/lib/operationFeed
 import { DatePicker } from "@/components/ui/DateTimeFields";
 import { atsIsoDate } from "@/lib/timezones";
 
-type TimesheetStatus = "draft" | "submitted";
+type TimesheetStatus = "draft" | "submitted" | "approved" | "rejected";
+
+type TimesheetWeekDay = {
+  entry_date: string;
+  weekday: string;
+  total_minutes: number;
+  status: TimesheetStatus | "missing";
+};
 
 type TimesheetHeader = {
   id: number;
@@ -44,6 +51,7 @@ type MeResponse = {
   entry_date: string;
   header: TimesheetHeader | null;
   entries: TimesheetEntry[];
+  week?: TimesheetWeekDay[];
 };
 
 type SummaryResponse = {
@@ -306,6 +314,41 @@ export default function TimesheetPage() {
       >
         <div className="space-y-5">
           <section className={UI.enterprise.elevatedCard + " p-5"}>
+            {(meSwr.data?.week || []).length > 0 ? (
+              <div className="mb-4">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--ats-text-soft)]">
+                    Weekly grid (Mon–Sun)
+                  </span>
+                  <span className="text-xs font-semibold text-[var(--ats-text)]">
+                    Week total: {formatMinutes((meSwr.data?.week || []).reduce((sum, d) => sum + Number(d.total_minutes || 0), 0))}
+                  </span>
+                </div>
+                <div className="grid grid-cols-7 gap-2">
+                  {(meSwr.data?.week || []).map((day) => {
+                    const active = day.entry_date === date;
+                    return (
+                      <button
+                        key={day.entry_date}
+                        type="button"
+                        onClick={() => setDate(day.entry_date)}
+                        className={[
+                          "rounded-xl border px-2 py-2 text-center text-xs transition",
+                          active
+                            ? "border-indigo-500 bg-indigo-50 text-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-200"
+                            : "border-[var(--ats-border)] hover:bg-slate-50 dark:hover:bg-slate-800/40",
+                        ].join(" ")}
+                      >
+                        <div className="font-semibold">{day.weekday}</div>
+                        <div className="text-[10px] text-[var(--ats-text-muted)]">{day.entry_date.slice(5)}</div>
+                        <div className="mt-1 font-medium">{formatMinutes(day.total_minutes)}</div>
+                        <div className="mt-0.5 text-[10px] capitalize text-[var(--ats-text-muted)]">{day.status}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
             <div className="grid gap-3 md:grid-cols-4">
               <div>
                 <label className={UI.label}>Date</label>
@@ -540,6 +583,54 @@ export default function TimesheetPage() {
                               },
                               ...(canManageAll
                                 ? [
+                                    {
+                                      type: "button" as const,
+                                      label: "Approve",
+                                      onClick: () => {
+                                        void apiFetchJson("/api/timesheet/register", {
+                                          method: "PATCH",
+                                          headers: { "Content-Type": "application/json" },
+                                          body: JSON.stringify({
+                                            user_id: row.user_id,
+                                            entry_date: row.entry_date,
+                                            notes: row.notes || "",
+                                            status: "approved",
+                                          }),
+                                        })
+                                          .then(async () => {
+                                            setResult({ tone: "success", message: "Timesheet approved." });
+                                            await refreshAll();
+                                          })
+                                          .catch((error) => {
+                                            setResult({ tone: "error", message: error instanceof Error ? error.message : "Failed to approve timesheet." });
+                                          });
+                                      },
+                                    },
+                                    {
+                                      type: "button" as const,
+                                      label: "Reject",
+                                      onClick: () => {
+                                        const note = window.prompt("Optional rejection reason:") || "";
+                                        void apiFetchJson("/api/timesheet/register", {
+                                          method: "PATCH",
+                                          headers: { "Content-Type": "application/json" },
+                                          body: JSON.stringify({
+                                            user_id: row.user_id,
+                                            entry_date: row.entry_date,
+                                            notes: row.notes || "",
+                                            status: "rejected",
+                                            review_note: note,
+                                          }),
+                                        })
+                                          .then(async () => {
+                                            setResult({ tone: "success", message: "Timesheet rejected." });
+                                            await refreshAll();
+                                          })
+                                          .catch((error) => {
+                                            setResult({ tone: "error", message: error instanceof Error ? error.message : "Failed to reject timesheet." });
+                                          });
+                                      },
+                                    },
                                     {
                                       type: "button" as const,
                                       label: row.status === "submitted" ? "Mark draft" : "Mark submitted",

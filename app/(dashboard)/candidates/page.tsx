@@ -16,6 +16,8 @@ import ModulePageFrame from "@/components/enterprise/ModulePageFrame";
 import FilterDrawer from "@/components/enterprise/FilterDrawer";
 import TableFilters from "@/components/table/TableFilters";
 import Toast from "@/components/Toast";
+import CandidateCompareModal from "@/components/candidates/CandidateCompareModal";
+import SavedFiltersBar from "@/components/SavedFiltersBar";
 
 type Candidate = {
   id: number;
@@ -70,6 +72,7 @@ function CandidatesPageInner() {
   const [debouncedSearch, setDebouncedSearch] = useState(heroSearch);
   const [searchScope, setSearchScope] = useListSearchParam<CandidateSearchScope>("scope", "all", SCOPE_PILLS.map(({ id }) => id));
   const [filterOpen, setFilterOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const [filterLocation, setFilterLocation] = useListSearchParam<string>("location", "");
   const [filterSkillset, setFilterSkillset] = useListSearchParam<string>("skills", "");
@@ -208,6 +211,29 @@ function CandidatesPageInner() {
               </div>
             </div>
 
+            <SavedFiltersBar
+              page="candidates"
+              currentFilters={{
+                q: heroSearch,
+                scope: searchScope,
+                location: filterLocation,
+                skills: filterSkillset,
+                status: filterStatus,
+              }}
+              onApply={(filters) => {
+                setHeroSearch(filters.q || "");
+                const s = filters.scope;
+                setSearchScope(
+                  SCOPE_PILLS.some((p) => p.id === s) ? (s as CandidateSearchScope) : "all",
+                );
+                setFilterLocation(filters.location || "");
+                setFilterSkillset(filters.skills || "");
+                setFilterStatus(
+                  filters.status === "Active" || filters.status === "Placed" ? filters.status : "All",
+                );
+              }}
+            />
+
             {selectedIds.size > 0 ? (
               <div
                 className={`flex flex-col gap-2 rounded-xl border border-blue-200 bg-blue-50/80 px-4 py-3 dark:border-blue-900/50 dark:bg-blue-950/40 sm:flex-row sm:flex-wrap sm:items-center`}
@@ -256,6 +282,15 @@ function CandidatesPageInner() {
                     {bulkBusy ? "Working…" : "Add to pipeline"}
                   </button>
                 </div>
+                  <button
+                    type="button"
+                    className={UI.secondaryButton + " py-1.5 text-xs disabled:opacity-50"}
+                    disabled={selectedList.length < 2 || selectedList.length > 4}
+                    title={selectedList.length < 2 || selectedList.length > 4 ? "Select 2 to 4 candidates to compare" : "Compare selected candidates"}
+                    onClick={() => setCompareOpen(true)}
+                  >
+                    Compare ({selectedList.length})
+                  </button>
                   <button
                     type="button"
                     className={UI.secondaryButton + " py-1.5 text-xs"}
@@ -449,6 +484,11 @@ function CandidatesPageInner() {
           )}
         </div>
       </ModulePageFrame>
+      <CandidateCompareModal
+        open={compareOpen}
+        candidates={selectedList}
+        onClose={() => setCompareOpen(false)}
+      />
     </AccessGate>
   );
 }

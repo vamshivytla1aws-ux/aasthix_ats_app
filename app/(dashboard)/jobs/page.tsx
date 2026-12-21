@@ -16,6 +16,7 @@ import CareersHubCard from "@/components/CareersHubCard";
 import ModulePageFrame from "@/components/enterprise/ModulePageFrame";
 import FilterDrawer from "@/components/enterprise/FilterDrawer";
 import RequisitionsWorkflowView from "@/components/jobs/RequisitionsWorkflowView";
+import SavedFiltersBar from "@/components/SavedFiltersBar";
 import { UI } from "@/lib/ui";
 import { apiFetchJson } from "@/lib/apiClient";
 import { dashboardFetcher } from "@/lib/swrFetcher";
@@ -50,7 +51,8 @@ function JobsTableSkeleton() {
 
 function StandardJobsView() {
   const router = useRouter();
-  const query = useSearchParams().toString();
+  const searchParams = useSearchParams();
+  const query = searchParams.toString();
   const { density, setDensity } = useDensity("ats:list-density", "compact");
   const { data: jobs = [], error, isLoading, mutate } = useSWR<Job[]>("/api/jobs");
   const { data: jobRisksData } = useSWR<{ enabled?: boolean; rows?: Array<{ entity_id: number; risk_score: number }> }>(
@@ -181,7 +183,29 @@ function StandardJobsView() {
             ) : null}
           </div>
         }
-        toolbar={<CareersHubCard />}
+        toolbar={
+          <div className="space-y-3">
+            <CareersHubCard />
+            <SavedFiltersBar
+              page="jobs"
+              currentFilters={{
+                q: searchParams.get("q") || "",
+                status: searchParams.get("status") || "",
+                employment: searchParams.get("employment") || "",
+              }}
+              onApply={(filters) => {
+                const next = new URLSearchParams(searchParams.toString());
+                for (const key of ["q", "status", "employment"]) {
+                  const val = (filters[key] || "").trim();
+                  if (val) next.set(key, val);
+                  else next.delete(key);
+                }
+                const qs = next.toString();
+                router.replace(qs ? `/jobs?${qs}` : "/jobs");
+              }}
+            />
+          </div>
+        }
       >
         <JobForm open={open} onClose={() => setOpen(false)} onCreated={onCreated} />
         <JobForm

@@ -22,6 +22,7 @@ const MORE = [
   { href: "/hrms/onboarding-exit", title: "Onboarding & exit", permission: "onboarding_exit.view_all" },
   { href: "/hrms/performance", title: "Performance", permission: "performance.view_all" },
   { href: "/timesheet", title: "Timesheets", permission: "timesheet.view_all" },
+  { href: "/hrms/org-chart", title: "Org Chart", permission: "employee_directory.view_self" },
   { href: "/team-calendar", title: "Team calendar", permission: "team_calendar.view" },
 ];
 

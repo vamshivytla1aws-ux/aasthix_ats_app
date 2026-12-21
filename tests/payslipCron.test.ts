@@ -52,7 +52,9 @@ describe("reviewed scheduled payroll", () => {
     );
     expect((await POST(request({ batchId: 5 }))).status).toBe(503);
     expect(
-      vi.mocked(query).mock.calls.every(([sql]) => sql.startsWith("SELECT")),
+      vi
+        .mocked(query)
+        .mock.calls.every(([sql]) => sql.startsWith("SELECT") || sql.includes("cron_job_runs")),
     ).toBe(true);
   });
 });

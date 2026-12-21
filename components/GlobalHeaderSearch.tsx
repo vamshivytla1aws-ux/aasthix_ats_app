@@ -88,14 +88,13 @@ export default function GlobalHeaderSearch({ variant = "shell" }: Props) {
     setRecent(loadRecent());
   }, []);
 
-  // Press "/" or Cmd/Ctrl+K to focus the command search.
+  // Press "/" to focus inline search (Ctrl/Cmd+K opens Command Palette).
   useEffect(() => {
     if (isPanel) return;
     function handler(e: KeyboardEvent) {
-      const commandShortcut = e.key.toLowerCase() === "k" && (e.ctrlKey || e.metaKey);
-      if ((e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) || commandShortcut) {
-        const tag = (e.target as HTMLElement)?.tagName;
-        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const el = e.target as HTMLElement | null;
+        if (el && (["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) || el.isContentEditable)) return;
         e.preventDefault();
         inputRef.current?.focus();
       }

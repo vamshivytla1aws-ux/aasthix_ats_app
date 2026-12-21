@@ -55,12 +55,20 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: "user_id and entry_date are required." }, { status: 400 });
     }
 
+    const rawStatus = String(body.status || "").toLowerCase();
+    const nextStatus =
+      rawStatus === "submitted" || rawStatus === "approved" || rawStatus === "rejected"
+        ? rawStatus
+        : "draft";
+
     const header = await updateTimesheetHeader({
       userId,
       entryDate,
       notes: body.notes == null ? undefined : String(body.notes || ""),
-      status: body.status === "submitted" ? "submitted" : "draft",
+      status: nextStatus,
       source: "admin",
+      reviewedByUserId: auth.access.user_id,
+      reviewNote: typeof body.review_note === "string" ? body.review_note : null,
     });
 
     await writeAuditLog({

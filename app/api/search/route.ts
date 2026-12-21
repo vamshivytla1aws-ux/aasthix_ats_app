@@ -26,20 +26,24 @@ export async function GET(request: Request) {
     const limit = Math.min(Math.max(Number(searchParams.get("limit")) || 6, 1), 20);
     const scopeRaw = (searchParams.get("scope") ?? "all").toLowerCase();
     const scope =
-      scopeRaw === "candidates" || scopeRaw === "jobs" || scopeRaw === "applications" ? scopeRaw : "all";
+      scopeRaw === "candidates" || scopeRaw === "jobs" || scopeRaw === "applications" || scopeRaw === "clients"
+        ? scopeRaw
+        : "all";
 
     if (q.length < 2) {
-      return NextResponse.json({ candidates: [], jobs: [], applications: [] });
+      return NextResponse.json({ candidates: [], jobs: [], applications: [], clients: [] });
     }
 
     const isElevated = access.role === "admin" || access.role === "workspace_owner";
     const canCandidates = isElevated || access.permissions["candidates.view"] === true;
     const canJobs = isElevated || access.permissions["jobs.view"] === true;
     const canPipeline = isElevated || access.permissions["pipeline.view"] === true;
+    const canClients = isElevated || access.permissions["vendors.view"] === true;
 
     const wantCandidates = (scope === "all" || scope === "candidates") && canCandidates;
     const wantJobs = (scope === "all" || scope === "jobs") && canJobs;
     const wantApplications = (scope === "all" || scope === "applications") && canPipeline;
+    const wantClients = (scope === "all" || scope === "clients") && canClients;
 
     const uid = access.user_id;
     const pattern = `%${escapeLike(q)}%`;
@@ -112,10 +116,26 @@ export async function GET(request: Request) {
         )
       : { rows: [] };
 
+    const clients = wantClients
+      ? await query(
+          `SELECT v.id, v.name, v.website, v.agreement_enabled
+           FROM vendors v
+           WHERE ($1::boolean OR v.created_by_user_id = $2)
+             AND (
+               v.name ILIKE $3 ESCAPE '\\'
+               OR COALESCE(v.website, '') ILIKE $3 ESCAPE '\\'
+             )
+           ORDER BY v.name ASC
+           LIMIT $4`,
+          [isElevated, uid, pattern, limit],
+        )
+      : { rows: [] };
+
     return NextResponse.json({
       candidates: candidates.rows,
       jobs: jobs.rows,
       applications: applications.rows,
+      clients: clients.rows,
     });
   } catch (error) {
     console.error("search GET", error);

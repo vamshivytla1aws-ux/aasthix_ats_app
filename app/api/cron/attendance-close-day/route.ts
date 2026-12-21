@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getAttendanceSettings, getAttendanceTargetDates, markAbsentForDate } from "@/lib/attendance";
+import { runWithCronHeartbeat } from "@/lib/cronHealth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,7 +21,9 @@ export async function POST(request: Request) {
     const body = await request.json().catch(() => ({}));
     const { yesterday } = getAttendanceTargetDates(settings);
     const targetDate = typeof body?.attendance_date === "string" && body.attendance_date ? body.attendance_date : yesterday;
-    const result = await markAbsentForDate(targetDate, null);
+    const result = await runWithCronHeartbeat("attendance-close-day", () =>
+      markAbsentForDate(targetDate, null),
+    );
     return NextResponse.json(result);
   } catch (error) {
     console.error("POST /api/cron/attendance-close-day", error);

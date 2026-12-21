@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { applicationAccessPredicate, hasJobTeamTable } from "@/lib/applicationVisibility";
+import { getSlaSettings } from "@/lib/slaSettings";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,8 +15,9 @@ export async function GET() {
     const auth = await requirePermission("pipeline.view");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
-    const staleDays = 7;
-    const interviewStaleHours = 2;
+    const sla = await getSlaSettings();
+    const staleDays = sla.stale_in_stage_days;
+    const interviewStaleHours = sla.interview_overdue_hours;
     const hasTeam = await hasJobTeamTable();
     const accessClause = applicationAccessPredicate("a", "$2", hasTeam);
 

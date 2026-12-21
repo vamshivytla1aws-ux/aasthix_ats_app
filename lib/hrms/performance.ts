@@ -161,11 +161,11 @@ export async function upsertPerformanceReview(input: {
       VALUES ($1,$2,$3::jsonb,$4::jsonb,$5::jsonb,$6,$7,$8,NOW(),NOW())
       ON CONFLICT (cycle_id, employee_id)
       DO UPDATE SET
-        self_review = EXCLUDED.self_review,
-        manager_review = EXCLUDED.manager_review,
-        hr_review = EXCLUDED.hr_review,
-        rating = EXCLUDED.rating,
-        recommendation = EXCLUDED.recommendation,
+        self_review = CASE WHEN EXCLUDED.self_review = '{}'::jsonb THEN performance_reviews.self_review ELSE EXCLUDED.self_review END,
+        manager_review = CASE WHEN EXCLUDED.manager_review = '{}'::jsonb THEN performance_reviews.manager_review ELSE EXCLUDED.manager_review END,
+        hr_review = CASE WHEN EXCLUDED.hr_review = '{}'::jsonb THEN performance_reviews.hr_review ELSE EXCLUDED.hr_review END,
+        rating = COALESCE(EXCLUDED.rating, performance_reviews.rating),
+        recommendation = COALESCE(EXCLUDED.recommendation, performance_reviews.recommendation),
         status = EXCLUDED.status,
         updated_at = NOW()
       RETURNING id
@@ -186,6 +186,103 @@ export async function upsertPerformanceReview(input: {
     actorUserId: input.actorUserId,
     action: "hrms.performance.review.upserted",
     metadata: { review_id: id, cycle_id: input.cycleId, employee_id: input.employeeId, status: input.status || "submitted" },
+  });
+  return id;
+}
+
+export async function listPeerFeedback(params: {
+  actorUserId: number;
+  role: string;
+  cycleId?: number;
+  permissions?: Record<string, boolean>;
+}) {
+  try {
+    const values: number[] = [];
+    const where: string[] = [];
+    const normalizedRole = String(params.role || "").toLowerCase();
+    const hasAll =
+      normalizedRole === "admin" ||
+      normalizedRole === "workspace_owner" ||
+      Boolean(params.permissions?.["performance.view_all"]);
+    const hasTeam = Boolean(params.permissions?.["performance.view_team"]);
+
+    if (!hasAll) {
+      values.push(params.actorUserId);
+      if (hasTeam) {
+        where.push(`(u.reporting_manager_user_id = $${values.length} OR f.employee_id = $${values.length} OR f.reviewer_user_id = $${values.length})`);
+      } else {
+        where.push(`(f.employee_id = $${values.length} OR f.reviewer_user_id = $${values.length})`);
+      }
+    }
+    if (params.cycleId && params.cycleId > 0) {
+      values.push(params.cycleId);
+      where.push(`f.cycle_id = $${values.length}`);
+    }
+    const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const res = await query(
+      `SELECT
+         f.*,
+         COALESCE(u.full_name, '') AS employee_name,
+         COALESCE(ru.full_name, '') AS reviewer_name,
+         COALESCE(c.name, '') AS cycle_name
+       FROM performance_peer_feedback f
+       JOIN users u ON u.id = f.employee_id
+       JOIN users ru ON ru.id = f.reviewer_user_id
+       JOIN performance_cycles c ON c.id = f.cycle_id
+       ${whereSql}
+       ORDER BY f.updated_at DESC, f.id DESC`,
+      values,
+    );
+    return res.rows;
+  } catch (err: any) {
+    if (err?.code === "42P01") return [];
+    throw err;
+  }
+}
+
+export async function upsertPeerFeedback(input: {
+  cycleId: number;
+  employeeId: number;
+  reviewerUserId: number;
+  relationship: "peer" | "direct_report" | "cross_functional" | "manager";
+  strengths?: string | null;
+  growthAreas?: string | null;
+  rating?: number | null;
+}) {
+  if (input.employeeId === input.reviewerUserId) {
+    throw new Error("Use self-review for your own feedback.");
+  }
+  const ratingVal =
+    input.rating == null || !Number.isFinite(Number(input.rating))
+      ? null
+      : Math.min(5, Math.max(1, Number(input.rating)));
+  const res = await query(
+    `INSERT INTO performance_peer_feedback
+       (cycle_id, employee_id, reviewer_user_id, relationship, strengths, growth_areas, rating, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
+     ON CONFLICT (cycle_id, employee_id, reviewer_user_id)
+     DO UPDATE SET
+       relationship = EXCLUDED.relationship,
+       strengths = EXCLUDED.strengths,
+       growth_areas = EXCLUDED.growth_areas,
+       rating = EXCLUDED.rating,
+       updated_at = NOW()
+     RETURNING id`,
+    [
+      input.cycleId,
+      input.employeeId,
+      input.reviewerUserId,
+      input.relationship,
+      input.strengths?.trim() || null,
+      input.growthAreas?.trim() || null,
+      ratingVal,
+    ],
+  );
+  const id = Number(res.rows[0]?.id || 0);
+  await writeAuditLog({
+    actorUserId: input.reviewerUserId,
+    action: "hrms.performance.peer_feedback.saved",
+    metadata: { feedback_id: id, cycle_id: input.cycleId, employee_id: input.employeeId, relationship: input.relationship },
   });
   return id;
 }

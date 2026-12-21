@@ -29,9 +29,11 @@ import BrandLogo from "@/components/BrandLogo";
 import { IA_V2_ENABLED } from "@/lib/featureFlags";
 import EmployeeNavbar from "@/components/hrms/EmployeeNavbar";
 import { useAuthSession } from "@/lib/useAuthSession";
+import CommandPalette from "@/components/CommandPalette";
 
 const ADMIN_LINKS = [
   { label: "Access control", href: "/admin/permissions" },
+  { label: "Audit, SLA & Ops", href: "/admin/audit" },
   { label: "Disposition reasons", href: "/admin/disposition-reasons" },
 ] as const;
 
@@ -44,6 +46,7 @@ export default function MegaMenuNavbar() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const { data: sessionData, isLoading: sessionLoading } = useAuthSession();
   const userName = sessionData?.user?.full_name || null;
@@ -70,8 +73,23 @@ export default function MegaMenuNavbar() {
   }, [moreOpen, quickOpen, profileOpen]);
 
   useEffect(() => {
-    if (!mobileOpen && !moreOpen && !quickOpen && !profileOpen && !shortcutsOpen) return;
     function onKeyDown(event: KeyboardEvent) {
+      const target = event.target as HTMLElement | null;
+      const editable =
+        target instanceof HTMLElement &&
+        (["input", "textarea", "select"].includes(target.tagName.toLowerCase()) ||
+          target.isContentEditable);
+
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((prev) => !prev);
+        return;
+      }
+      if (!editable && !event.ctrlKey && !event.metaKey && !event.altKey && event.key === "?") {
+        event.preventDefault();
+        setShortcutsOpen((prev) => !prev);
+        return;
+      }
       if (event.key === "Escape") {
         setMobileOpen(false);
         setMoreOpen(false);
@@ -79,11 +97,12 @@ export default function MegaMenuNavbar() {
         setQuickOpen(false);
         setProfileOpen(false);
         setShortcutsOpen(false);
+        setPaletteOpen(false);
       }
     }
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [mobileOpen, moreOpen, quickOpen, profileOpen, shortcutsOpen]);
+  }, []);
 
   useEffect(() => {
     let awaitingGo = false;
@@ -133,6 +152,7 @@ export default function MegaMenuNavbar() {
     setQuickOpen(false);
     setProfileOpen(false);
     setShortcutsOpen(false);
+    setPaletteOpen(false);
   }, [pathname]);
 
   useEffect(() => {
@@ -660,7 +680,9 @@ export default function MegaMenuNavbar() {
             </button>
           </div>
           <div className="space-y-1 text-xs text-slate-600 dark:text-slate-400">
+            <div className="flex justify-between"><span>Command Palette</span><kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">Ctrl / ⌘ K</kbd></div>
             <div className="flex justify-between"><span>Global Search</span><kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">/</kbd></div>
+            <div className="flex justify-between"><span>Shortcuts Help</span><kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">?</kbd></div>
             <div className="flex justify-between"><span>Navigate Home</span><kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">G H</kbd></div>
             <div className="flex justify-between"><span>Go to Jobs</span><kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">G J</kbd></div>
             <div className="flex justify-between"><span>Go to Candidates</span><kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">G C</kbd></div>
@@ -670,6 +692,7 @@ export default function MegaMenuNavbar() {
           </div>
         </div>
       ) : null}
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
     </header>
   );
 }

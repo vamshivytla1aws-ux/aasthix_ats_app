@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { runClientRenewalEmails } from "@/lib/runClientRenewalEmails";
+import { runWithCronHeartbeat } from "@/lib/cronHealth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,7 +21,9 @@ export async function POST(request: Request) {
   }
 
   try {
-    const out = await runClientRenewalEmails();
+    const out = await runWithCronHeartbeat("client-renewal-emails", () =>
+      runClientRenewalEmails(),
+    );
     return NextResponse.json(out);
   } catch (e) {
     console.error("client-renewal-emails cron", e);
