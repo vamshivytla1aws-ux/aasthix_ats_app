@@ -70,7 +70,7 @@ export default function PayrollControlPage() {
         message: response.user_message || "Payroll run generated.",
         variant: response.operation_status === "blocked" ? "blocked" : response.operation_status === "error" ? "error" : "success",
       });
-      await runsSwr.mutate();
+      await Promise.all([runsSwr.mutate(), varianceSwr.mutate()]);
     } catch (error) {
       setToast({ message: error instanceof Error ? error.message : "Failed to generate run.", variant: "error" });
     } finally {
@@ -90,7 +90,7 @@ export default function PayrollControlPage() {
         message: response.user_message || "Payroll run approved.",
         variant: response.operation_status === "blocked" ? "blocked" : response.operation_status === "error" ? "error" : "success",
       });
-      await runsSwr.mutate();
+      await Promise.all([runsSwr.mutate(), varianceSwr.mutate()]);
     } catch (error) {
       setToast({ message: error instanceof Error ? error.message : "Failed to approve run.", variant: "error" });
     } finally {
@@ -110,7 +110,7 @@ export default function PayrollControlPage() {
         message: response.user_message || "Payroll run locked.",
         variant: response.operation_status === "blocked" ? "blocked" : response.operation_status === "error" ? "error" : "success",
       });
-      await runsSwr.mutate();
+      await Promise.all([runsSwr.mutate(), varianceSwr.mutate()]);
     } catch (error) {
       setToast({ message: error instanceof Error ? error.message : "Failed to lock run.", variant: "error" });
     } finally {
@@ -178,7 +178,7 @@ export default function PayrollControlPage() {
             </button>
           </div>
           <div className="mt-3">
-            <a className={UI.secondaryButton + " py-2 text-sm"} href="/api/hrms/payroll?format=csv">
+            <a className={UI.secondaryButton + " py-2 text-sm"} href={`/api/hrms/payroll?format=csv&month=${encodeURIComponent(String(month))}&year=${encodeURIComponent(String(year))}`}>
               Export payroll CSV
             </a>
           </div>
@@ -191,9 +191,9 @@ export default function PayrollControlPage() {
               <thead>
                 <tr className="text-left text-[var(--ats-text-muted)]">
                   <th className="px-2 py-2">Employee</th>
-                  <th className="px-2 py-2 text-right">Gross Î”</th>
-                  <th className="px-2 py-2 text-right">Deductions Î”</th>
-                  <th className="px-2 py-2 text-right">Net Î”</th>
+                  <th className="px-2 py-2 text-right">Gross Δ</th>
+                  <th className="px-2 py-2 text-right">Deductions Δ</th>
+                  <th className="px-2 py-2 text-right">Net Δ</th>
                 </tr>
               </thead>
               <tbody>

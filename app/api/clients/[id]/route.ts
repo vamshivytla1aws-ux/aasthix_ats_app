@@ -1,6 +1,14 @@
 import { NextResponse } from "next/server";
 import { pool, query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { jobAccessPredicate } from "@/lib/dataScope";
+import { applicationAccessPredicate, hasJobTeamTable } from "@/lib/applicationVisibility";
+import { parsePositiveInt } from "@/lib/security";
+
+function canSeeAllClients(access: { role: string; access_scope: string }) {
+  const role = String(access.role || "").toLowerCase();
+  return role === "workspace_owner" || role === "admin" || access.access_scope === "all";
+}
 
 async function getContacts(clientId: number, run: (sql: string, values: [number]) => Promise<{ rows: unknown[] }> = query) {
   const res = await run(
@@ -20,8 +28,9 @@ export async function GET(_request: Request, { params }: { params: { id: string 
     const auth = await requirePermission("vendors.view");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
     const user = auth.access;
-    const clientId = Number(params.id);
-    if (!Number.isSafeInteger(clientId) || clientId < 1) return NextResponse.json({ error: "Invalid client id" }, { status: 400 });
+    const seeAll = canSeeAllClients(user);
+    const clientId = parsePositiveInt(params.id);
+    if (!clientId) return NextResponse.json({ error: "Invalid client id" }, { status: 400 });
 
     const cRes = await query(
       `
@@ -30,16 +39,20 @@ export async function GET(_request: Request, { params }: { params: { id: string 
         address, commercials, invoice_days, invoice_agreement, agreement_enabled, status, remarks,
         to_char(agreement_start_date, 'YYYY-MM-DD') AS agreement_start_date, to_char(agreement_end_date, 'YYYY-MM-DD') AS agreement_end_date, renewal_notice_days, created_at
       FROM vendors
-      WHERE id = $1 AND created_by_user_id = $2
+      WHERE id = $1 ${seeAll ? "" : "AND created_by_user_id = $2"}
       `,
-      [clientId, user.user_id]
+      seeAll ? [clientId] : [clientId, user.user_id]
     );
     const client = cRes.rows[0];
     if (!client) return NextResponse.json({ error: "Not found" }, { status: 404 });
     const contacts = await getContacts(clientId);
 
+    const hasTeam = await hasJobTeamTable();
     const jobsRes = auth.access.permissions["jobs.view"] ? await query(
-      `SELECT id, title, company, location, status, description, created_at FROM jobs WHERE created_by_user_id = $1 AND vendor_id = $2 ORDER BY created_at DESC NULLS LAST, id DESC`,
+      `SELECT id, title, company, location, status, description, created_at
+       FROM jobs j
+       WHERE j.vendor_id = $2 AND ${jobAccessPredicate("j", "$1")}
+       ORDER BY j.created_at DESC NULLS LAST, j.id DESC`,
       [user.user_id, clientId]
     ) : { rows: [] };
     const candidatesRes = await query(
@@ -56,7 +69,7 @@ export async function GET(_request: Request, { params }: { params: { id: string 
       FROM applications a
       JOIN jobs j ON j.id = a.job_id
       JOIN candidates c ON c.id = a.candidate_id
-      WHERE a.created_by_user_id = $1 AND j.vendor_id = $2
+      WHERE j.vendor_id = $2 AND ${applicationAccessPredicate("a", "$1", hasTeam)}
       ORDER BY a.updated_at DESC NULLS LAST, a.id DESC
       `,
       [user.user_id, clientId]
@@ -73,8 +86,9 @@ export async function PUT(request: Request, { params }: { params: { id: string }
     const auth = await requirePermission("vendors.manage");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
     const user = auth.access;
-    const clientId = Number(params.id);
-    if (!Number.isSafeInteger(clientId) || clientId < 1) return NextResponse.json({ error: "Invalid client id" }, { status: 400 });
+    const seeAll = canSeeAllClients(user);
+    const clientId = parsePositiveInt(params.id);
+    if (!clientId) return NextResponse.json({ error: "Invalid client id" }, { status: 400 });
 
     const body = await request.json();
     const {
@@ -117,50 +131,58 @@ export async function PUT(request: Request, { params }: { params: { id: string }
     const connection = await pool.connect();
     try {
       await connection.query("BEGIN");
+      const setClauses: string[] = [
+        `updated_at = NOW()`,
+      ];
+      const values: unknown[] = [];
+      const addVal = (v: unknown) => {
+        values.push(v);
+        return `$${values.length}`;
+      };
+      if (typeof name === "string" && name.trim()) setClauses.push(`name = ${addVal(name.trim())}`);
+      if ("industry" in (body ?? {})) setClauses.push(`industry = ${addVal(typeof industry === "string" ? (industry.trim() || null) : null)}`);
+      if ("service_type" in (body ?? {})) setClauses.push(`service_type = ${addVal(typeof service_type === "string" ? (service_type.trim() || null) : null)}`);
+      if ("website" in (body ?? {})) {
+        const cleanWeb = typeof website === "string" ? (website.trim() || null) : null;
+        const p = addVal(cleanWeb);
+        setClauses.push(`website = ${p}`, `website_url = ${p}`);
+      }
+      if ("address" in (body ?? {})) setClauses.push(`address = ${addVal(typeof address === "string" ? (address.trim() || null) : null)}`);
+      if ("commercials" in (body ?? {})) setClauses.push(`commercials = ${addVal(typeof commercials === "string" ? (commercials.trim() || null) : null)}`);
+      if ("invoice_days" in (body ?? {})) setClauses.push(`invoice_days = ${addVal(invoiceDaysNum === null ? null : String(Math.trunc(invoiceDaysNum)))}`);
+      if (typeof invoice_agreement === "boolean") setClauses.push(`invoice_agreement = ${addVal(invoice_agreement)}`);
+      if (typeof isAgreementEnabled === "boolean") {
+        const enPh = addVal(isAgreementEnabled);
+        setClauses.push(`agreement_enabled = ${enPh}`);
+        if (!isAgreementEnabled) {
+          setClauses.push(`agreement_start_date = NULL`, `agreement_end_date = NULL`);
+        }
+      }
+      if (typeof status === "string" && status.trim()) setClauses.push(`status = ${addVal(status.trim())}`);
+      if ("remarks" in (body ?? {})) setClauses.push(`remarks = ${addVal(typeof remarks === "string" ? (remarks.trim() || null) : null)}`);
+      if (isAgreementEnabled !== false && "agreement_start_date" in (body ?? {})) {
+        setClauses.push(`agreement_start_date = ${addVal(agreement_start_date || null)}::date`);
+      }
+      if (isAgreementEnabled !== false && "agreement_end_date" in (body ?? {})) {
+        setClauses.push(`agreement_end_date = ${addVal(agreement_end_date || null)}::date`);
+      }
+      if (renewal_notice_days !== undefined && renewal_notice_days !== "" && renewal_notice_days !== null && Number.isFinite(Number(renewal_notice_days))) {
+        setClauses.push(`renewal_notice_days = ${addVal(Number(renewal_notice_days))}::int`);
+      }
+      const idPh = addVal(clientId);
+      const ownerWhere = seeAll ? "" : `AND created_by_user_id = ${addVal(user.user_id)}`;
+
       const updated = await connection.query(
         `
         UPDATE vendors
-        SET
-          name = COALESCE($1, name),
-          industry = COALESCE($2, industry),
-          service_type = COALESCE($3, service_type),
-          website = COALESCE($4, website),
-          address = COALESCE($5, address),
-          commercials = COALESCE($6, commercials),
-          invoice_days = COALESCE($7, invoice_days),
-          invoice_agreement = COALESCE($8, invoice_agreement),
-          agreement_enabled = COALESCE($9, agreement_enabled),
-          status = COALESCE($10, status),
-          remarks = COALESCE($11, remarks),
-          website_url = COALESCE($4, website_url),
-          agreement_start_date = CASE WHEN COALESCE($9, agreement_enabled) = FALSE THEN NULL ELSE COALESCE($12::date, agreement_start_date) END,
-          agreement_end_date = CASE WHEN COALESCE($9, agreement_enabled) = FALSE THEN NULL ELSE COALESCE($13::date, agreement_end_date) END,
-          renewal_notice_days = COALESCE($14::int, renewal_notice_days),
-          updated_at = NOW()
-        WHERE id = $15 AND created_by_user_id = $16
+        SET ${setClauses.join(", ")}
+        WHERE id = ${idPh} ${ownerWhere}
         RETURNING
           id, name, industry, service_type, COALESCE(website, website_url) AS website,
           address, commercials, invoice_days, invoice_agreement, agreement_enabled, status, remarks,
           to_char(agreement_start_date, 'YYYY-MM-DD') AS agreement_start_date, to_char(agreement_end_date, 'YYYY-MM-DD') AS agreement_end_date, renewal_notice_days, created_at
         `,
-        [
-          typeof name === "string" ? name : null,
-          typeof industry === "string" ? industry : null,
-          typeof service_type === "string" ? service_type : null,
-          typeof website === "string" ? website : null,
-          typeof address === "string" ? address : null,
-          typeof commercials === "string" ? commercials : null,
-          invoiceDaysNum === null ? null : String(Math.trunc(invoiceDaysNum)),
-          typeof invoice_agreement === "boolean" ? invoice_agreement : null,
-          typeof isAgreementEnabled === "boolean" ? isAgreementEnabled : null,
-          typeof status === "string" ? status : null,
-          typeof remarks === "string" ? remarks : null,
-          isAgreementEnabled === false ? null : agreement_start_date || null,
-          isAgreementEnabled === false ? null : agreement_end_date || null,
-          Number.isFinite(Number(renewal_notice_days)) ? Number(renewal_notice_days) : null,
-          clientId,
-          user.user_id,
-        ]
+        values
       );
       if (updated.rowCount === 0) {
         await connection.query("ROLLBACK");
@@ -199,9 +221,13 @@ export async function DELETE(_request: Request, { params }: { params: { id: stri
     const auth = await requirePermission("vendors.manage");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
     const user = auth.access;
-    const clientId = Number(params.id);
-    if (!Number.isSafeInteger(clientId) || clientId < 1) return NextResponse.json({ error: "Invalid client id" }, { status: 400 });
-    const result = await query(`DELETE FROM vendors WHERE id = $1 AND created_by_user_id = $2`, [clientId, user.user_id]);
+    const seeAll = canSeeAllClients(user);
+    const clientId = parsePositiveInt(params.id);
+    if (!clientId) return NextResponse.json({ error: "Invalid client id" }, { status: 400 });
+    const result = await query(
+      `DELETE FROM vendors WHERE id = $1 ${seeAll ? "" : "AND created_by_user_id = $2"}`,
+      seeAll ? [clientId] : [clientId, user.user_id]
+    );
     if (result.rowCount === 0) return NextResponse.json({ error: "Not found" }, { status: 404 });
     return NextResponse.json({ ok: true });
   } catch (error) {

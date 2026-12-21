@@ -1,16 +1,12 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import Link from "next/link";
 import { ShieldAlert, Mail, ExternalLink, LayoutDashboard } from "lucide-react";
-import { ApiError, apiFetchJson } from "@/lib/apiClient";
+import { ApiError } from "@/lib/apiClient";
+import { useAuthSession } from "@/lib/useAuthSession";
 import { APP_CONFIG } from "@/lib/config";
 import { UI } from "@/lib/ui";
-
-type MePayload = {
-  user?: { role?: string; full_name?: string; email?: string };
-  permissions?: Record<string, boolean>;
-};
 
 type AccessStatus = "allowed" | "denied" | "signed-out" | "unavailable";
 
@@ -30,33 +26,10 @@ export default function AccessGate({
   standaloneChat?: boolean;
   children: React.ReactNode;
 }) {
-  const [attempt, setAttempt] = useState(0);
-  const [access, setAccess] = useState<{
-    key: string;
-    attempt: number;
-    status: AccessStatus;
-  } | null>(null);
+  const { data: me, error, isLoading, mutate } = useAuthSession();
+  const [retrying, setRetrying] = useState(false);
 
-  useEffect(() => {
-    let cancelled = false;
-    async function run() {
-      let status: AccessStatus;
-      try {
-        const me = await apiFetchJson<MePayload>("/api/auth/me", { redirectOnUnauthorized: false });
-        status = me.permissions?.[permissionKey] === true ? "allowed" : "denied";
-      } catch (error) {
-        status = error instanceof ApiError && error.status === 401 ? "signed-out"
-          : error instanceof ApiError && error.status === 403 ? "denied" : "unavailable";
-      }
-      if (!cancelled) setAccess({ key: permissionKey, attempt, status });
-    }
-    run();
-    return () => {
-      cancelled = true;
-    };
-  }, [permissionKey, attempt]);
-
-  if (access?.key !== permissionKey || access.attempt !== attempt) {
+  if (isLoading && !me && !error) {
     return (
       <div className={`${UI.enterprise.elevatedCard} p-8 text-center text-sm text-slate-600 dark:text-slate-400`}>
         <div className="mx-auto mb-3 h-8 w-8 animate-pulse rounded-full bg-slate-200 dark:bg-slate-700" />
@@ -65,9 +38,19 @@ export default function AccessGate({
     );
   }
 
-  if (access.status === "signed-out" || access.status === "unavailable") {
-    const signedOut = access.status === "signed-out";
-    const currentPath = window.location.pathname + window.location.search;
+  const status: AccessStatus = error
+    ? error instanceof ApiError && error.status === 401
+      ? "signed-out"
+      : error instanceof ApiError && error.status === 403
+        ? "denied"
+        : "unavailable"
+    : me?.permissions?.[permissionKey] === true
+      ? "allowed"
+      : "denied";
+
+  if (status === "signed-out" || status === "unavailable") {
+    const signedOut = status === "signed-out";
+    const currentPath = typeof window !== "undefined" ? window.location.pathname + window.location.search : "/dashboard";
     const portal = /^\/(hrms|salary|leave|attendance|timesheet|team-calendar)(\/|$)/.test(currentPath.split("?")[0])
       ? "/employee/login" : "/login";
     return (
@@ -77,13 +60,27 @@ export default function AccessGate({
         {signedOut ? (
           <a href={`${portal}?next=${encodeURIComponent(currentPath)}`} className={UI.primaryButton}>Sign in</a>
         ) : (
-          <button type="button" className={UI.primaryButton} onClick={() => setAttempt(attempt + 1)}>Retry</button>
+          <button
+            type="button"
+            disabled={retrying}
+            className={UI.primaryButton}
+            onClick={async () => {
+              setRetrying(true);
+              try {
+                await mutate();
+              } finally {
+                setRetrying(false);
+              }
+            }}
+          >
+            {retrying ? "Retrying…" : "Retry"}
+          </button>
         )}
       </div>
     );
   }
 
-  if (access.status === "denied") {
+  if (status === "denied") {
     const supportEmail = APP_CONFIG.supportEmail;
     const supportUrl = APP_CONFIG.supportRequestUrl;
     const permissionLabel = humanizePermissionKey(permissionKey);

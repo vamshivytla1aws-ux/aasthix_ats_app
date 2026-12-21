@@ -5,6 +5,8 @@ import { appendCandidateActivity, createOnboardingToken } from "@/lib/onboarding
 import { sendEmailMessage } from "@/lib/sendEmail";
 import { buildCandidateEmailTemplate } from "@/lib/candidateEmailTemplate";
 import { buildPublicUrl } from "@/lib/publicUrl";
+import { applicationAccessPredicate, hasJobTeamTable } from "@/lib/applicationVisibility";
+import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,8 +15,8 @@ export async function POST(request: Request, { params }: { params: { id: string 
   const auth = await requirePermission("pipeline.manage");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
-  const applicationId = Number(params.id);
-  if (!Number.isFinite(applicationId) || applicationId <= 0) {
+  const applicationId = parsePositiveInt(params.id);
+  if (!applicationId) {
     return NextResponse.json({ error: "Invalid application id" }, { status: 400 });
   }
   const body = await request.json().catch(() => ({} as any));
@@ -25,6 +27,7 @@ export async function POST(request: Request, { params }: { params: { id: string 
     return NextResponse.json({ error: "Valid recipient email is required." }, { status: 400 });
   }
 
+  const hasTeam = await hasJobTeamTable();
   const appRes = await query(
     `
     SELECT a.id, a.stage, a.candidate_id, c.full_name AS candidate_full_name, c.email AS candidate_email, j.title AS job_title
@@ -32,22 +35,16 @@ export async function POST(request: Request, { params }: { params: { id: string 
     JOIN candidates c ON c.id = a.candidate_id
     JOIN jobs j ON j.id = a.job_id
     WHERE a.id = $1
+      AND ${applicationAccessPredicate("a", "$2", hasTeam)}
     LIMIT 1
     `,
-    [applicationId]
+    [applicationId, auth.access.user_id]
   );
   if (appRes.rowCount === 0) return NextResponse.json({ error: "Application not found" }, { status: 404 });
   const app = appRes.rows[0] as any;
   if (String(app.stage) !== "Selected") {
     return NextResponse.json({ error: "Onboarding link can be sent only for Selected applications." }, { status: 400 });
   }
-
-  await query(
-    `UPDATE application_onboarding_packets
-     SET status = 'revoked', updated_at = NOW()
-     WHERE application_id = $1 AND status IN ('sent', 'in_progress')`,
-    [applicationId]
-  );
 
   const token = createOnboardingToken();
   const insertRes = await query(
@@ -91,6 +88,14 @@ export async function POST(request: Request, { params }: { params: { id: string 
     await query("UPDATE application_onboarding_packets SET status = 'not_sent', updated_at = NOW() WHERE id = $1", [packet.id]);
     return NextResponse.json({ error: sendResult.detail || "Failed to send onboarding email." }, { status: 500 });
   }
+
+  // Revoke older active packets only after the replacement email has been sent.
+  await query(
+    `UPDATE application_onboarding_packets
+     SET status = 'revoked', updated_at = NOW()
+     WHERE application_id = $1 AND id <> $2 AND status IN ('sent', 'in_progress')`,
+    [applicationId, packet.id]
+  );
 
   await appendCandidateActivity(Number(app.candidate_id), "onboarding_link_sent", "Onboarding link sent to candidate");
 

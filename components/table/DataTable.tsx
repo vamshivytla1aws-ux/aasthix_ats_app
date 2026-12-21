@@ -11,6 +11,7 @@ import RowActionsMenu, { type RowActionItem } from "@/components/enterprise/RowA
 import StatusBadge from "@/components/enterprise/StatusBadge";
 import { UI } from "@/lib/ui";
 import { normalizeResumeLink } from "@/lib/resumeLink";
+import { csvSafeCell } from "@/lib/security";
 
 type Candidate = {
   id: number;
@@ -416,7 +417,7 @@ export default function DataTable({
       if (columns.company) row.push(c.applied_company_names || "");
       if (columns.source) row.push(c.source || "UI");
       if (columns.status) row.push(c.status || "Active");
-      lines.push(row.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(","));
+      lines.push(row.map((v) => csvSafeCell(v)).join(","));
     }
     const csv = lines.join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });

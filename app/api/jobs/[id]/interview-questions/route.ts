@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { pool, query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { jobAccessPredicate } from "@/lib/dataScope";
+import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -243,8 +245,14 @@ export async function GET(_request: Request, { params }: { params: { id: string 
   try {
     const auth = await requirePermission("jobs.view");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
-    const jobId = Number(params.id);
-    if (!Number.isFinite(jobId)) return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
+    const jobId = parsePositiveInt(params.id);
+    if (!jobId) return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
+
+    const jobAccess = await query(
+      `SELECT j.id FROM jobs j WHERE j.id = $1 AND ${jobAccessPredicate("j", "$2")} LIMIT 1`,
+      [jobId, auth.access.user_id]
+    );
+    if (jobAccess.rowCount === 0) return NextResponse.json({ error: "Job not found" }, { status: 404 });
 
     const rows = await query(
       `SELECT q.id, q.category, q.question, q.reference_answer, q.sort_order, q.created_at
@@ -264,8 +272,14 @@ export async function PUT(request: Request, { params }: { params: { id: string }
   try {
     const auth = await requirePermission("jobs.manage");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
-    const jobId = Number(params.id);
-    if (!Number.isFinite(jobId)) return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
+    const jobId = parsePositiveInt(params.id);
+    if (!jobId) return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
+
+    const jobAccess = await query(
+      `SELECT j.id FROM jobs j WHERE j.id = $1 AND ${jobAccessPredicate("j", "$2")} LIMIT 1`,
+      [jobId, auth.access.user_id]
+    );
+    if (jobAccess.rowCount === 0) return NextResponse.json({ error: "Job not found" }, { status: 404 });
 
     const body = await request.json();
     const questions = Array.isArray(body?.questions) ? body.questions : [];
@@ -292,15 +306,16 @@ export async function POST(request: Request, { params }: { params: { id: string 
   try {
     const auth = await requirePermission("jobs.manage");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
-    const jobId = Number(params.id);
-    if (!Number.isFinite(jobId)) return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
+    const jobId = parsePositiveInt(params.id);
+    if (!jobId) return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
 
     const jobRes = await query(
       `SELECT id, title, description, employment_type
        FROM jobs
        WHERE id = $1
+         AND ${jobAccessPredicate("jobs", "$2")}
        LIMIT 1`,
-      [jobId]
+      [jobId, auth.access.user_id]
     );
     if (jobRes.rowCount === 0) return NextResponse.json({ error: "Job not found" }, { status: 404 });
     const job = jobRes.rows[0] as { title: string; description: string; employment_type: string };

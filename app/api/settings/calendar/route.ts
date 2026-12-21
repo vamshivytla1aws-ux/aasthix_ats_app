@@ -14,6 +14,21 @@ export async function GET() {
   try {
     const access = await getAuthAccess();
     if (!access) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const canViewSettings = Boolean(
+      access.role === "workspace_owner" ||
+      access.role === "admin" ||
+      access.permissions["settings.view"] ||
+      access.permissions["settings.manage"]
+    );
+    const canViewScheduling = Boolean(
+      canViewSettings ||
+      access.permissions["interviews.view"] ||
+      access.permissions["interviews.manage"] ||
+      access.permissions["team_calendar.view"]
+    );
+    if (!canViewScheduling) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
 
     let connections: { provider: string; sync_enabled: boolean; updated_at: string | null }[] = [];
     try {
@@ -36,6 +51,15 @@ export async function GET() {
     }
 
     const sharedGoogle = await getSharedGoogleCalendarStatus();
+    if (!canViewSettings) {
+      return NextResponse.json({
+        google_configured: connections.some((c) => c.provider === "google" && c.sync_enabled),
+        microsoft_configured: connections.some((c) => c.provider === "microsoft" && c.sync_enabled),
+        connections,
+        shared_google: { configured: Boolean(sharedGoogle.configured) },
+        provider_env_ready: { google: sharedGoogle.configured },
+      });
+    }
     const providerOrder = String(process.env.EMAIL_PROVIDER_ORDER || "resend,smtp").split(",").map((value) => value.trim()).filter(Boolean);
     const resendReady = Boolean(process.env.RESEND_API_KEY && process.env.RESEND_FROM_EMAIL);
     const smtpReady = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);

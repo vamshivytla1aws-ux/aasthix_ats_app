@@ -259,13 +259,21 @@ export async function checkInUser(userId: number, source: AttendanceSource = "se
   const now = new Date();
   const attendanceDate = formatAttendanceDate(now, settings.company_timezone);
   const userShiftRes = await query(
-    `SELECT shift_start_time_local, shift_grace_minutes FROM users WHERE id = $1 LIMIT 1`,
+    `SELECT u.shift_start_time_local, u.shift_grace_minutes,
+            r.start_time AS rule_start_time, r.late_grace_minutes AS rule_grace_minutes
+     FROM users u
+     LEFT JOIN attendance_shift_rules r ON r.user_id = u.id
+     WHERE u.id = $1 LIMIT 1`,
     [userId]
-  ).catch(() => ({ rows: [] }));
+  ).catch(() =>
+    query(`SELECT shift_start_time_local, shift_grace_minutes FROM users WHERE id = $1 LIMIT 1`, [userId]).catch(() => ({ rows: [] }))
+  );
   const userShiftRow = (userShiftRes.rows?.[0] as Record<string, unknown> | undefined) ?? null;
+  const effectiveStart = userShiftRow?.rule_start_time ?? userShiftRow?.shift_start_time_local;
+  const effectiveGrace = userShiftRow?.rule_grace_minutes ?? userShiftRow?.shift_grace_minutes;
   const status = deriveStatusWithShift(now, settings, {
-    start_time_local: userShiftRow?.shift_start_time_local ? String(userShiftRow.shift_start_time_local) : null,
-    grace_minutes: userShiftRow?.shift_grace_minutes == null ? null : toNumber(userShiftRow.shift_grace_minutes),
+    start_time_local: effectiveStart ? String(effectiveStart) : null,
+    grace_minutes: effectiveGrace == null ? null : toNumber(effectiveGrace),
   });
 
   const res = await query(
@@ -358,6 +366,14 @@ export async function markAbsentForDate(attendanceDate: string, actorUserId: num
     return { attendanceDate, inserted: 0, skipped: true, settings };
   }
 
+  const holidayRes = await query(
+    `SELECT 1 FROM holiday_calendar WHERE holiday_date = $1::date LIMIT 1`,
+    [attendanceDate]
+  ).catch(() => ({ rowCount: 0 }));
+  if (holidayRes.rowCount && holidayRes.rowCount > 0) {
+    return { attendanceDate, inserted: 0, skipped: true, settings };
+  }
+
   const res = await query(
     `
     INSERT INTO attendance_records (
@@ -385,11 +401,21 @@ export async function markAbsentForDate(attendanceDate: string, actorUserId: num
       NOW()
     FROM users u
     WHERE COALESCE(u.attendance_enabled, TRUE) = TRUE
+      AND COALESCE(u.is_active, TRUE) = TRUE
+      AND COALESCE(u.employment_status, 'active') NOT IN ('inactive', 'resigned')
       AND NOT EXISTS (
         SELECT 1
         FROM attendance_records ar
         WHERE ar.user_id = u.id
           AND ar.attendance_date = $1::date
+      )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM leave_requests lr
+        WHERE lr.user_id = u.id
+          AND lr.status = 'approved'
+          AND lr.from_date <= $1::date
+          AND lr.to_date >= $1::date
       )
     `,
     [attendanceDate, actorUserId]
@@ -413,6 +439,8 @@ export async function getAttendanceSummary(attendanceDate: string) {
     LEFT JOIN attendance_records ar
       ON ar.user_id = u.id
      AND ar.attendance_date = $1::date
+    WHERE COALESCE(u.is_active, TRUE) = TRUE
+      AND COALESCE(u.employment_status, 'active') NOT IN ('inactive', 'resigned')
     `,
     [attendanceDate]
   );
@@ -438,7 +466,11 @@ export async function getAttendanceRegister(input: {
 }) {
   const settings = await getAttendanceSettings();
   const params: unknown[] = [input.attendanceDate];
-  const where: string[] = ["COALESCE(u.attendance_enabled, TRUE) = TRUE"];
+  const where: string[] = [
+    "COALESCE(u.attendance_enabled, TRUE) = TRUE",
+    "COALESCE(u.is_active, TRUE) = TRUE",
+    "COALESCE(u.employment_status, 'active') NOT IN ('inactive', 'resigned')",
+  ];
 
   if (input.role && input.role !== "all") {
     params.push(input.role);

@@ -1,4 +1,4 @@
-import { query } from "@/lib/db";
+import { pool, query } from "@/lib/db";
 import { writeAuditLog } from "@/lib/auditLog";
 
 export type ShiftRuleInput = {
@@ -176,19 +176,68 @@ export async function decideCorrectionRequest(input: {
   decisionNote?: string | null;
   decidedByUserId: number;
 }) {
-  await query(
-    `
-      UPDATE attendance_corrections
-      SET
-        status = $2,
-        decision_note = $3,
-        decided_by_user_id = $4,
-        decided_at = NOW(),
-        updated_at = NOW()
-      WHERE id = $1
-    `,
-    [input.id, input.decision, input.decisionNote || null, input.decidedByUserId],
-  );
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const updatedRes = await client.query(
+      `
+        UPDATE attendance_corrections
+        SET
+          status = $2,
+          decision_note = $3,
+          decided_by_user_id = $4,
+          decided_at = NOW(),
+          updated_at = NOW()
+        WHERE id = $1
+        RETURNING user_id, attendance_date::text AS attendance_date, requested_check_in, requested_check_out
+      `,
+      [input.id, input.decision, input.decisionNote || null, input.decidedByUserId],
+    );
+    if (input.decision === "approved" && updatedRes.rowCount && updatedRes.rows[0]) {
+      const row = updatedRes.rows[0] as {
+        user_id: number;
+        attendance_date: string;
+        requested_check_in: string | null;
+        requested_check_out: string | null;
+      };
+      const checkInMs = row.requested_check_in ? new Date(row.requested_check_in).getTime() : NaN;
+      const checkOutMs = row.requested_check_out ? new Date(row.requested_check_out).getTime() : NaN;
+      const totalMinutes =
+        Number.isFinite(checkInMs) && Number.isFinite(checkOutMs) && checkOutMs > checkInMs
+          ? Math.round((checkOutMs - checkInMs) / 60000)
+          : 0;
+      await client.query(
+        `
+          INSERT INTO attendance_records (
+            user_id, attendance_date, status, first_check_in_at, last_check_out_at, total_minutes, source, admin_note, created_at, updated_at
+          )
+          VALUES ($1, $2::date, 'present', $3::timestamptz, $4::timestamptz, $5, 'admin', $6, NOW(), NOW())
+          ON CONFLICT (user_id, attendance_date) DO UPDATE SET
+            status = 'present',
+            first_check_in_at = COALESCE(EXCLUDED.first_check_in_at, attendance_records.first_check_in_at),
+            last_check_out_at = COALESCE(EXCLUDED.last_check_out_at, attendance_records.last_check_out_at),
+            total_minutes = CASE WHEN EXCLUDED.total_minutes > 0 THEN EXCLUDED.total_minutes ELSE attendance_records.total_minutes END,
+            source = 'admin',
+            admin_note = COALESCE(EXCLUDED.admin_note, attendance_records.admin_note),
+            updated_at = NOW()
+        `,
+        [
+          row.user_id,
+          row.attendance_date,
+          row.requested_check_in || null,
+          row.requested_check_out || null,
+          totalMinutes,
+          input.decisionNote || "Approved attendance correction",
+        ],
+      );
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
   await writeAuditLog({
     actorUserId: input.decidedByUserId,
     action: "hrms.attendance_correction.decided",

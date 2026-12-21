@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { jobAccessPredicate } from "@/lib/dataScope";
+import { parsePositiveInt } from "@/lib/security";
 
 /**
  * GET /api/jobs/[id]/stats
@@ -15,15 +17,14 @@ export async function GET(
   try {
     const auth = await requirePermission("jobs.view");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
-    const jobId = Number(params.id);
-
-    if (!Number.isFinite(jobId) || jobId <= 0) {
+    const jobId = parsePositiveInt(params.id);
+    if (!jobId) {
       return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
     }
 
     const jobCheck = await query(
-      `SELECT j.id, j.status FROM jobs j WHERE j.id = $1 LIMIT 1`,
-      [jobId]
+      `SELECT j.id, j.status FROM jobs j WHERE j.id = $1 AND ${jobAccessPredicate("j", "$2")} LIMIT 1`,
+      [jobId, auth.access.user_id]
     );
     if (!jobCheck.rowCount) {
       return NextResponse.json({ error: "Job not found" }, { status: 404 });
@@ -34,6 +35,7 @@ export async function GET(
          COUNT(*)::int AS total,
          COUNT(*) FILTER (WHERE stage = 'Applied')::int AS applied,
          COUNT(*) FILTER (WHERE stage = 'Screening')::int AS screening,
+         COUNT(*) FILTER (WHERE stage = 'Screening Failed')::int AS screening_failed,
          COUNT(*) FILTER (WHERE stage = 'Interview')::int AS interview,
          COUNT(*) FILTER (WHERE stage = 'Selected')::int AS selected,
          COUNT(*) FILTER (WHERE stage = 'Rejected')::int AS rejected,
@@ -46,6 +48,7 @@ export async function GET(
       total: number;
       applied: number;
       screening: number;
+      screening_failed: number;
       interview: number;
       selected: number;
       rejected: number;
@@ -72,6 +75,7 @@ export async function GET(
       stage_counts: {
         applied: s.applied,
         screening: s.screening,
+        screening_failed: s.screening_failed,
         interview: s.interview,
         selected: s.selected,
         rejected: s.rejected,

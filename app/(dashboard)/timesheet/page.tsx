@@ -15,6 +15,7 @@ import { dashboardFetcher } from "@/lib/swrFetcher";
 import { UI } from "@/lib/ui";
 import { toneFromStatus, toToastTone, toastMsForTone } from "@/lib/operationFeedback";
 import { DatePicker } from "@/components/ui/DateTimeFields";
+import { atsIsoDate } from "@/lib/timezones";
 
 type TimesheetStatus = "draft" | "submitted";
 
@@ -86,7 +87,7 @@ function formatMinutes(minutes: number) {
 }
 
 function toDateInput(value?: string) {
-  return value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : new Date().toISOString().slice(0, 10);
+  return value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : atsIsoDate();
 }
 
 function emptyEntry() {
@@ -101,7 +102,7 @@ function emptyEntry() {
 }
 
 export default function TimesheetPage() {
-  const [date, setDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState<string>(() => atsIsoDate());
   React.useEffect(() => {
     const selectedDate = new URLSearchParams(window.location.search).get("date");
     if (selectedDate && /^\d{4}-\d{2}-\d{2}$/.test(selectedDate)) setDate(selectedDate);

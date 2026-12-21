@@ -3,17 +3,26 @@ import { pool, query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { atsIsoDate } from "@/lib/timezones";
 
-async function getContactsByClient(userId: number) {
-  const contactsRes = await query(
-    `
-    SELECT c.id, c.client_id, c.name, c.email, c.phone, c.designation, c.created_at
-    FROM client_contacts c
-    JOIN vendors v ON v.id = c.client_id
-    WHERE v.created_by_user_id = $1
-    ORDER BY c.created_at ASC, c.id ASC
-    `,
-    [userId]
-  );
+function canSeeAllClients(access: { role: string; access_scope: string }) {
+  const role = String(access.role || "").toLowerCase();
+  return role === "workspace_owner" || role === "admin" || access.access_scope === "all";
+}
+
+async function getContactsByClient(userId: number, seeAll: boolean) {
+  const contactsRes = seeAll
+    ? await query(
+        `SELECT c.id, c.client_id, c.name, c.email, c.phone, c.designation, c.created_at
+         FROM client_contacts c
+         ORDER BY c.created_at ASC, c.id ASC`
+      )
+    : await query(
+        `SELECT c.id, c.client_id, c.name, c.email, c.phone, c.designation, c.created_at
+         FROM client_contacts c
+         JOIN vendors v ON v.id = c.client_id
+         WHERE v.created_by_user_id = $1
+         ORDER BY c.created_at ASC, c.id ASC`,
+        [userId]
+      );
   const map = new Map<number, any[]>();
   for (const row of contactsRes.rows) {
     const key = Number(row.client_id);
@@ -29,6 +38,7 @@ export async function GET() {
     const auth = await requirePermission("vendors.view");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
     const user = auth.access;
+    const seeAll = canSeeAllClients(user);
     const result = await query(
       `
       SELECT
@@ -49,12 +59,12 @@ export async function GET() {
         renewal_notice_days,
         created_at
       FROM vendors
-      WHERE vendors.created_by_user_id = $1
+      ${seeAll ? "" : "WHERE vendors.created_by_user_id = $1"}
       ORDER BY created_at DESC NULLS LAST, id DESC
       `,
-      [user.user_id]
+      seeAll ? [] : [user.user_id]
     );
-    const contactsByClient = await getContactsByClient(user.user_id);
+    const contactsByClient = await getContactsByClient(user.user_id, seeAll);
     const today = Date.parse(atsIsoDate());
     const rows = result.rows.map((r: any) => {
       const daysLeft = r.agreement_enabled && r.agreement_end_date

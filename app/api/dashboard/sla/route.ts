@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { applicationAccessPredicate, hasJobTeamTable } from "@/lib/applicationVisibility";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * Operational SLA-style signals: stale time-in-stage, overdue interviews.
+ * Operational SLA-style signals: stale time-in-stage, overdue scheduled interviews.
  */
 export async function GET() {
   try {
@@ -15,28 +16,34 @@ export async function GET() {
 
     const staleDays = 7;
     const interviewStaleHours = 2;
+    const hasTeam = await hasJobTeamTable();
+    const accessClause = applicationAccessPredicate("a", "$2", hasTeam);
 
-    const staleRes = await query(
-      `
-      SELECT COUNT(*)::int AS n
-      FROM applications a
-      WHERE a.stage NOT IN ('Selected', 'Rejected')
-        AND a.updated_at < NOW() - ($1::int * INTERVAL '1 day')
-      `,
-      [staleDays]
-    ).catch(() => ({ rows: [{ n: 0 }] }));
-
-    const staleInterviewRes = await query(
-      `
-      SELECT COUNT(*)::int AS n
-      FROM applications a
-      WHERE a.stage = 'Interview'
-        AND a.interview_scheduled = TRUE
-        AND a.interview_datetime IS NOT NULL
-        AND a.interview_datetime < NOW() - ($1::int * INTERVAL '1 hour')
-      `,
-      [interviewStaleHours]
-    ).catch(() => ({ rows: [{ n: 0 }] }));
+    const [staleRes, staleInterviewRes] = await Promise.all([
+      query(
+        `
+        SELECT COUNT(*)::int AS n
+        FROM applications a
+        WHERE a.stage NOT IN ('Selected', 'Rejected')
+          AND a.updated_at < NOW() - ($1::int * INTERVAL '1 day')
+          AND ${accessClause}
+        `,
+        [staleDays, auth.access.user_id]
+      ),
+      query(
+        `
+        SELECT COUNT(*)::int AS n
+        FROM applications a
+        WHERE a.stage = 'Interview'
+          AND a.interview_scheduled = TRUE
+          AND COALESCE(a.interview_substatus, 'scheduled') = 'scheduled'
+          AND a.interview_datetime IS NOT NULL
+          AND a.interview_datetime < NOW() - ($1::int * INTERVAL '1 hour')
+          AND ${accessClause}
+        `,
+        [interviewStaleHours, auth.access.user_id]
+      ),
+    ]);
 
     return NextResponse.json({
       stale_in_stage_over_days: staleRes.rows?.[0]?.n ?? 0,

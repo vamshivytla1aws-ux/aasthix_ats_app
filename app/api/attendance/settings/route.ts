@@ -1,14 +1,21 @@
 import { NextResponse } from "next/server";
 import { getAttendanceSettings, updateAttendanceSettings } from "@/lib/attendance";
-import { requirePermission } from "@/lib/rbac";
+import { getAuthAccess, requirePermission } from "@/lib/rbac";
 import { writeAuditLog } from "@/lib/auditLog";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const auth = await requirePermission("attendance.view_self");
-  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+  const access = await getAuthAccess();
+  if (!access) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const allowed =
+    access.role === "admin" ||
+    access.role === "workspace_owner" ||
+    access.permissions["attendance.view_self"] === true ||
+    access.permissions["attendance.view_all"] === true ||
+    access.permissions["attendance_rules.manage"] === true;
+  if (!allowed) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   try {
     const settings = await getAttendanceSettings();

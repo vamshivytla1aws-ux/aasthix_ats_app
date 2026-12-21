@@ -78,11 +78,15 @@ export const simpleInputSchema = z
           .optional(),
         uanNumber: z
           .string()
-          .max(20)
-          .refine((v) => !v || /^\d+$/.test(v), "UAN must contain digits.")
+          .trim()
+          .refine((v) => !v || /^[0-9]{12}$/.test(v), "Enter a 12-digit UAN.")
           .optional(),
         pfNumber: z.string().max(80).optional(),
-        bankAccountNumber: z.string().trim().max(80).optional(),
+        bankAccountNumber: z
+          .string()
+          .trim()
+          .refine((v) => !v || /^[0-9]{6,34}$/.test(v), "Enter a bank account number with 6 to 34 digits.")
+          .optional(),
       })
       .strict()
       .optional(),

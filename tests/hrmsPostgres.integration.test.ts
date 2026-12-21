@@ -12,7 +12,28 @@ vi.mock("@/lib/db", () => {
     const result = await state.db.query(sql, values);
     return { rows: result.rows, rowCount: result.rows.length || result.affectedRows || 0 };
   };
-  return { query, pool: { connect: async () => ({ query, release() {} }) } };
+  let txQueue = Promise.resolve();
+  return {
+    query,
+    pool: {
+      connect: async () => {
+        let releaseTx!: () => void;
+        const prev = txQueue;
+        txQueue = new Promise<void>(resolve => { releaseTx = resolve; });
+        await prev;
+        let released = false;
+        return {
+          query,
+          release() {
+            if (!released) {
+              released = true;
+              releaseTx();
+            }
+          },
+        };
+      },
+    },
+  };
 });
 vi.mock("@/lib/rbac", async original => ({ ...await original<typeof import("@/lib/rbac")>(),
   getAuthAccess: async () => state.access,

@@ -3,6 +3,8 @@ import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { sendEmailMessage } from "@/lib/sendEmail";
 import { buildCandidateEmailTemplate } from "@/lib/candidateEmailTemplate";
+import { jobAccessPredicate } from "@/lib/dataScope";
+import { parsePositiveInt } from "@/lib/security";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -30,8 +32,8 @@ export async function POST(request: Request, { params }: { params: { id: string 
     const auth = await requirePermission("jobs.manage");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
     const user = auth.access;
-    const jobId = Number(params.id);
-    if (!Number.isFinite(jobId)) return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
+    const jobId = parsePositiveInt(params.id);
+    if (!jobId) return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
 
     const body = await request.json();
     const recipientsRaw = String(body?.emails || "");
@@ -45,9 +47,10 @@ export async function POST(request: Request, { params }: { params: { id: string 
       SELECT id, title, company, location, description, employment_type, open_positions
       FROM jobs
       WHERE id = $1
+        AND ${jobAccessPredicate("jobs", "$2")}
       LIMIT 1
       `,
-      [jobId]
+      [jobId, user.user_id]
     );
     if (jobRes.rowCount === 0) {
       return NextResponse.json({ error: `Job not found (id=${jobId})` }, { status: 404 });

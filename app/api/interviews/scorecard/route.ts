@@ -1,8 +1,11 @@
 import { NextResponse } from "next/server";
+import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { CALIBRATION_V3_ENABLED } from "@/lib/featureFlags";
 import { createInterviewScorecard, getCalibrationSummary } from "@/lib/phase3/scorecards";
 import { recordPhase3AuditEvent } from "@/lib/phase3/audit";
+import { applicationAccessPredicate, hasJobTeamTable } from "@/lib/applicationVisibility";
+import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,10 +28,18 @@ export async function POST(request: Request) {
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
   if (!CALIBRATION_V3_ENABLED) return NextResponse.json({ enabled: false, operation_status: "blocked", scorecard: null });
   try {
-    const body = await request.json();
-    const applicationId = Number(body?.application_id);
-    if (!Number.isFinite(applicationId) || applicationId <= 0) {
+    const body = await request.json().catch(() => null);
+    const applicationId = parsePositiveInt(body?.application_id);
+    if (!applicationId) {
       return NextResponse.json({ error: "application_id is required" }, { status: 400 });
+    }
+    const hasTeam = await hasJobTeamTable();
+    const appAccess = await query(
+      `SELECT 1 FROM applications a WHERE a.id = $1 AND ${applicationAccessPredicate("a", "$2", hasTeam)} LIMIT 1`,
+      [applicationId, auth.access.user_id]
+    );
+    if (!appAccess.rowCount) {
+      return NextResponse.json({ error: "Application not found" }, { status: 404 });
     }
     const created = await createInterviewScorecard({
       applicationId,

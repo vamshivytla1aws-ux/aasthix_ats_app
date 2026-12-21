@@ -5,6 +5,8 @@ import { parseResumeBuffer } from "@/lib/resumeParser";
 import { buildResumeBlobRecord } from "@/lib/resumeStorage";
 import { refreshResumeEmbeddingForCandidate } from "@/lib/candidates/refreshResumeEmbedding";
 import { persistCandidateDerivedProfile } from "@/lib/candidateDerivedProfileDb";
+import { candidateAccessPredicate } from "@/lib/dataScope";
+import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
 
@@ -12,9 +14,17 @@ export async function POST(request: Request, { params }: { params: { id: string 
   try {
     const auth = await requirePermission("candidates.manage");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
-    const candidateId = Number(params.id);
-    if (!Number.isFinite(candidateId) || candidateId <= 0) {
+    const candidateId = parsePositiveInt(params.id);
+    if (!candidateId) {
       return NextResponse.json({ error: "Invalid candidate id" }, { status: 400 });
+    }
+
+    const accessCheck = await query(
+      `SELECT id FROM candidates WHERE id = $1 AND ${candidateAccessPredicate("candidates", "$2")} LIMIT 1`,
+      [candidateId, auth.access.user_id]
+    );
+    if (!accessCheck.rowCount) {
+      return NextResponse.json({ error: "Candidate not found" }, { status: 404 });
     }
 
     const form = await request.formData();
@@ -43,6 +53,7 @@ export async function POST(request: Request, { params }: { params: { id: string 
         resume_file_type = $5,
         resume_file_size = $6,
         resume_blob = $7,
+        ai_resume_analysis = NULL,
         updated_at = NOW()
       WHERE id = $1
       RETURNING id, resume_url

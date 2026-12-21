@@ -12,6 +12,7 @@ import { REQUISITION_WORKFLOW_STEPS, normalizeRequisitionStep } from "@/lib/requ
 import SearchableSelect from "@/components/ui/SearchableSelect";
 import { listDetailHref, useListSearchParam } from "@/lib/useListSearchParam";
 import { useSearchParams } from "next/navigation";
+import { csvSafeCell } from "@/lib/security";
 
 type Job = {
   id: number;
@@ -260,7 +261,7 @@ export function JobList({
         j.location || "",
         j.status || "",
         formatDate(j.created_at),
-      ].map((v) => `"${String(v).replace(/"/g, '""')}"`);
+      ].map((v) => csvSafeCell(v));
       lines.push(row.join(","));
     }
     const csv = lines.join("\n");
