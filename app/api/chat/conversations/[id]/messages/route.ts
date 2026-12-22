@@ -5,6 +5,8 @@ import { mentionAggregateSql, reactionAggregateSql } from "@/lib/chat/v2";
 import { sanitizeChatAttachmentUrl } from "@/lib/security";
 import { publishChatEvent } from "@/lib/chat/realtimeBus";
 import { enqueueMention } from "@/lib/recruitmentIntelligence/delivery";
+import { dispatchRecruitmentQuestion } from "@/lib/recruitmentIntelligence/questionQueue";
+import { questionStatusSql } from "@/lib/recruitmentIntelligence/chatStatus";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -42,7 +44,7 @@ export async function GET(
     const parentMessageIdParam = searchParams.get("parent_message_id");
     const parentMessageId = parentMessageIdParam == null ? null : Number(parentMessageIdParam);
 
-    const qParams: (string | number)[] = [convId];
+    const qParams: (string | number)[] = [convId, access.user_id];
     let whereExtra = "";
     if (parentMessageIdParam != null) {
       if (!Number.isFinite(parentMessageId)) {
@@ -83,6 +85,7 @@ export async function GET(
          CASE WHEN m.deleted_at IS NOT NULL THEN NULL ELSE m.attachment_size END AS attachment_size,
          m.parent_message_id,
          m.delivery_state,
+         ${questionStatusSql("$2")},
          m.edited_at,
          m.edited_by,
          m.deleted_at,
@@ -214,6 +217,7 @@ export async function POST(
            m.attachment_size,
            m.parent_message_id,
            m.delivery_state,
+           ${questionStatusSql("$2")},
            m.edited_at,
            m.edited_by,
            m.deleted_at,
@@ -275,11 +279,16 @@ export async function POST(
     const userRes = await query(`SELECT full_name, email FROM users WHERE id = $1`, [access.user_id]);
     const user = userRes.rows[0] as { full_name: string; email: string };
 
-    const fullMessage = { ...msg, mentions, sender_name: user.full_name, sender_email: user.email };
+    const fullMessage = { ...msg, mentions, sender_name: user.full_name, sender_email: user.email, recruitment_question_status: undefined as "queued" | undefined };
     publishChatEvent(parentMessageId ? "thread.reply" : "message.created", convId, fullMessage as Record<string, unknown>);
 
-    if (!parentMessageId && content) {
-      await enqueueMention(convId, access, msg.id, content).catch(() => console.error("Could not queue a recruitment bot mention"));
+    if (content) {
+      try {
+        if (await enqueueMention(convId, access, msg.id, content)) {
+          fullMessage.recruitment_question_status = "queued";
+          void dispatchRecruitmentQuestion(convId).catch(() => console.warn("Recruitment Chat will use scheduled queue recovery"));
+        }
+      } catch { console.error("Could not queue a recruitment question"); }
     }
 
     return NextResponse.json({
