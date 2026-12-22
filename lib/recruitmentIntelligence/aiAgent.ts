@@ -142,7 +142,21 @@ export async function runRecruitmentAgent(input: {
           } catch {
             parsedArgs = {};
           }
-          const result = await executeAiTool(call.function.name, parsedArgs, input.context);
+          let result;
+          try {
+            result = await executeAiTool(call.function.name, parsedArgs, input.context);
+          } catch (toolError) {
+            const detail = toolError instanceof Error ? toolError.message : "Tool execution failed";
+            console.warn("Aasthix AI tool call failed", call.function.name, detail);
+            result = {
+              tool: call.function.name,
+              summary: `Tool call failed: ${detail.slice(0, 200)}. Retry with valid arguments.`,
+              total: 0,
+              rows: [],
+              truncated: false,
+              sources: [],
+            };
+          }
           for (const src of result.sources) sourcesMap.set(src.href, src);
           if (result.entityRefs) Object.assign(entityContext, result.entityRefs);
           return {

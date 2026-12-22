@@ -82,7 +82,7 @@ export async function boardAnswer(db: Sql, question: BoardQuestion, askedAt: Dat
   const label = from === to ? from : `${from} to ${to}`;
   const answer = `Aasthix AI · ATS interviews · ${label} (IST)\n${count} ${count === 1 ? "interview" : "interviews"} scheduled on the ATS board.`;
   if (!question.roster) return answer;
-  return [answer, ...rows.map(row => `${from === to ? formatAtsTime(row.interview_datetime) : new Intl.DateTimeFormat("en-IN", {timeZone:"Asia/Kolkata",dateStyle:"medium",timeStyle:"short"}).format(new Date(row.interview_datetime))} · ${clean(row.candidate)} · ${clean(row.recruiter ?? "Unassigned")} · ${clean(row.title)}`), ...(count > rows.length ? ["Showing the first 12. Open Interviews for the full schedule."] : [])].join("\n");
+  return [answer, ...rows.map(row => `${from === to ? formatAtsTime(row.interview_datetime) : new Intl.DateTimeFormat("en-IN", {timeZone:"Asia/Kolkata",dateStyle:"medium",timeStyle:"short"}).format(new Date(row.interview_datetime))} · Candidate: ${clean(row.candidate)} · Recruiter: ${clean(row.recruiter ?? "Unassigned")} · Role: ${clean(row.title)}`), ...(count > rows.length ? ["Showing the first 12. Open Interviews for the full schedule."] : [])].join("\n");
 }
 
 export const clean = (value: unknown) => String(value ?? "").replace(/[\s@]+/g, " ").trim().slice(0, 110);

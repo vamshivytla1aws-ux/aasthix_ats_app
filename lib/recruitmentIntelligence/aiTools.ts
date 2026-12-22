@@ -117,17 +117,20 @@ export function resolveIstDateRange(
 
 const cleanText = (v: unknown, max = 260) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 
+const safeLimit = (fallback: number) =>
+  z.coerce.number().finite().transform((n) => Math.max(1, Math.min(MAX_ROWS, Math.trunc(n)))).optional().nullable().catch(fallback);
+
 // ---------- Tool 1: Candidates & Screening ----------
 const candidateArgs = z.object({
   search: z.string().trim().max(120).optional().nullable(),
-  candidate_id: z.number().int().positive().optional().nullable(),
+  candidate_id: z.coerce.number().int().positive().optional().nullable(),
   skills: z.string().trim().max(120).optional().nullable(),
   location: z.string().trim().max(100).optional().nullable(),
   talent_pool: z.string().trim().max(100).optional().nullable(),
-  screening_status: z.enum(["pending", "submitted", "expired"]).optional().nullable(),
-  min_screening_score: z.number().min(0).max(100).optional().nullable(),
+  screening_status: z.enum(["pending", "submitted", "expired"]).optional().nullable().catch(null),
+  min_screening_score: z.coerce.number().transform((n) => Math.max(0, Math.min(100, n))).optional().nullable().catch(null),
   include_notes: z.boolean().optional().nullable(),
-  limit: z.number().int().min(1).max(MAX_ROWS).optional().nullable(),
+  limit: safeLimit(15),
 });
 
 async function runCandidatesTool(ctx: ToolExecutionContext, raw: unknown): Promise<ToolResult> {
@@ -351,7 +354,7 @@ const jobsClientsArgs = z.object({
   without_stage: z.enum(["Applied", "Screening", "Screening Failed", "Interview", "Selected", "Rejected"]).optional().nullable(),
   with_interviews_period: z.string().trim().max(40).optional().nullable(),
   include_renewals: z.boolean().optional().nullable(),
-  limit: z.number().int().min(1).max(MAX_ROWS).optional().nullable(),
+  limit: safeLimit(15),
 });
 
 async function runJobsClientsTool(ctx: ToolExecutionContext, raw: unknown): Promise<ToolResult> {
@@ -544,8 +547,8 @@ const pipelineArgs = z.object({
   recruiter: z.string().trim().max(100).optional().nullable(),
   unassigned_only: z.boolean().optional().nullable(),
   source: z.string().trim().max(80).optional().nullable(),
-  stale_days: z.number().int().min(1).max(180).optional().nullable(),
-  limit: z.number().int().min(1).max(MAX_ROWS).optional().nullable(),
+  stale_days: z.coerce.number().transform((n) => Math.max(1, Math.min(180, Math.trunc(n)))).optional().nullable().catch(null),
+  limit: safeLimit(15),
 });
 
 async function runPipelineTool(ctx: ToolExecutionContext, raw: unknown): Promise<ToolResult> {
@@ -688,7 +691,7 @@ const interviewsArgs = z.object({
   job_search: z.string().trim().max(120).optional().nullable(),
   recruiter: z.string().trim().max(100).optional().nullable(),
   candidate: z.string().trim().max(100).optional().nullable(),
-  limit: z.number().int().min(1).max(MAX_ROWS).optional().nullable(),
+  limit: safeLimit(20),
 });
 
 async function runInterviewsTool(ctx: ToolExecutionContext, raw: unknown): Promise<ToolResult> {
@@ -794,7 +797,7 @@ const offersAnalyticsArgs = z.object({
   date_from: z.string().trim().max(20).optional().nullable(),
   date_to: z.string().trim().max(20).optional().nullable(),
   job_search: z.string().trim().max(120).optional().nullable(),
-  limit: z.number().int().min(1).max(MAX_ROWS).optional().nullable(),
+  limit: safeLimit(15),
 });
 
 async function runOffersAnalyticsTool(ctx: ToolExecutionContext, raw: unknown): Promise<ToolResult> {
