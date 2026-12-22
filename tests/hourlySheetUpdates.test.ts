@@ -73,6 +73,7 @@ describe("Hourly Google Sheet updates (09:00-21:00 IST, Mon-Fri)", () => {
       "0126_ai_bot_and_recruiter_activity.sql",
       "0127_hourly_sheet_updates.sql",
       "0127_hourly_sheet_updates.sql", // verify idempotent re-run
+      "0128_hourly_update_group.sql",
     ]) {
       await db.exec(readFileSync(`migrations/${file}`, "utf8"));
       if (file === "0041_chat.sql") {
@@ -179,5 +180,31 @@ describe("Hourly Google Sheet updates (09:00-21:00 IST, Mon-Fri)", () => {
       action: "hourly_schedule",
       schedule: { enabled: true, startHour: 9, endHour: 21, weekdaysOnly: true, skipIfNoChange: true, sendToRecruiting: true, includeAtsDelta: true, excludedDates: ["2026-12-25"] },
     }))).status).toBe(200);
+  });
+
+  it("creates a dedicated hourly updates group and routes hourly ticks ONLY there", async () => {
+    const db = state.db!;
+    state.user = owner;
+    const res = await POST(postReq({ action: "create_hourly_group", name: "Aasthix AI Hourly Updates", memberIds: [2] }));
+    expect(res.status).toBe(200);
+    const payload = await res.json();
+    expect(payload).toMatchObject({ saved: true, name: "Aasthix AI Hourly Updates", allWorkspaceWide: false });
+    const convId = Number(payload.conversationId);
+
+    // Trigger Wed 12:00 IST with 1 new change in 11:00-12:00 IST
+    await db.query("UPDATE recruitment_sheet_source SET last_success_at='2026-12-23T06:28:00Z' WHERE id=1");
+    await db.query(
+      `INSERT INTO recruitment_sheet_changes(submission_id,changed_fields,previous_status,current_status,previous_feedback,current_feedback,detected_at)
+       VALUES (1,ARRAY['status'],'L1_CLEARED','OFFER_RELEASED','L1 cleared','Offer released','2026-12-23T06:15:00Z')`
+    );
+    const beforeMgmt = (await db.query<{ c: number }>("SELECT COUNT(*)::int AS c FROM messages WHERE conversation_id IN (1,2)")).rows[0].c;
+    expect(await runRecruitmentDelivery(new Date("2026-12-23T06:30:00Z"), false)).toMatchObject({ delivered: 1 });
+    const afterMgmt = (await db.query<{ c: number }>("SELECT COUNT(*)::int AS c FROM messages WHERE conversation_id IN (1,2)")).rows[0].c;
+    const hourlyMsgs = (await db.query<{ content: string }>("SELECT content FROM messages WHERE conversation_id=$1", [convId])).rows;
+    expect(afterMgmt).toBe(beforeMgmt);
+    expect(hourlyMsgs).toHaveLength(1);
+    expect(hourlyMsgs[0].content).toContain("Hourly Sheet update (11:00–12:00 IST)");
+    // Scoped member (Priya) is in the group, so no restricted client names leak!
+    expect(hourlyMsgs[0].content).not.toContain("Bellfast");
   });
 });

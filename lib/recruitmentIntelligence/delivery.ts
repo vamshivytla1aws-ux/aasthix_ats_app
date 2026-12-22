@@ -15,7 +15,8 @@ import { canManage, canSeeAll, canUseBot, interpret, readable, report, searchCan
 import { audit, botEnabled, synchronize, transaction, type Sql } from "./sync";
 
 export const BOT_EMAIL = "recruitment-bot@aasthix.invalid";
-export const audiences = ["management", "recruiting"] as const;
+export const audiences = ["management", "recruiting", "hourly"] as const;
+const coreAudiences = ["management", "recruiting"] as const;
 export type Audience = typeof audiences[number];
 export const slotKeys = ["morning", "pulse-1", "pulse-2", "pulse-3", "pulse-4", "eod", "weekly", "monthly"] as const;
 type SlotKey = typeof slotKeys[number];
@@ -165,6 +166,45 @@ async function loadGroupHistory(conversationId: number, requesterId: number): Pr
     void requesterId;
     return [];
   }
+}
+
+export async function createHourlyGroup(name: string, memberIds: number[], actor: AuthAccess) {
+  const cleanName = name.trim().slice(0, 100) || "Aasthix AI Hourly Updates";
+  const uniqueMembers = [...new Set([actor.user_id, ...memberIds.filter(n => Number.isSafeInteger(n) && n > 0)])];
+  return transaction(async db => {
+    await db.query("SELECT pg_advisory_xact_lock(1236944)");
+    const validUsers = await db.query("SELECT id FROM users WHERE id = ANY($1::bigint[]) AND is_active = TRUE", [uniqueMembers]);
+    if (validUsers.rowCount !== uniqueMembers.length) {
+      throw new Error("All selected members must be active ATS users.");
+    }
+    const created = await db.query(
+      "INSERT INTO conversations(name, type, created_by) VALUES ($1, 'group', $2) RETURNING id, name",
+      [cleanName, actor.user_id]
+    );
+    const conversationId = Number(created.rows[0].id);
+    for (const userId of uniqueMembers) {
+      await db.query(
+        "INSERT INTO conversation_members(conversation_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        [conversationId, userId]
+      );
+    }
+    const groupCheck = await approvedGroup(db, conversationId, "hourly");
+    if (!groupCheck) {
+      throw new Error("Every member must have chat and recruitment access.");
+    }
+    await db.query(
+      `INSERT INTO recruitment_report_targets(audience, conversation_id, approved_by, enabled)
+       VALUES ('hourly', $1, $2, TRUE)
+       ON CONFLICT (audience) DO UPDATE SET
+         conversation_id = EXCLUDED.conversation_id,
+         approved_by = EXCLUDED.approved_by,
+         enabled = TRUE,
+         approved_at = NOW()`,
+      [conversationId, actor.user_id]
+    );
+    await audit(db, actor.user_id, "target.hourly_group_created", { conversationId, name: cleanName, memberCount: uniqueMembers.length });
+    return { conversationId, name: cleanName, allWorkspaceWide: groupCheck.allWorkspaceWide };
+  });
 }
 
 export async function setTarget(audience: Audience, id: number, enabled: boolean, actor: AuthAccess) {
@@ -406,7 +446,11 @@ export async function runRecruitmentSync(now = new Date()) {
 export async function runRecruitmentDelivery(now = new Date(), includeQuestions = true) {
   if (!botEnabled() || process.env.RECRUITMENT_CHAT_DELIVERY_ENABLED !== "true") return { delivered: 0 };
   const targets = (await query("SELECT * FROM recruitment_report_targets WHERE enabled", [])).rows as Target[];
-  if (targets.length < audiences.length) return { delivered: includeQuestions ? (await runRecruitmentQuestions(now)).delivered : 0, waitingForGroupApproval: true };
+  const coreTargets = targets.filter(t => (coreAudiences as readonly string[]).includes(t.audience));
+  const hourlyTarget = targets.find(t => t.audience === "hourly");
+  if (coreTargets.length < coreAudiences.length && !hourlyTarget) {
+    return { delivered: includeQuestions ? (await runRecruitmentQuestions(now)).delivered : 0, waitingForGroupApproval: true };
+  }
   const [slots, hourly] = await Promise.all([
     query("SELECT * FROM recruitment_report_schedule", []).then(r => r.rows as Slot[]),
     loadHourlySchedule(),
@@ -434,10 +478,12 @@ export async function runRecruitmentDelivery(now = new Date(), includeQuestions 
           delta.statusChanges === 0;
         if (!shouldSkipQuiet) {
           const atsDelta = hourly.include_ats_delta ? await atsDailyDelta({ query }, indiaTime(now).day) : null;
-          for (const target of targets) {
+          // If a dedicated hourly group is enabled, send 9 AM - 9 PM updates ONLY there (keeps Management & Recruiting clean).
+          const destinations = hourlyTarget ? [hourlyTarget] : coreTargets;
+          for (const target of destinations) {
             if (target.audience === "recruiting" && slot.kind === "hourly" && !hourly.send_to_recruiting) continue;
             let allWorkspaceWide = target.audience === "management";
-            if (target.audience === "recruiting") {
+            if (target.audience !== "management") {
               const members = (await query("SELECT user_id FROM conversation_members WHERE conversation_id=$1", [Number(target.conversation_id)])).rows;
               allWorkspaceWide = members.length > 0;
               for (const m of members) {
@@ -461,10 +507,10 @@ export async function runRecruitmentDelivery(now = new Date(), includeQuestions 
         }
       }
     }
-    // Keep weekly & monthly summary slots active while superseding pulse-1..4 / morning / eod.
+    // Keep weekly & monthly summary slots active on Management / Recruiting (not the hourly group).
     for (const slot of scheduledSlots(slots, now)) {
       if (slot.slot !== "weekly" && slot.slot !== "monthly") continue;
-      for (const target of targets) {
+      for (const target of coreTargets) {
         const result = await getReport(slot.period);
         if (!result.totals || result.stale) continue;
         if (await post(target, `schedule:${target.audience}:${target.conversation_id}:${slot.key}`, groupText(result, target.audience, slot.label))) delivered++;
@@ -472,7 +518,7 @@ export async function runRecruitmentDelivery(now = new Date(), includeQuestions 
     }
   } else {
     for (const slot of scheduledSlots(slots, now)) {
-      for (const target of targets) {
+      for (const target of coreTargets) {
         const result = await getReport(slot.period);
         if (!result.totals || result.stale) continue;
         let recent: number | undefined;

@@ -6,7 +6,7 @@ import type { Source, SourceInput } from "@/lib/recruitmentIntelligence/sheet";
 import { endpoint, errorMessage, load, post } from "./ReportViews";
 
 type Id = string | number;
-type Audience = "management" | "recruiting";
+type Audience = "management" | "recruiting" | "hourly";
 type Target = { audience: Audience; conversation_id: Id; enabled: boolean };
 type Slot = { slot_key: string; local_time: string; enabled: boolean };
 type RuntimeHealth = {
@@ -183,7 +183,7 @@ function GroupSettings({ audience, target, groups, refresh }: { audience: Audien
     finally { setBusy(false); }
   }
   return <form onSubmit={action} className={section + " space-y-3"}>
-    <h3 className="font-semibold">{audience === "management" ? "Management group" : "Recruiting group"}</h3>
+    <h3 className="font-semibold">{audience === "management" ? "Management group" : audience === "hourly" ? "Hourly updates group (dedicated)" : "Recruiting group"}</h3>
     <Field name="Destination"><select className={field} value={group} required onChange={e => { setGroup(e.target.value); setApproved(false); }}>
       <option value="">Choose a Chat group</option>{groups.map(group => <option key={group.id} value={group.id}>{group.name || "Unnamed Chat group"} · #{group.id}</option>)}
     </select></Field>
@@ -325,6 +325,62 @@ function DailyActivityPanel({ source }: { source: Source | null }) {
 
 const hourLabel = (h: number) => `${h === 0 ? 12 : h > 12 ? h - 12 : h}:00 ${h >= 12 ? "PM" : "AM"}`;
 
+function HourlyGroupCreator({ users, existingTarget, refresh }: { users: Admin["recruiters"]; existingTarget?: Target; refresh: () => void }) {
+  const [name, setName] = useState("Aasthix AI Hourly Updates");
+  const [selected, setSelected] = useState<number[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+
+  function toggle(id: number) {
+    setSelected(curr => (curr.includes(id) ? curr.filter(x => x !== id) : [...curr, id]));
+  }
+
+  async function create() {
+    setBusy(true); setMsg("");
+    try {
+      const res = await post<{ conversationId: number; name: string }>({ action: "create_hourly_group", name, memberIds: selected });
+      setMsg(`Created "${res.name}" (#${res.conversationId}) and linked it for 9 AM – 9 PM hourly updates.`);
+      refresh();
+    } catch (e) {
+      setMsg(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className={section + " space-y-3"}>
+    <div className="flex flex-wrap items-start justify-between gap-2">
+      <div>
+        <h3 className="font-semibold">Create dedicated hourly updates group</h3>
+        <p className="text-xs opacity-75">
+          {existingTarget?.enabled
+            ? `Currently linked to Chat group #${existingTarget.conversation_id}. Creating a new group replaces it as the hourly destination.`
+            : "Creates a brand-new Chat group and routes 9 AM – 9 PM Mon–Fri hourly Sheet updates ONLY there (keeping Management & Recruiting quiet)."}
+        </p>
+      </div>
+    </div>
+    <Field name="Group name">
+      <input className={field} value={name} maxLength={100} onChange={e => setName(e.target.value)} />
+    </Field>
+    <div className="max-h-36 overflow-y-auto rounded-lg border border-current/15 p-2 text-xs space-y-1">
+      <p className="font-medium opacity-75">Select members to add (you are added automatically):</p>
+      {users.filter(u => u.email !== "recruitment-bot@aasthix.invalid").map(u => {
+        const uid = Number(u.id);
+        return <label key={uid} className="flex items-center gap-2">
+          <input type="checkbox" checked={selected.includes(uid)} onChange={() => toggle(uid)} />
+          <span>{u.full_name} · {u.email}</span>
+        </label>;
+      })}
+    </div>
+    <div className="flex flex-wrap items-center gap-2">
+      <button type="button" className={button} disabled={busy || name.trim().length < 2} onClick={() => void create()}>
+        {busy ? "Creating…" : "Create hourly updates group"}
+      </button>
+      {msg && <span role="status" className="text-xs">{msg}</span>}
+    </div>
+  </section>;
+}
+
 function HourlyScheduleCard({ config, nextRun, refresh }: { config?: HourlyScheduleConfig; nextRun?: string; refresh: () => void }) {
   const [enabled, setEnabled] = useState(config?.enabled ?? true);
   const [startHour, setStartHour] = useState(config?.start_hour ?? 9);
@@ -425,10 +481,11 @@ export default function RecruitmentAdmin() {
     <section className="space-y-3">
       <h2 className="text-lg font-semibold">Chat report destinations</h2>
       <p className="text-sm opacity-75">Server delivery is {data.deliverySwitch ? "enabled" : "off"}. Scheduled times are in IST.</p>
-      <div className="grid gap-3 lg:grid-cols-2">
-        {(["management", "recruiting"] as const).map(audience => <GroupSettings key={audience} audience={audience}
+      <div className="grid gap-3 lg:grid-cols-3">
+        {(["management", "recruiting", "hourly"] as const).map(audience => <GroupSettings key={audience} audience={audience}
           target={data.targets.find(target => target.audience === audience)} groups={data.groups} refresh={refresh}/>)}
       </div>
+      <HourlyGroupCreator users={data.recruiters} existingTarget={data.targets.find(target => target.audience === "hourly")} refresh={refresh}/>
       <HourlyScheduleCard config={data.hourlySchedule} nextRun={data.nextHourlyRun} refresh={refresh}/>
       <details className={section}><summary className="cursor-pointer font-semibold">Legacy / weekly / monthly schedule</summary>
         <div className="mt-2">{data.schedule.map(slot => <ScheduleRow key={slot.slot_key} slot={slot} refresh={refresh}/>)}</div>

@@ -6,7 +6,7 @@ import { query } from "@/lib/db";
 import { getAuthAccess } from "@/lib/rbac";
 import { acknowledgeAlert, listAlerts, refreshAlerts } from "@/lib/recruitmentIntelligence/alerts";
 import { aiAgentEnabled, runRecruitmentAgent, type ConversationTurn } from "@/lib/recruitmentIntelligence/aiAgent";
-import { audiences, groupText, setTarget, slotKeys, slotTitle } from "@/lib/recruitmentIntelligence/delivery";
+import { audiences, createHourlyGroup, groupText, setTarget, slotKeys, slotTitle } from "@/lib/recruitmentIntelligence/delivery";
 import { atsDailyDelta, formatHourlyGroupText, hourlyScheduleSchema, hourlyWindowDelta, loadHourlySchedule, nextHourlyRunLabel } from "@/lib/recruitmentIntelligence/hourlySchedule";
 import { indiaTime, statuses, validDay } from "@/lib/recruitmentIntelligence/domain";
 import { canManage, canSeeAll, canUseBot, freshness, interpret, kinds, periods, report, searchCandidate, viewFor, type Kind, type Period, type Report, type ReportFilters } from "@/lib/recruitmentIntelligence/report";
@@ -37,7 +37,8 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("preview_target"), audience: z.enum(audiences), slot: z.enum(slotKeys).default("eod") }),
   z.object({ action: z.literal("schedule"), slot: z.enum(slotKeys), localTime: z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/), enabled: z.boolean() }),
   z.object({ action: z.literal("hourly_schedule"), schedule: hourlyScheduleSchema }),
-  z.object({ action: z.literal("preview_hourly"), audience: z.enum(audiences).default("management"), includeAtsDelta: z.boolean().default(false) }),
+  z.object({ action: z.literal("create_hourly_group"), name: z.string().trim().min(2).max(100).default("Aasthix AI Hourly Updates"), memberIds: z.array(id).max(100).default([]) }),
+  z.object({ action: z.literal("preview_hourly"), audience: z.enum(audiences).default("hourly"), includeAtsDelta: z.boolean().default(false) }),
 ]);
 
 function reportRows(result: Report) {
@@ -289,6 +290,10 @@ export async function POST(request: Request) {
           await audit(db, access.user_id, "schedule.hourly_saved", s);
         });
         return json({ saved: true });
+      }
+      case "create_hourly_group": {
+        const created = await createHourlyGroup(body.name, body.memberIds, access);
+        return json({ saved: true, ...created });
       }
       case "preview_hourly": {
         const now = new Date();
