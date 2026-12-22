@@ -4,6 +4,7 @@ import { requirePermission } from "@/lib/rbac";
 import { mentionAggregateSql, reactionAggregateSql } from "@/lib/chat/v2";
 import { sanitizeChatAttachmentUrl } from "@/lib/security";
 import { publishChatEvent } from "@/lib/chat/realtimeBus";
+import { enqueueMention } from "@/lib/recruitmentIntelligence/delivery";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -276,6 +277,10 @@ export async function POST(
 
     const fullMessage = { ...msg, mentions, sender_name: user.full_name, sender_email: user.email };
     publishChatEvent(parentMessageId ? "thread.reply" : "message.created", convId, fullMessage as Record<string, unknown>);
+
+    if (!parentMessageId && content) {
+      await enqueueMention(convId, access, msg.id, content).catch(() => console.error("Could not queue a recruitment bot mention"));
+    }
 
     return NextResponse.json({
       message: fullMessage,

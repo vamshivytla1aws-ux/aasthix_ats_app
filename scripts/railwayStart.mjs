@@ -68,7 +68,7 @@ async function startWeb() {
 }
 
 async function startWorker() {
-  const script = roleHint.includes('ai-interview') ? 'worker:ai-interview' : 'worker:ai-match';
+  const script = roleHint.includes('recruitment') ? 'worker:recruitment' : roleHint.includes('ai-interview') ? 'worker:ai-interview' : 'worker:ai-match';
   await run('npm', ['run', script]);
 }
 

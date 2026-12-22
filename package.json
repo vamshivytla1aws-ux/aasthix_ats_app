@@ -18,6 +18,7 @@
     "client-renewal-emails": "tsx scripts/clientRenewalEmails.ts",
     "client-renewal-emails-once": "tsx scripts/clientRenewalEmails.ts --once",
     "set-user-password": "node scripts/setUserPassword.mjs",
+    "worker:recruitment": "tsx scripts/recruitmentWorker.ts",
     "worker:ai-match": "tsx lib/queue/worker.ts",
     "worker:ai-interview": "tsx lib/aiInterviews/worker.ts",
     "test": "vitest run",

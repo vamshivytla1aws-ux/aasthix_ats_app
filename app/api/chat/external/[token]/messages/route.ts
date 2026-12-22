@@ -42,7 +42,7 @@ export async function GET(request: Request, { params }: { params: { token: strin
            m.attachment_type, m.attachment_url, m.attachment_name, m.attachment_size
     FROM messages m
     JOIN users u ON u.id = m.sender_id
-    WHERE m.conversation_id = $1
+    WHERE m.conversation_id = $1 AND u.email <> 'recruitment-bot@aasthix.invalid'
     ORDER BY m.created_at DESC
     LIMIT $2
     `,
