@@ -193,9 +193,14 @@ export async function searchCandidate(access: AuthAccess, input: string, {
     ($3::text IS NOT NULL AND email_key=$3) OR ($4::text IS NOT NULL AND phone_key=$4)
     OR ($5::text IS NOT NULL AND ${exactName ? "lower(regexp_replace(trim(candidate),'[[:space:]]+',' ','g'))=lower($5)" : "strpos(lower(candidate),lower($5))>0"})
     OR ($6::text IS NOT NULL AND source_no=$6)
+    OR ($7::bigint IS NOT NULL AND linked_application.candidate_id=$7)
   )`;
-  const sheet = await db.query(`SELECT id,source_no,candidate,client,role,submitted_on::text,feedback,status,notice_days,missing_since,last_status
+  const sheet = await db.query(`SELECT s.id,s.source_no,s.candidate,s.client,s.role,s.submitted_on::text,s.feedback,s.status,
+    s.notice_days,s.next_action,s.missing_since,last_status,
+    CASE WHEN ${atsPredicate("linked_application")} THEN link.application_id END AS linked_application_id
     FROM recruitment_sheet_submissions s
+    LEFT JOIN recruitment_submission_links link ON link.submission_id=s.id
+    LEFT JOIN applications linked_application ON linked_application.id=link.application_id
     LEFT JOIN LATERAL (SELECT jsonb_agg(h) AS last_status FROM (
       SELECT detected_at,previous_status,current_status,previous_feedback,current_feedback FROM recruitment_sheet_changes
       WHERE submission_id=s.id ORDER BY id DESC LIMIT 15) h) hist ON TRUE
@@ -203,9 +208,9 @@ export async function searchCandidate(access: AuthAccess, input: string, {
         SELECT 1 FROM recruitment_submission_links links JOIN applications a ON a.id=links.application_id
         WHERE links.submission_id=s.id AND ${atsPredicate("a")}
       )) AND ${sheetMatch}
-    ORDER BY submitted_on DESC,id DESC LIMIT 30`,
+    ORDER BY s.submitted_on DESC,s.id DESC LIMIT 30`,
   [canSeeAll(access), access.user_id, email ? identityKey(`email:${email}`) : null, phoneLookup ? identityKey(`phone:${phone}`) : null,
-    name, sheetId ?? (/^\d{1,7}$/.test(term) ? term : null)]);
+    name, sheetId ?? (/^\d{1,7}$/.test(term) ? term : null), atsId]);
   const ats = await db.query(`SELECT c.id,c.full_name,c.skills,c.location,
     ${candidateAccessPredicate("c","$2")} AS can_open_profile,
     COALESCE(jsonb_agg(jsonb_build_object('id',a.id,'client',j.company,'role',j.title,'stage',COALESCE(a.stage,a.status),
