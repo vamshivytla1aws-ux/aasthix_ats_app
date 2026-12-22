@@ -7,7 +7,8 @@ import { getAuthAccess } from "@/lib/rbac";
 import { acknowledgeAlert, listAlerts, refreshAlerts } from "@/lib/recruitmentIntelligence/alerts";
 import { aiAgentEnabled, runRecruitmentAgent, type ConversationTurn } from "@/lib/recruitmentIntelligence/aiAgent";
 import { audiences, groupText, setTarget, slotKeys, slotTitle } from "@/lib/recruitmentIntelligence/delivery";
-import { statuses, validDay } from "@/lib/recruitmentIntelligence/domain";
+import { atsDailyDelta, formatHourlyGroupText, hourlyScheduleSchema, hourlyWindowDelta, loadHourlySchedule, nextHourlyRunLabel } from "@/lib/recruitmentIntelligence/hourlySchedule";
+import { indiaTime, statuses, validDay } from "@/lib/recruitmentIntelligence/domain";
 import { canManage, canSeeAll, canUseBot, freshness, interpret, kinds, periods, report, searchCandidate, viewFor, type Kind, type Period, type Report, type ReportFilters } from "@/lib/recruitmentIntelligence/report";
 import { candidateStatusTerm, stripBotMention } from "@/lib/recruitmentIntelligence/question";
 import { boardAnswer, isRosterFollowUp } from "@/lib/recruitmentIntelligence/board";
@@ -35,6 +36,8 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("target"), audience: z.enum(audiences), conversationId: id, enabled: z.boolean(), approved: z.boolean().optional() }),
   z.object({ action: z.literal("preview_target"), audience: z.enum(audiences), slot: z.enum(slotKeys).default("eod") }),
   z.object({ action: z.literal("schedule"), slot: z.enum(slotKeys), localTime: z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/), enabled: z.boolean() }),
+  z.object({ action: z.literal("hourly_schedule"), schedule: hourlyScheduleSchema }),
+  z.object({ action: z.literal("preview_hourly"), audience: z.enum(audiences).default("management"), includeAtsDelta: z.boolean().default(false) }),
 ]);
 
 function reportRows(result: Report) {
@@ -116,12 +119,13 @@ export async function GET(request: Request) {
   }
   if (params.get("view") === "admin") {
     if (!canManage(access)) return json({ error: "Workspace owner or admin access is required." }, 403);
-    const [source, sync, issues, targets, schedule, groups, recruiters, reviews, deliveries, trail, queueStats] = await Promise.all([
+    const [source, sync, issues, targets, schedule, hourlySchedule, groups, recruiters, reviews, deliveries, trail, queueStats] = await Promise.all([
       readSource(),
       query("SELECT * FROM recruitment_sheet_sync_runs ORDER BY id DESC LIMIT 20", []),
       query("SELECT * FROM recruitment_sheet_issues WHERE resolved_at IS NULL ORDER BY acknowledged_at NULLS FIRST,last_seen_at DESC LIMIT 100", []),
       query("SELECT * FROM recruitment_report_targets", []),
       query("SELECT * FROM recruitment_report_schedule ORDER BY local_time,slot_key", []),
+      loadHourlySchedule(),
       query("SELECT id,name FROM conversations WHERE type='group' ORDER BY name LIMIT 300", []),
       query("SELECT id,full_name,email FROM users WHERE is_active=TRUE ORDER BY full_name LIMIT 500", []),
       query("SELECT id,source_no,candidate,client,feedback,status_origin,suggested_status FROM recruitment_sheet_submissions WHERE status='REVIEW_REQUIRED' ORDER BY updated_at DESC LIMIT 50", []),
@@ -139,7 +143,8 @@ export async function GET(request: Request) {
     const stats = queueStats.rows[0] ?? {};
     return json({
       source, ...freshness(source, new Date()), sync: sync.rows, issues: issues.rows, targets: targets.rows,
-      schedule: schedule.rows, groups: groups.rows, recruiters: recruiters.rows, reviews: reviews.rows,
+      schedule: schedule.rows, hourlySchedule, nextHourlyRun: nextHourlyRunLabel(hourlySchedule, new Date()),
+      groups: groups.rows, recruiters: recruiters.rows, reviews: reviews.rows,
       deliveries: deliveries.rows, trail: trail.rows,
       deliverySwitch: process.env.RECRUITMENT_CHAT_DELIVERY_ENABLED === "true",
       serviceAccountEmail: process.env.RECRUITMENT_GOOGLE_CLIENT_EMAIL?.trim() || null,
@@ -263,6 +268,51 @@ export async function POST(request: Request) {
           await audit(db, access.user_id, "schedule.saved", { slot: body.slot, time: body.localTime, enabled: body.enabled });
         });
         return json({ saved: true });
+      case "hourly_schedule": {
+        const s = body.schedule;
+        await transaction(async db => {
+          await db.query(
+            `INSERT INTO recruitment_hourly_schedule
+             (id, enabled, start_hour, end_hour, weekdays_only, skip_if_no_change, send_to_recruiting, include_ats_delta, excluded_dates, updated_by, updated_at)
+             VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8::text[], $9, NOW())
+             ON CONFLICT (id) DO UPDATE SET
+               enabled=EXCLUDED.enabled, start_hour=EXCLUDED.start_hour, end_hour=EXCLUDED.end_hour,
+               weekdays_only=EXCLUDED.weekdays_only, skip_if_no_change=EXCLUDED.skip_if_no_change,
+               send_to_recruiting=EXCLUDED.send_to_recruiting, include_ats_delta=EXCLUDED.include_ats_delta,
+               excluded_dates=EXCLUDED.excluded_dates, updated_by=EXCLUDED.updated_by, updated_at=NOW()`,
+            [s.enabled, s.startHour, s.endHour, s.weekdaysOnly, s.skipIfNoChange, s.sendToRecruiting, s.includeAtsDelta, s.excludedDates, access.user_id]
+          );
+          if (s.enabled) {
+            await db.query("UPDATE recruitment_report_schedule SET enabled=FALSE WHERE slot_key IN ('pulse-1','pulse-2','pulse-3','pulse-4')");
+            await db.query("UPDATE recruitment_report_schedule SET local_time=$1 WHERE slot_key='eod'", [`${String(s.endHour).padStart(2, "0")}:00`]);
+          }
+          await audit(db, access.user_id, "schedule.hourly_saved", s);
+        });
+        return json({ saved: true });
+      }
+      case "preview_hourly": {
+        const now = new Date();
+        const { day, time } = indiaTime(now);
+        const h = Number(time.slice(0, 2));
+        const pad = (n: number) => String(n).padStart(2, "0");
+        const prev = h > 0 ? pad(h - 1) : "00";
+        const curr = pad(h);
+        const windowLabel = `Hourly Sheet update (${prev}:00–${curr}:00 IST)`;
+        const [result, delta, ats] = await Promise.all([
+          report(viewFor(access), "today", now),
+          hourlyWindowDelta({ query }, `${day}T${prev}:00:00+05:30`, `${day}T${curr}:00:00+05:30`, windowLabel),
+          body.includeAtsDelta ? atsDailyDelta({ query }, day) : Promise.resolve(null),
+        ]);
+        const message = formatHourlyGroupText({
+          result,
+          audience: body.audience,
+          slot: { key: `${day}:hourly:${curr}`, kind: "hourly", hour: h, label: windowLabel, windowFrom: null, windowTo: null },
+          allMembersWorkspaceWide: body.audience === "management",
+          delta,
+          atsDelta: ats,
+        });
+        return json({ message });
+      }
       case "candidate": {
         const result = await searchCandidate(access, body.term);
         await audit({ query }, access.user_id, "candidate.searched", { sheetMatches: result.sheet.length, atsMatches: result.ats.length });
