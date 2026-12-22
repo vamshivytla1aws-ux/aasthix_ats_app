@@ -159,6 +159,22 @@ async function runCandidatesTool(ctx: ToolExecutionContext, raw: unknown): Promi
     params.push(`%${args.location}%`);
     where.push(`COALESCE(c.location,'') ILIKE $${params.length}`);
   }
+  if (args.screening_status || args.min_screening_score != null) {
+    const scConds: string[] = ["st.candidate_id = c.id"];
+    if (args.screening_status) {
+      params.push(args.screening_status);
+      scConds.push(`st.status = $${params.length}::text`);
+    }
+    if (args.min_screening_score != null) {
+      params.push(args.min_screening_score);
+      scConds.push(`st.score >= $${params.length}::numeric`);
+    }
+    where.push(`EXISTS (SELECT 1 FROM screening_tests st WHERE ${scConds.join(" AND ")})`);
+  }
+  if (args.talent_pool) {
+    params.push(`%${args.talent_pool}%`);
+    where.push(`EXISTS (SELECT 1 FROM talent_pool_members tpm JOIN talent_pools tp ON tp.id = tpm.pool_id WHERE tpm.candidate_id = c.id AND tp.name ILIKE $${params.length})`);
+  }
   params.push(limit);
   const limitParam = `$${params.length}`;
 
@@ -294,7 +310,7 @@ async function runCandidatesTool(ctx: ToolExecutionContext, raw: unknown): Promi
     }
   }
 
-  let rows = res.rows.map((r) => {
+  const rows = res.rows.map((r) => {
     const cid = Number(r.id);
     const out: Record<string, unknown> = {
       candidate_id: cid,
@@ -316,14 +332,6 @@ async function runCandidatesTool(ctx: ToolExecutionContext, raw: unknown): Promi
     if (sh?.length) out.sheet_records = sh;
     return out;
   });
-
-  if (args.talent_pool) {
-    const q = args.talent_pool.toLowerCase();
-    rows = rows.filter((r) => Array.isArray(r.talent_pools) && r.talent_pools.some((p) => String(p).toLowerCase().includes(q)));
-  }
-  if (args.screening_status || args.min_screening_score != null) {
-    rows = rows.filter((r) => Array.isArray(r.screening_tests) && r.screening_tests.length > 0);
-  }
 
   const total = Number(res.rows[0]?.total ?? rows.length);
   const sources: ToolSource[] = [{ label: "Candidates", href: "/candidates" }];
@@ -367,25 +375,32 @@ async function runJobsClientsTool(ctx: ToolExecutionContext, raw: unknown): Prom
   const limit = Math.min(args.limit ?? 15, MAX_ROWS);
 
   if (args.view === "clients") {
-    const res = await safeQuery(
+    const vendorRes = await safeQuery(
       ctx.db,
       `SELECT v.id, v.name, v.email, v.phone, v.website_url,
               v.agreement_start_date::text, v.agreement_end_date::text, v.renewal_notice_days,
-              (SELECT COUNT(*)::int FROM jobs j WHERE j.vendor_id = v.id AND lower(j.status) = 'open') AS open_jobs,
-              (SELECT COUNT(*)::int FROM jobs j WHERE j.vendor_id = v.id) AS total_jobs,
-              COUNT(*) OVER()::int AS total
+              (SELECT COUNT(*)::int FROM jobs j WHERE (j.vendor_id = v.id OR lower(trim(j.company)) = lower(trim(v.name))) AND lower(j.status) = 'open') AS open_jobs,
+              (SELECT COUNT(*)::int FROM jobs j WHERE (j.vendor_id = v.id OR lower(trim(j.company)) = lower(trim(v.name)))) AS total_jobs
        FROM vendors v
        WHERE ($1::boolean OR v.created_by_user_id = $2::bigint
-              OR EXISTS (SELECT 1 FROM jobs j WHERE j.vendor_id = v.id AND ${jobAccessPredicate("j", "$2")}))
+              OR EXISTS (SELECT 1 FROM jobs j WHERE (j.vendor_id = v.id OR lower(trim(j.company)) = lower(trim(v.name))) AND ${jobAccessPredicate("j", "$2")}))
          AND ($3::text IS NULL OR v.name ILIKE $3 OR COALESCE(v.notes,'') ILIKE $3)
-       ORDER BY open_jobs DESC, v.name ASC
-       LIMIT $4`,
-      [all, userId, args.search ? `%${args.search}%` : null, limit]
+       ORDER BY open_jobs DESC, v.name ASC`,
+      [all, userId, args.search ? `%${args.search}%` : null]
     );
-    if (res.missing) {
-      return { tool: "query_jobs_requisitions_clients", summary: "Client directory table is not configured in this environment.", total: 0, rows: [], truncated: false, sources: [{ label: "Jobs", href: "/jobs" }] };
-    }
-    const clientIds = res.rows.map((r) => Number(r.id));
+    const jobClientsRes = await safeQuery(
+      ctx.db,
+      `SELECT COALESCE(NULLIF(trim(j.company), ''), 'Unspecified') AS name,
+              COUNT(*) FILTER (WHERE lower(j.status) = 'open')::int AS open_jobs,
+              COUNT(*)::int AS total_jobs
+       FROM jobs j
+       WHERE ($1::boolean OR ${jobAccessPredicate("j", "$2")})
+         AND ($3::text IS NULL OR j.company ILIKE $3)
+       GROUP BY 1
+       ORDER BY open_jobs DESC, name ASC`,
+      [all, userId, args.search ? `%${args.search}%` : null]
+    );
+    const clientIds = vendorRes.rows.map((r) => Number(r.id));
     const spocs = new Map<number, Record<string, unknown>[]>();
     const renewals = new Map<number, string>();
     if (clientIds.length) {
@@ -411,12 +426,11 @@ async function runJobsClientsTool(ctx: ToolExecutionContext, raw: unknown): Prom
         }
       }
     }
-    const total = Number(res.rows[0]?.total ?? 0);
-    return {
-      tool: "query_jobs_requisitions_clients",
-      summary: `Found ${total} client${total === 1 ? "" : "s"} (showing ${res.rows.length}).`,
-      total,
-      rows: res.rows.map((r) => ({
+    const merged = new Map<string, Record<string, unknown>>();
+    for (const r of vendorRes.rows) {
+      const key = String(r.name ?? "").trim().toLowerCase();
+      if (!key) continue;
+      merged.set(key, {
         client_id: Number(r.id),
         name: r.name,
         open_jobs: Number(r.open_jobs ?? 0),
@@ -424,9 +438,32 @@ async function runJobsClientsTool(ctx: ToolExecutionContext, raw: unknown): Prom
         agreement_end_date: r.agreement_end_date ?? null,
         spocs: spocs.get(Number(r.id)) ?? [],
         ...(renewals.has(Number(r.id)) ? { renewal_alert: renewals.get(Number(r.id)) } : {}),
-      })),
-      truncated: total > res.rows.length,
-      sources: [{ label: "Clients", href: "/clients" }],
+      });
+    }
+    for (const j of jobClientsRes.rows) {
+      const key = String(j.name ?? "").trim().toLowerCase();
+      if (!key || merged.has(key)) continue;
+      merged.set(key, {
+        client_id: null,
+        name: j.name,
+        open_jobs: Number(j.open_jobs ?? 0),
+        total_jobs: Number(j.total_jobs ?? 0),
+        agreement_end_date: null,
+        spocs: [],
+        source: "jobs.company",
+      });
+    }
+    const allClients = [...merged.values()].sort(
+      (a, b) => Number(b.open_jobs ?? 0) - Number(a.open_jobs ?? 0) || String(a.name).localeCompare(String(b.name))
+    );
+    const sliced = allClients.slice(0, limit);
+    return {
+      tool: "query_jobs_requisitions_clients",
+      summary: `Found ${allClients.length} client${allClients.length === 1 ? "" : "s"} (${allClients.filter(c => Number(c.open_jobs) > 0).length} with open roles; showing ${sliced.length}).`,
+      total: allClients.length,
+      rows: sliced,
+      truncated: allClients.length > sliced.length,
+      sources: [{ label: "Clients", href: "/clients" }, { label: "Jobs", href: "/jobs" }],
       entityRefs: { client_ids: clientIds.slice(0, 10) },
     };
   }
@@ -478,6 +515,7 @@ async function runJobsClientsTool(ctx: ToolExecutionContext, raw: unknown): Prom
   const res = await safeQuery(
     ctx.db,
     `SELECT j.id, j.title, j.company, j.location, j.status,
+            owner.full_name AS owner_name,
             to_jsonb(j)->>'employment_type' AS employment_type,
             to_jsonb(j)->>'experience_requirement' AS experience_requirement,
             (to_jsonb(j)->>'open_positions')::int AS open_positions,
@@ -486,6 +524,7 @@ async function runJobsClientsTool(ctx: ToolExecutionContext, raw: unknown): Prom
             (SELECT COUNT(*)::int FROM applications a WHERE a.job_id = j.id AND COALESCE(a.stage, a.status) = 'Interview') AS interview_count,
             COUNT(*) OVER()::int AS total
      FROM jobs j
+     LEFT JOIN users owner ON owner.id = j.created_by_user_id
      WHERE ($1::boolean OR ${jobAccessPredicate("j", "$2")})
        AND ($3::text IS NULL OR j.title ILIKE $3 OR j.company ILIKE $3)
        AND ($4::text IS NULL OR lower(j.status) = lower($4))
@@ -504,14 +543,41 @@ async function runJobsClientsTool(ctx: ToolExecutionContext, raw: unknown): Prom
 
   const jobIds = res.rows.map((r) => Number(r.id));
   const riskByJob = new Map<number, Record<string, unknown>>();
+  const recruitersByJob = new Map<number, string[]>();
+  const teamByJob = new Map<number, string[]>();
   if (jobIds.length) {
-    const risks = await safeQuery(
-      ctx.db,
-      `SELECT job_id, risk_type, risk_score, confidence_band FROM job_risk_insights WHERE job_id = ANY($1::bigint[]) ORDER BY risk_score DESC`,
-      [jobIds]
-    );
+    const [risks, recs, team] = await Promise.all([
+      safeQuery(
+        ctx.db,
+        `SELECT job_id, risk_type, risk_score, confidence_band FROM job_risk_insights WHERE job_id = ANY($1::bigint[]) ORDER BY risk_score DESC`,
+        [jobIds]
+      ),
+      safeQuery(
+        ctx.db,
+        `SELECT a.job_id, u.full_name FROM applications a JOIN users u ON u.id = a.assigned_recruiter_user_id
+         WHERE a.job_id = ANY($1::bigint[]) GROUP BY a.job_id, u.full_name ORDER BY COUNT(*) DESC`,
+        [jobIds]
+      ),
+      safeQuery(
+        ctx.db,
+        `SELECT jt.job_id, u.full_name FROM job_team jt JOIN users u ON u.id = jt.user_id WHERE jt.job_id = ANY($1::bigint[])`,
+        [jobIds]
+      ),
+    ]);
     for (const rk of risks.rows) {
       if (!riskByJob.has(Number(rk.job_id))) riskByJob.set(Number(rk.job_id), { risk_type: rk.risk_type, risk_score: rk.risk_score, confidence_band: rk.confidence_band });
+    }
+    for (const rc of recs.rows) {
+      const k = Number(rc.job_id);
+      const list = recruitersByJob.get(k) ?? [];
+      if (list.length < 4) list.push(String(rc.full_name));
+      recruitersByJob.set(k, list);
+    }
+    for (const tm of team.rows) {
+      const k = Number(tm.job_id);
+      const list = teamByJob.get(k) ?? [];
+      if (list.length < 4) list.push(String(tm.full_name));
+      teamByJob.set(k, list);
     }
   }
 
@@ -526,6 +592,9 @@ async function runJobsClientsTool(ctx: ToolExecutionContext, raw: unknown): Prom
       company: r.company,
       location: r.location,
       status: r.status,
+      owner: r.owner_name ?? "Unassigned",
+      team: teamByJob.get(Number(r.id)) ?? [],
+      recruiters: recruitersByJob.get(Number(r.id)) ?? [],
       employment_type: r.employment_type ?? null,
       open_positions: r.open_positions ?? null,
       total_applications: Number(r.total_applications ?? 0),
