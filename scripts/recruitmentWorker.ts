@@ -1,6 +1,7 @@
 import { Queue, Worker } from "bullmq";
 import { getBullConnection } from "../lib/queue/connection";
 import { runRecruitmentDelivery, runRecruitmentQuestions, runRecruitmentSync } from "../lib/recruitmentIntelligence/delivery";
+import { runDueChatReminders } from "../lib/chat/reminders";
 import { recruitmentQuestionQueue } from "../lib/recruitmentIntelligence/questionQueue";
 
 async function start() {
@@ -10,6 +11,7 @@ async function start() {
   const jobs: { name: string; run: (data?: {conversationId?: number}) => Promise<Record<string, unknown>> }[] = [
     { name: "recruitment-sync", run: () => runRecruitmentSync() },
     { name: "recruitment-reports", run: () => runRecruitmentDelivery(new Date(),false) },
+    { name: "chat-reminders", run: () => runDueChatReminders(new Date()) },
     { name: recruitmentQuestionQueue, run: data => runRecruitmentQuestions(new Date(), data?.conversationId) },
   ];
   const queues = jobs.map(({ name }) => new Queue(name, { connection }));
