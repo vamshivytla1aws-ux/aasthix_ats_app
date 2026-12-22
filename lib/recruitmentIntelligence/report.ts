@@ -4,7 +4,12 @@ import { candidateAccessPredicate } from "../dataScope";
 import { identityKey, indiaTime, normalizeEmail, normalizePhone, offsetDay } from "./domain";
 import { readSource, type Sql } from "./sync";
 
-export const canManage = (access: AuthAccess) => access.role === "workspace_owner" && access.permissions["candidates.view"];
+export const canManage = (access: AuthAccess) => Boolean(
+  access.permissions["candidates.view"] && (
+    access.role === "workspace_owner" ||
+    (access.role === "admin" && access.access_scope === "all" && access.permissions["analytics.view"])
+  )
+);
 export const canSeeAll = (access: AuthAccess) => Boolean(access.permissions["candidates.view"] &&
   (access.role === "workspace_owner" || (access.role === "admin" || access.role === "hiring_manager" || access.role === "hr")
     && access.access_scope === "all" && access.permissions["analytics.view"]));

@@ -9,9 +9,38 @@ type Id = string | number;
 type Audience = "management" | "recruiting";
 type Target = { audience: Audience; conversation_id: Id; enabled: boolean };
 type Slot = { slot_key: string; local_time: string; enabled: boolean };
+type RuntimeHealth = {
+  botEnabled: boolean;
+  deliveryEnabled: boolean;
+  chatAiEnabled: boolean;
+  hasOpenAiKey: boolean;
+  hasRedis: boolean;
+  inlineFallback: boolean;
+  googleConfigured: boolean;
+  googleWriteEnabled: boolean;
+  model: string;
+  queuedMentions: number;
+  stuckMentions: number;
+  failedMentions24h: number;
+};
+type DailyActivityPayload = {
+  from: string;
+  to: string;
+  rows: Array<{
+    user_id: number; recruiter: string; email: string;
+    candidates_added: number; submissions: number; stage_moves: number;
+    screening_sent: number; interviews_scheduled: number; interviews_completed: number;
+    selected: number; emails_sent: number;
+  }>;
+  totals: Record<string, number>;
+  feedbackDropdowns: string[];
+  googleWriteEnabled: boolean;
+};
 type Admin = {
   source: Source | null;
   deliverySwitch: boolean;
+  serviceAccountEmail?: string | null;
+  runtime?: RuntimeHealth;
   sync: { id: Id; started_at: string; ok: boolean | null; error: string | null; counts: Record<string, number> }[];
   issues: { issue_key: string; issue_type: string; source_no: string | null; row_hint: number | null; acknowledged_at: string | null }[];
   targets: Target[];
@@ -181,6 +210,107 @@ function ScheduleRow({ slot, refresh }: { slot: Slot; refresh: () => void }) {
   </form>;
 }
 
+function RuntimeHealthStrip({ runtime, serviceAccountEmail }: { runtime?: RuntimeHealth; serviceAccountEmail?: string | null }) {
+  if (!runtime) return null;
+  const items: Array<[string, boolean, string]> = [
+    ["Bot flag", runtime.botEnabled, runtime.botEnabled ? "ON" : "OFF"],
+    ["Chat delivery", runtime.deliveryEnabled, runtime.deliveryEnabled ? "ON" : "OFF"],
+    ["AI tool agent", runtime.chatAiEnabled && runtime.hasOpenAiKey, runtime.chatAiEnabled ? (runtime.hasOpenAiKey ? runtime.model : "No OPENAI_API_KEY") : "OFF"],
+    ["Redis queue", runtime.hasRedis, runtime.hasRedis ? "Connected" : runtime.inlineFallback ? "Inline fallback active" : "Missing"],
+    ["Google Sheet", runtime.googleConfigured, runtime.googleConfigured ? (runtime.googleWriteEnabled ? "Read + Write" : "Read-only") : "Not configured"],
+  ];
+  return <section className={section + " space-y-2"}>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 className="text-lg font-semibold">Bot runtime health</h2>
+      <span className="text-xs opacity-75">
+        Queued: {runtime.queuedMentions} · Stuck &gt;90s: {runtime.stuckMentions} · Failed 24h: {runtime.failedMentions24h}
+      </span>
+    </div>
+    <div className="flex flex-wrap gap-2 text-xs">
+      {items.map(([label, ok, detail]) => (
+        <span key={label} className={`rounded-full border px-2.5 py-1 ${ok ? "border-emerald-500/40 bg-emerald-500/10" : "border-amber-500/40 bg-amber-500/10"}`}>
+          {label}: <strong>{detail}</strong>
+        </span>
+      ))}
+    </div>
+    {serviceAccountEmail && <p className="text-xs opacity-75">Service account email: <code className="select-all">{serviceAccountEmail}</code></p>}
+  </section>;
+}
+
+function DailyActivityPanel({ source }: { source: Source | null }) {
+  const todayIst = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+  const [from, setFrom] = useState(todayIst);
+  const [to, setTo] = useState(todayIst);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushMsg, setPushMsg] = useState("");
+  const { data, error } = useSWR<DailyActivityPayload>(
+    `${endpoint}/daily-activity?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+    load
+  );
+  async function pushToSheet() {
+    setPushBusy(true); setPushMsg("");
+    try {
+      const res = await fetch(`${endpoint}/daily-activity`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "push_sheet", from, to }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Push failed");
+      setPushMsg(`Pushed ${json.pushed} recruiter rows to tab "${json.tabName}".`);
+    } catch (e) { setPushMsg(errorMessage(e)); }
+    finally { setPushBusy(false); }
+  }
+  return <section className={section + " space-y-3"}>
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h2 className="text-lg font-semibold">Recruiter daily activities Sheet</h2>
+        <p className="text-sm opacity-75">Download the exact Sheet template for recruiters, inspect auto-computed ATS daily activity, or push a Daily Activity Summary tab to Google Sheets.</p>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <a className={button} href={`${endpoint}/daily-activity?template=csv`}>Download Sheet template CSV</a>
+        <a className={button} href={`${endpoint}/daily-activity?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&format=csv`}>Export activity CSV</a>
+        <button type="button" className={button} disabled={pushBusy || !source || !data?.googleWriteEnabled} onClick={() => void pushToSheet()}>
+          {pushBusy ? "Pushing…" : "Sync to Google Sheet tab"}
+        </button>
+      </div>
+    </div>
+    {!data?.googleWriteEnabled && <p className="text-xs opacity-75">To enable automatic ATS → Google Sheet push, grant Editor access to the service account on your spreadsheet and set <code>RECRUITMENT_GOOGLE_WRITE_ENABLED=true</code>.</p>}
+    {pushMsg && <p role="status" className="text-sm">{pushMsg}</p>}
+    <div className="flex flex-wrap gap-3 text-sm">
+      <Field name="From (IST)"><input type="date" className={field} value={from} onChange={e => setFrom(e.target.value)} /></Field>
+      <Field name="To (IST)"><input type="date" className={field} value={to} onChange={e => setTo(e.target.value)} /></Field>
+    </div>
+    {error && <p role="alert" className="text-sm">{errorMessage(error)}</p>}
+    {data && <div className="overflow-x-auto">
+      <table className="w-full text-left text-xs">
+        <thead className="border-b border-current/20 opacity-75">
+          <tr>
+            <th className="py-2 pr-3">Recruiter</th><th className="px-2">Candidates</th><th className="px-2">Submissions</th>
+            <th className="px-2">Stage moves</th><th className="px-2">Screening</th><th className="px-2">Int. sched.</th>
+            <th className="px-2">Int. done</th><th className="px-2">Selected</th><th className="pl-2">Emails</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.rows.length ? data.rows.map(r => (
+            <tr key={r.user_id} className="border-b border-current/10 tabular-nums">
+              <td className="py-1.5 pr-3 font-medium">{r.recruiter}</td>
+              <td className="px-2">{r.candidates_added}</td><td className="px-2">{r.submissions}</td>
+              <td className="px-2">{r.stage_moves}</td><td className="px-2">{r.screening_sent}</td>
+              <td className="px-2">{r.interviews_scheduled}</td><td className="px-2">{r.interviews_completed}</td>
+              <td className="px-2">{r.selected}</td><td className="pl-2">{r.emails_sent}</td>
+            </tr>
+          )) : <tr><td colSpan={9} className="py-3 opacity-75">No recruiter activity recorded for this IST date range.</td></tr>}
+        </tbody>
+      </table>
+    </div>}
+    {data?.feedbackDropdowns?.length ? <details className="text-xs opacity-80">
+      <summary className="cursor-pointer font-medium">Recommended Google Sheet dropdown values (Client Feedback column)</summary>
+      <p className="mt-1 select-all">{data.feedbackDropdowns.join(", ")}</p>
+    </details> : null}
+  </section>;
+}
+
 export default function RecruitmentAdmin() {
   const { data, mutate, error } = useSWR<Admin>(`${endpoint}?view=admin`, load, { shouldRetryOnError: false });
   const [notice, setNotice] = useState("");
@@ -192,6 +322,8 @@ export default function RecruitmentAdmin() {
   if (error) return <p role="alert">{errorMessage(error)}</p>;
   if (!data) return <p role="status">Loading bot settings…</p>;
   return <div className="space-y-4">
+    <RuntimeHealthStrip runtime={data.runtime} serviceAccountEmail={data.serviceAccountEmail}/>
+    <DailyActivityPanel source={data.source}/>
     <SourceSettings source={data.source} users={data.recruiters} refresh={refresh}/>
     <section className="space-y-3">
       <h2 className="text-lg font-semibold">Chat report destinations</h2>

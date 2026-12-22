@@ -111,6 +111,8 @@ type Message = {
   parent_message_id: number | null;
   delivery_state?: "queued" | "sent" | "delivered" | "read" | "failed";
   recruitment_question_status?: "queued" | "working" | "failed" | "unanswered" | null;
+  recruitment_phase_detail?: string | null;
+  recruitment_error_detail?: string | null;
   reload_message?: boolean;
   edited_at?: string | null;
   edited_by?: number | null;
@@ -478,7 +480,8 @@ function extractMentionQuery(value: string) {
   const idx = value.lastIndexOf("@");
   if (idx < 0) return null;
   const segment = value.slice(idx + 1);
-  if (!segment || /\s/.test(segment)) return null;
+  if (!segment) return null;
+  if (/\s/.test(segment) && !/^aasthix\s+(?:a(?:i)?)?$/i.test(segment)) return null;
   return { index: idx, query: segment };
 }
 
@@ -2041,6 +2044,7 @@ function ChatWorkspace({
       if (!incoming || Number(incoming.conversation_id) !== Number(conversation.id)) return;
       if (incoming.parent_message_id != null || incoming.reload_message) {
         void mutateMessages();
+        void mutateThread();
         onMutateConversations(1200);
         return;
       }
@@ -2091,10 +2095,51 @@ function ChatWorkspace({
       void mutateFiles();
       onMutateConversations(200);
     };
+    const onRecruitmentStatus = (event: Event) => {
+      const statusEvent = event as MessageEvent<string>;
+      try {
+        const data = JSON.parse(statusEvent.data) as {
+          message_id: number;
+          conversation_id: number;
+          requester_id: number;
+          status: "queued" | "working" | "answered" | "failed" | "unanswered" | null;
+          phase_detail?: string | null;
+          error_detail?: string | null;
+          parent_message_id?: number | null;
+        };
+        if (Number(data.conversation_id) !== Number(conversation.id)) return;
+        const nextStatus = data.status === "answered" ? null : data.status;
+        if (data.parent_message_id != null) {
+          void mutateThread();
+        }
+        void mutateMessages((current) => {
+          if (!current) return current;
+          const rows = current.messages ?? [];
+          const idx = rows.findIndex((item) => Number(item.id) === Number(data.message_id));
+          if (idx < 0) return current;
+          return {
+            ...current,
+            messages: rows.map((item, i) =>
+              i === idx
+                ? {
+                    ...item,
+                    recruitment_question_status: nextStatus,
+                    recruitment_phase_detail: nextStatus === "queued" || nextStatus === "working" ? (data.phase_detail ?? item.recruitment_phase_detail ?? null) : null,
+                    recruitment_error_detail: nextStatus === "failed" || nextStatus === "unanswered" ? (data.error_detail ?? null) : null,
+                  }
+                : item
+            ),
+          };
+        }, { revalidate: nextStatus === null });
+      } catch {
+        void mutateMessages();
+      }
+    };
     stream.addEventListener("message.created", onMessageEvent);
     stream.addEventListener("message.updated", onMessageEvent);
     stream.addEventListener("message.deleted", onMessageEvent);
     stream.addEventListener("thread.reply", onMessageEvent);
+    stream.addEventListener("recruitment.status", onRecruitmentStatus);
     stream.addEventListener("reaction.updated", onCollabEvent);
     stream.addEventListener("conversation.updated", onCollabEvent);
     stream.addEventListener("member.changed", onCollabEvent);
@@ -2112,6 +2157,7 @@ function ChatWorkspace({
       stream.removeEventListener("message.updated", onMessageEvent);
       stream.removeEventListener("message.deleted", onMessageEvent);
       stream.removeEventListener("thread.reply", onMessageEvent);
+      stream.removeEventListener("recruitment.status", onRecruitmentStatus);
       stream.removeEventListener("reaction.updated", onCollabEvent);
       stream.removeEventListener("conversation.updated", onCollabEvent);
       stream.removeEventListener("member.changed", onCollabEvent);
@@ -5764,7 +5810,7 @@ function MessageBubble({
   const isRecruitmentBot = message.is_system && message.sender_email === "recruitment-bot@aasthix.invalid";
   const [retryingQuestion, setRetryingQuestion] = useState(false);
   const questionStatus = isMe && !isDeleted ? message.recruitment_question_status : null;
-  const boardLinkLine = isRecruitmentBot ? /\nATS board: (\/(?:interviews(?:\?preset=today)?|pipeline(?:\?stage=Selected)?|jobs(?:\?view=requisition)?|candidates|screening|analytics|recruitment-intelligence))$/.exec(message.content) : null;
+  const boardLinkLine = isRecruitmentBot ? /\nATS board: (\/(?:interviews(?:\?preset=today)?|pipeline(?:\?stage=Selected)?|jobs(?:\?view=requisition)?|candidates(?:\/\d+)?|clients|ai-interviews|screening|analytics|recruitment-intelligence))$/.exec(message.content) : null;
   const canManage = (isMe || isAdmin) && !message.is_system && !isDeleted && message.id > 0;
   const showReceipt = isMe && !message.is_system && !isDeleted && message.id > 0;
 
@@ -5960,7 +6006,7 @@ function MessageBubble({
                 ) : (
                   <>
                     <span className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                      {isRecruitmentBot ? (boardLinkLine ? message.content.slice(0,boardLinkLine.index) : message.content.replace(" /recruitment-intelligence", "")) : renderMessageWithMentions(message.content, message.mentions)}
+                      {isRecruitmentBot ? (boardLinkLine ? message.content.slice(0, boardLinkLine.index) : message.content.replace(" /recruitment-intelligence", " Recruitment Intelligence")) : renderMessageWithMentions(message.content, message.mentions)}
                     </span>
                     {isRecruitmentBot && (
                       <a href={boardLinkLine?.[1] ?? "/recruitment-intelligence"} className="mt-2 block text-sm underline">{boardLinkLine ? "Open source board" : "Open Recruitment Intelligence"}</a>
@@ -5997,17 +6043,46 @@ function MessageBubble({
             {receiptBadge}
           </span>
         ) : null}
-        {questionStatus ? <div className="mt-1 text-xs text-[var(--chat-muted)]" role="status">
-          {questionStatus === "queued" ? "Aasthix AI · Queued" : questionStatus === "working" ? "Aasthix AI · Working… checking recruitment records" : questionStatus === "unanswered" ? "Aasthix AI couldn’t match this question. Try a candidate name, board, or date." : "Aasthix AI couldn’t complete the lookup."}
-          {questionStatus === "failed" && <button type="button" disabled={retryingQuestion} className="ml-2 underline" onClick={async () => {
-            setRetryingQuestion(true);
-            try {
-              await apiFetchJson(`/api/recruitment-intelligence/questions/${message.id}/retry`, {method:"POST"});
-              onMutateMessages();
-            } catch { onToast?.("Couldn’t retry this question.", "error"); }
-            finally { setRetryingQuestion(false); }
-          }}>Retry</button>}
-        </div> : null}
+        {questionStatus ? (() => {
+          const isPending = questionStatus === "queued" || questionStatus === "working";
+          const ageMs = Date.now() - new Date(message.created_at).getTime();
+          const showRetry = questionStatus === "failed" || questionStatus === "unanswered" || (isPending && ageMs > 90_000);
+          return isPending ? (
+            <div className="mt-2 flex items-center gap-2 rounded-2xl rounded-tl-sm border border-[var(--chat-border)] bg-[var(--chat-surface-2,transparent)] px-3 py-2 text-xs text-[var(--chat-text)]" role="status" aria-live="polite">
+              <span className="inline-flex items-center gap-1" aria-hidden>
+                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--chat-primary)] [animation-delay:-0.3s]" />
+                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--chat-primary)] [animation-delay:-0.15s]" />
+                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--chat-primary)]" />
+              </span>
+              <span className="font-medium text-[var(--chat-primary)]">Aasthix AI</span>
+              <span className="text-[var(--chat-muted)]">{message.recruitment_phase_detail || (questionStatus === "queued" ? "Queued…" : "Working… checking recruitment records")}</span>
+              {showRetry ? (
+                <button type="button" disabled={retryingQuestion} className="ml-auto underline" onClick={async () => {
+                  setRetryingQuestion(true);
+                  try {
+                    await apiFetchJson(`/api/recruitment-intelligence/questions/${message.id}/retry`, { method: "POST" });
+                    onMutateMessages();
+                  } catch { onToast?.("Couldn’t retry this question.", "error"); }
+                  finally { setRetryingQuestion(false); }
+                }}>Retry</button>
+              ) : null}
+            </div>
+          ) : (
+            <div className="mt-1 text-xs text-[var(--chat-muted)]" role="status">
+              {message.recruitment_error_detail || (questionStatus === "unanswered" ? "Aasthix AI couldn’t match this question. Try a candidate name, board, or date." : "Aasthix AI couldn’t complete the lookup.")}
+              {showRetry ? (
+                <button type="button" disabled={retryingQuestion} className="ml-2 underline" onClick={async () => {
+                  setRetryingQuestion(true);
+                  try {
+                    await apiFetchJson(`/api/recruitment-intelligence/questions/${message.id}/retry`, { method: "POST" });
+                    onMutateMessages();
+                  } catch { onToast?.("Couldn’t retry this question.", "error"); }
+                  finally { setRetryingQuestion(false); }
+                }}>Retry</button>
+              ) : null}
+            </div>
+          );
+        })() : null}
         {message.thread_reply_count ? (
           <button type="button" onClick={onOpenThread} className="mt-1 block text-xs font-semibold text-[var(--chat-primary)] hover:underline">
             {message.thread_reply_count} thread repl{message.thread_reply_count === 1 ? "y" : "ies"}

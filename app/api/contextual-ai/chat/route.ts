@@ -68,9 +68,9 @@ export async function POST(request: Request) {
 
     let contextLoaded: { text: string } | { error: "not_found" };
     if (scope === "job") {
-      contextLoaded = await loadJobContext(entityId, CONTEXT_CAP);
+      contextLoaded = await loadJobContext(entityId, CONTEXT_CAP, access.user_id);
     } else if (scope === "candidate") {
-      contextLoaded = await loadCandidateContext(entityId, CONTEXT_CAP);
+      contextLoaded = await loadCandidateContext(entityId, CONTEXT_CAP, access.user_id);
     } else {
       contextLoaded = await loadApplicationContext(entityId, access.user_id, CONTEXT_CAP);
     }

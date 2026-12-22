@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { sanitizeChatAttachmentUrl } from "@/lib/security";
-import { enqueueMention } from "@/lib/recruitmentIntelligence/delivery";
+import { publishChatEvent } from "@/lib/chat/realtimeBus";
+import { enqueueMention, maybeRunInlineQuestion } from "@/lib/recruitmentIntelligence/delivery";
 import { dispatchRecruitmentQuestion } from "@/lib/recruitmentIntelligence/questionQueue";
 
 export const runtime = "nodejs";
@@ -118,17 +119,28 @@ export async function POST(
 
     const userRes = await query(`SELECT full_name, email FROM users WHERE id = $1`, [access.user_id]);
     const user = userRes.rows[0] as { full_name: string; email: string };
-    let status: "queued" | undefined;
+    const fullMessage = {
+      ...(msgRes.rows[0] as Record<string, unknown>),
+      mentions,
+      sender_name: user.full_name,
+      sender_email: user.email,
+      recruitment_question_status: undefined as "queued" | undefined,
+      recruitment_phase_detail: undefined as string | undefined,
+    };
+    publishChatEvent("thread.reply", conversationId, fullMessage);
+
     if (content) {
       try {
-        if (await enqueueMention(conversationId, access, createdMessageId, content)) {
-          status = "queued";
-          void dispatchRecruitmentQuestion(conversationId).catch(() => console.warn("Recruitment Chat will use scheduled queue recovery"));
+        if (await enqueueMention(conversationId, access, createdMessageId, content, messageId)) {
+          fullMessage.recruitment_question_status = "queued";
+          fullMessage.recruitment_phase_detail = "Queued…";
+          void dispatchRecruitmentQuestion(conversationId).catch(() => console.warn("Recruitment Chat will use inline/scheduled recovery"));
+          maybeRunInlineQuestion(conversationId);
         }
       } catch { console.error("Could not queue a recruitment question"); }
     }
     return NextResponse.json(
-      { message: { ...(msgRes.rows[0] as Record<string, unknown>), recruitment_question_status: status, mentions, sender_name: user.full_name, sender_email: user.email } },
+      { message: fullMessage },
       { status: 201 }
     );
   } catch (error) {

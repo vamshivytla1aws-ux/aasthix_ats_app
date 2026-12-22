@@ -1,5 +1,6 @@
 import { query } from "@/lib/db";
 import { applicationAccessPredicate, hasJobTeamTable } from "@/lib/applicationVisibility";
+import { candidateAccessPredicate, jobAccessPredicate } from "@/lib/dataScope";
 
 function cap(s: string, max: number) {
   const t = s.trim();
@@ -7,7 +8,17 @@ function cap(s: string, max: number) {
   return `${t.slice(0, max)}\n\n[…truncated for context limit]`;
 }
 
-export async function loadJobContext(jobId: number, maxChars: number): Promise<{ text: string } | { error: "not_found" }> {
+export async function loadJobContext(
+  jobId: number,
+  maxChars: number,
+  userId?: number
+): Promise<{ text: string } | { error: "not_found" }> {
+  const params: unknown[] = [jobId];
+  let scopeClause = "";
+  if (userId != null) {
+    params.push(userId);
+    scopeClause = ` AND ${jobAccessPredicate("j", "$2")}`;
+  }
   const res = await query(
     `
     SELECT
@@ -21,9 +32,9 @@ export async function loadJobContext(jobId: number, maxChars: number): Promise<{
       j.experience_requirement,
       j.open_positions
     FROM jobs j
-    WHERE j.id = $1
+    WHERE j.id = $1${scopeClause}
     `,
-    [jobId]
+    params
   );
   const row = res.rows[0] as
     | {
@@ -59,8 +70,15 @@ export async function loadJobContext(jobId: number, maxChars: number): Promise<{
 
 export async function loadCandidateContext(
   candidateId: number,
-  maxChars: number
+  maxChars: number,
+  userId?: number
 ): Promise<{ text: string } | { error: "not_found" }> {
+  const params: unknown[] = [candidateId];
+  let scopeClause = "";
+  if (userId != null) {
+    params.push(userId);
+    scopeClause = ` AND ${candidateAccessPredicate("c", "$2")}`;
+  }
   const cRes = await query(
     `
     SELECT
@@ -74,9 +92,9 @@ export async function loadCandidateContext(
       c.job_title,
       c.linkedin_url
     FROM candidates c
-    WHERE c.id = $1
+    WHERE c.id = $1${scopeClause}
     `,
-    [candidateId]
+    params
   );
   const c = cRes.rows[0] as
     | {

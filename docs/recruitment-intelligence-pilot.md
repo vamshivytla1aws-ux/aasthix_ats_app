@@ -19,6 +19,24 @@ Leave **RECRUITMENT_FEEDBACK_AI_ENABLED=false** for the initial pilot. Clear sta
 
 Candidate contact fields are stored as keyed identifiers. Candidate names and redacted feedback are retained in the restricted database, so the worksheet used for the pilot still needs anonymization. Sheet analytics and ATS assignments are shown separately. The report distinguishes original submission dates, observed changes and current pipeline status. A Sheet date-only record has no verified time of day. Current feedback follow-up due dates are estimates from recorded dates and the configured threshold.
 
+## Multi-turn Chat AI, runtime flags & Daily Activity Sheet
+
+1. Apply numbered migrations `0123` through `0126` (the startup runner applies them automatically). Migration `0126` adds mention phase/error tracking, persisted multi-turn `recruitment_chat_turns` (`assistant_reply`, `sources`, `entity_context`, `conversation_id`), `application_stage_history`, and the previously missing `activity_timeline` table.
+2. Required environment variables for full natural-language Q&A across all 6 boards:
+   - `RECRUITMENT_BOT_ENABLED=true`
+   - `RECRUITMENT_CHAT_DELIVERY_ENABLED=true`
+   - `RECRUITMENT_CHAT_AI_ENABLED=true`
+   - `OPENAI_API_KEY=<key>`
+   - `RECRUITMENT_CHAT_OPENAI_MODEL=gpt-5.6-luna` (optional override; `withCostControlledModel()` disables reasoning latency for GPT-5.x models)
+   - `RECRUITMENT_CHAT_TIMEOUT_MS=25000` (optional; 5,000–45,000 ms)
+   - `RECRUITMENT_INLINE_FALLBACK=true` (default; answers `@Aasthix AI` promptly even when Redis or a dedicated `recruitment-worker` service is not running; set `false` for worker-only deployments)
+3. To run the dedicated Railway worker alongside the web service, deploy a service whose `APP_RUNTIME` / name includes both `worker` and `recruitment` (or start command `npm run worker:recruitment`) with the same `DATABASE_URL` and `REDIS_URL`. Check **Recruitment Intelligence → Bot management → Bot runtime health** to confirm flags, model, Redis, Google Sheet, and stuck/failed counts.
+4. **Group triggers**: To eliminate noisy `"unanswered"` notices on ordinary team chat, group chats trigger Aasthix AI only on explicit **`@Aasthix AI` mentions**, **replies directly to an Aasthix AI message**, or exact unambiguous board commands (`How many open jobs?`, `Who has interviews today?`).
+5. **Recruiter Daily Activities Sheet**:
+   - In **Recruitment Intelligence → Bot management → Recruiter daily activities Sheet**, download the ready-to-import **Sheet template CSV** (matches all 13 `sheet.ts` columns) and review the recommended dropdown values for `Client Feedback`.
+   - Use **Export activity CSV** for auto-computed per-recruiter daily metrics (candidates added, submissions, stage moves from `application_stage_history`, screening sent, interviews scheduled/completed, selected, emails sent).
+   - Optionally set `RECRUITMENT_GOOGLE_WRITE_ENABLED=true` and share the spreadsheet with the service account email as **Editor** to push an idempotent `Daily Activity Summary` tab directly to Google Sheets.
+
 ## Pilot rollback
 
 Turn off the delivery flag and pause the recruitment worker. Turn off the bot feature flag in the web service if needed. The tables and audit history can be kept for investigation or rollback. Revoke the service account's file access after ending the pilot. Full source replacement requires a separate environment because the first source's history and stable identifiers are retained together.

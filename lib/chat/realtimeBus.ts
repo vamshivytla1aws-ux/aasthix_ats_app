@@ -8,7 +8,8 @@ export type ChatRealtimeEventName =
   | "thread.reply"
   | "reaction.updated"
   | "conversation.updated"
-  | "member.changed";
+  | "member.changed"
+  | "recruitment.status";
 
 export type ChatRealtimeEvent = {
   event: ChatRealtimeEventName;

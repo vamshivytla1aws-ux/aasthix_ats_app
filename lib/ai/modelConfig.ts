@@ -25,6 +25,7 @@ export function getAiModelConfig() {
     interviewQuestionModel: env("INTERVIEW_QUESTION_MODEL") || env("AI_INTERVIEW_MODEL") || "gpt-5.6-luna",
     interviewEvaluationModel: env("INTERVIEW_EVALUATION_MODEL") || env("AI_INTERVIEW_EVALUATION_MODEL") || env("AI_INTERVIEW_MODEL") || "gpt-5.6-luna",
     interviewTranscriptionModel: env("INTERVIEW_TRANSCRIPTION_MODEL") || env("AI_INTERVIEW_TRANSCRIPTION_MODEL") || "gpt-4o-mini-transcribe",
+    recruitmentChatModel: env("RECRUITMENT_CHAT_OPENAI_MODEL") || "gpt-5.6-luna",
     fallbackReviewModel: env("FALLBACK_REVIEW_MODEL") || "gpt-5.6-terra",
     fallbackReviewEnabled: boolEnv("FALLBACK_REVIEW_ENABLED", true),
     transcriptionMode,
@@ -37,10 +38,14 @@ export function isGpt56Model(model: string) {
   return /^gpt-5\.6(?:-|$)/i.test(model.trim());
 }
 
-/** Preserve the old non-reasoning behavior so GPT-5.6 does not silently add cost and latency. */
+export function isGpt5ReasoningModel(model: string) {
+  return /^gpt-5(?:\.[4-9])?(?:-|$)/i.test(model.trim());
+}
+
+/** Preserve non-reasoning low-latency behavior on GPT-5.x models so reasoning tokens do not starve output or timeouts. */
 export function withCostControlledModel<T extends Record<string, unknown>>(body: T, model: string): T & Record<string, unknown> {
   const result: Record<string, unknown> = { ...body, model };
-  if (isGpt56Model(model)) {
+  if (isGpt56Model(model) || isGpt5ReasoningModel(model)) {
     delete result.temperature;
     result.reasoning_effort = "none";
   }

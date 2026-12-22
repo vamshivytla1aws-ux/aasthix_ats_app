@@ -4,6 +4,7 @@ import { requirePermission } from "@/lib/rbac";
 import { applicationAccessPredicate, hasJobTeamTable } from "@/lib/applicationVisibility";
 import { logScreeningAudit } from "@/lib/screeningAudit";
 import { recordDispositionEvent, validateDispositionReason } from "@/lib/dispositionAudit";
+import { recordStageTransition } from "@/lib/recruitmentIntelligence/stageHistory";
 
 export const runtime = "nodejs";
 
@@ -92,6 +93,14 @@ export async function POST(request: Request) {
           `,
           [appId, user.user_id, stage]
         );
+
+        await recordStageTransition({
+          applicationId: appId,
+          fromStage: prevStage,
+          toStage: stage,
+          changedByUserId: Number(user.user_id),
+          source: "bulk_stage",
+        });
 
         await logScreeningAudit({
           event_type: "stage_override",
