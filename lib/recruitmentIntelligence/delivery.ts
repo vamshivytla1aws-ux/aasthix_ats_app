@@ -3,7 +3,9 @@ import { query } from "../db";
 import { publishChatEvent } from "../chat/realtimeBus";
 import { loadUserAccess, type AuthAccess } from "../rbac";
 import { refreshAlerts } from "./alerts";
-import { boardAnswer, boardQuestion, canReadBoard, interviewCountPeriods, type BoardQuestion } from "./board";
+import { boardAnswer, isRosterFollowUp } from "./board";
+import { atsAnswer, boardLink, canReadAts } from "./atsRead";
+import { directAtsQuestion, readBoardContext, resolveBoardQuestion, type BoardContext } from "./atsQuestion";
 import { chatAiEnabled, interpretCandidateQuestion, mayBeCandidateQuestion, type CandidateTopic } from "./chatAi";
 import { indiaTime, offsetDay } from "./domain";
 import { candidateStatusTerm, describeInterview, isBotMention, isCandidateFollowUp, stripBotMention } from "./question";
@@ -91,6 +93,25 @@ async function approvedGroup(db: PoolClient, id: number, audience: Audience) {
 
 type Target = { audience: Audience; conversation_id: string; approved_by: string; enabled: boolean };
 
+async function previousBoard(db: Sql, conversationId: number, messageId: number) {
+  const previous = await db.query(`SELECT d.board_context,asked.content AS original_question,asked.created_at AS asked_at FROM messages original
+    JOIN recruitment_report_deliveries d ON d.conversation_id=original.conversation_id AND d.delivery_key LIKE 'mention:%'
+    JOIN messages reply ON reply.id=d.message_id AND reply.deleted_at IS NULL
+    LEFT JOIN recruitment_bot_mentions request ON d.delivery_key='mention:'||request.message_id
+    LEFT JOIN messages asked ON asked.id=request.message_id AND asked.deleted_at IS NULL AND asked.edited_at IS NULL
+    WHERE original.id=$1 AND original.conversation_id=$2 AND (
+      original.parent_message_id=reply.id OR (reply.id<original.id AND reply.created_at>=original.created_at-INTERVAL '20 minutes'
+        AND reply.parent_message_id IS NOT DISTINCT FROM original.parent_message_id))
+    ORDER BY (original.parent_message_id=reply.id) DESC NULLS LAST,reply.id DESC LIMIT 6`,[messageId,conversationId]);
+  for (const row of previous.rows) {
+    const context = readBoardContext(row.board_context);
+    if (context) return context;
+    const legacy = row.original_question && directAtsQuestion(row.original_question);
+    if (legacy) return {askedAt:new Date(row.asked_at).toISOString(),question:legacy};
+  }
+  return null;
+}
+
 async function previousCandidateTerm(db: Sql, conversationId: number, requester: number, messageId: number, useAi = false) {
   const previous = await db.query(`SELECT m.content,d.candidate_context,d.delivery_key FROM messages original JOIN messages m
     ON m.conversation_id=original.conversation_id AND m.id<original.id
@@ -137,23 +158,34 @@ async function post(target: Target, key: string, content: string | GroupQuestion
     if (!approver || !canManage(approver)) return null;
     let reply = typeof content === "string" ? content : null;
     let candidateContext: string | null = null;
+    let boardContext: BoardContext | null = null;
+    let parentMessageId: number | null = null;
     if (typeof content !== "string") {
       const access = await loadUserAccess(content.requester, undefined, db);
       const checked = await db.query("SELECT 1 FROM conversation_members WHERE conversation_id=$1 AND user_id=$2", [conversationId, content.requester]);
       if (!access?.permissions["chat.view"] || !canUseBot(access) || !checked.rowCount) return null;
-      const original = (await db.query(`SELECT content,created_at FROM messages WHERE id=$1 AND conversation_id=$2
+      const original = (await db.query(`SELECT content,created_at,parent_message_id FROM messages WHERE id=$1 AND conversation_id=$2
         AND sender_id=$3 AND deleted_at IS NULL AND NOT is_system FOR SHARE`,
       [content.messageId, conversationId, content.requester])).rows[0];
       if (!original || original.content !== content.original) return null;
-      const period = content.intent?.action === "interview_count"
-        ? interviewCountPeriods.find(value => value === content.intent?.term) : undefined;
-      const understoodBoard: BoardQuestion | null = period ? { kind: "interviews", time: period }
-        : content.intent?.action === "pipeline_counts" ? { kind: "pipeline" } : null;
-      const board = boardQuestion(original.content) ?? understoodBoard;
-      if (board) {
-        reply = group.allWorkspaceWide && group.membersWithAccess.every(member => canReadBoard(member, board)) && canReadBoard(access, board)
-          ? await boardAnswer(db, board, new Date(original.created_at))
-          : "Aasthix AI · Open the ATS board to see counts with your own access. This group includes members without board access.";
+      parentMessageId = original.parent_message_id == null ? null : Number(original.parent_message_id);
+      const previous = isRosterFollowUp(original.content) || content.intent?.action === "previous_board"
+        ? await previousBoard(db, conversationId, content.messageId) : null;
+      const context = resolveBoardQuestion(original.content, content.intent, previous, new Date(original.created_at));
+      if (context) {
+        const board = context.question;
+        if (group.allWorkspaceWide && group.membersWithAccess.every(member => canReadAts(member, board)) && canReadAts(access, board)) {
+          const date = new Date(context.askedAt);
+          reply = board.kind === "ats" ? await atsAnswer(db,board,date) : await boardAnswer(db,board,date);
+          boardContext = context;
+        } else {
+          reply = "Aasthix AI · Open the ATS board with your own access. This group includes members without board access.";
+        }
+        reply += `\nATS board: ${boardLink(board)}`;
+      } else if (isRosterFollowUp(original.content) || content.intent?.action === "previous_board") {
+        reply = "Aasthix AI · Which list do you mean? Try “Who has interviews today?” or reply to the board count.";
+      } else if (content.intent?.action === "ats") {
+        reply = "Aasthix AI · I couldn’t verify those filters. Try a current pipeline count, an open jobs list, or interviews for a specific day.";
       } else {
         const followUp = isCandidateFollowUp(original.content);
         const intent = content.intent;
@@ -193,7 +225,7 @@ async function post(target: Target, key: string, content: string | GroupQuestion
         } else if (intent?.action === "clarify" || intent?.action === "previous" || (!intent && followUp)) {
           reply = "Aasthix AI · Which candidate do you mean? Ask “What is the status of [full name]?” or include an ATS ID.";
         } else if (isBotMention(original.content)) {
-          reply = content.summary;
+          reply = content.summary || "Aasthix AI · Try asking for an interview roster, an open job list, a pipeline stage count, or an individual candidate by name.";
         }
       }
     }
@@ -201,16 +233,16 @@ async function post(target: Target, key: string, content: string | GroupQuestion
     const claimed = await db.query(`INSERT INTO recruitment_report_deliveries(delivery_key,audience,conversation_id)
       VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING delivery_key`, [key, target.audience, conversationId]);
     if (!claimed.rowCount) return null;
-    const inserted = await db.query(`INSERT INTO messages(conversation_id,sender_id,content,is_system)
-      SELECT $1,id,$2,TRUE FROM users WHERE email=$3 AND is_active=FALSE AND password_hash IS NULL
-      RETURNING *`, [conversationId, reply, BOT_EMAIL]);
+    const inserted = await db.query(`INSERT INTO messages(conversation_id,sender_id,content,is_system,parent_message_id)
+      SELECT $1,id,$2,TRUE,$4 FROM users WHERE email=$3 AND is_active=FALSE AND password_hash IS NULL
+      RETURNING *`, [conversationId, reply, BOT_EMAIL, parentMessageId]);
     const saved = inserted.rows[0];
     if (!saved) throw new Error("Recruitment chat system identity is unavailable.");
     await db.query("UPDATE conversations SET updated_at=NOW() WHERE id=$1", [conversationId]);
-    await db.query("UPDATE recruitment_report_deliveries SET message_id=$2,candidate_context=$3 WHERE delivery_key=$1", [key, saved.id, candidateContext]);
-    return { ...saved, sender_name: "Aasthix AI", sender_email: BOT_EMAIL };
+    await db.query("UPDATE recruitment_report_deliveries SET message_id=$2,candidate_context=$3,board_context=$4 WHERE delivery_key=$1", [key, saved.id, candidateContext, boardContext]);
+    return { ...saved, sender_name: "Aasthix AI", sender_email: BOT_EMAIL, ...(boardContext ? { content: undefined, reload_message: true } : {}) };
   });
-  if (message) publishChatEvent("message.created", conversationId, message);
+  if (message) publishChatEvent(message.parent_message_id ? "thread.reply" : "message.created", conversationId, message);
   return Boolean(message);
 }
 
@@ -273,7 +305,7 @@ function sheetStatus(row: Awaited<ReturnType<typeof searchCandidate>>["sheet"][n
 
 export async function enqueueMention(conversationId: number, requester: AuthAccess, messageId: unknown, content: string) {
   const aiQuestion = chatAiEnabled() && mayBeCandidateQuestion(content);
-  const board = boardQuestion(content);
+  const board = directAtsQuestion(content) || isRosterFollowUp(content);
   if (!botEnabled() || process.env.RECRUITMENT_CHAT_DELIVERY_ENABLED !== "true" ||
       !canUseBot(requester) || (!board && !aiQuestion && !isBotMention(content) && !candidateStatusTerm(content) && !isCandidateFollowUp(content))) return;
   if (!board && !aiQuestion && !isBotMention(content) && !candidateStatusTerm(content)) {
@@ -281,9 +313,10 @@ export async function enqueueMention(conversationId: number, requester: AuthAcce
     if (!target.rowCount || !await previousCandidateTerm({ query }, conversationId, requester.user_id, Number(messageId))) return;
   }
   const request = interpret(stripBotMention(content));
-  await query(`INSERT INTO recruitment_bot_mentions(message_id,conversation_id,requester_id,report_period)
+  const saved = await query(`INSERT INTO recruitment_bot_mentions(message_id,conversation_id,requester_id,report_period)
     SELECT $1,$2,$3,$4 WHERE EXISTS (SELECT 1 FROM recruitment_report_targets WHERE conversation_id=$2 AND enabled)
-    ON CONFLICT DO NOTHING`, [messageId, conversationId, requester.user_id, request.period]);
+    ON CONFLICT DO NOTHING RETURNING message_id`, [messageId, conversationId, requester.user_id, request.period]);
+  return Boolean(saved.rowCount);
 }
 
 export async function runRecruitmentSync(now = new Date()) {
@@ -293,10 +326,10 @@ export async function runRecruitmentSync(now = new Date()) {
   return sync;
 }
 
-export async function runRecruitmentDelivery(now = new Date()) {
+export async function runRecruitmentDelivery(now = new Date(), includeQuestions = true) {
   if (!botEnabled() || process.env.RECRUITMENT_CHAT_DELIVERY_ENABLED !== "true") return { delivered: 0 };
   const targets = (await query("SELECT * FROM recruitment_report_targets WHERE enabled", [])).rows as Target[];
-  if (targets.length < audiences.length) return { delivered: 0, waitingForGroupApproval: true };
+  if (targets.length < audiences.length) return { delivered: includeQuestions ? (await runRecruitmentQuestions(now)).delivered : 0, waitingForGroupApproval: true };
   const slots = (await query("SELECT * FROM recruitment_report_schedule", [])).rows as Slot[];
   const reports = new Map<Period, Promise<Report>>();
   const getReport = (period: Period) => {
@@ -318,34 +351,65 @@ export async function runRecruitmentDelivery(now = new Date()) {
       if (await post(target, `schedule:${target.audience}:${target.conversation_id}:${slot.key}`, groupText(result, target.audience, slot.label, recent))) delivered++;
     }
   }
+  if (includeQuestions) delivered += (await runRecruitmentQuestions(now)).delivered;
+  return { delivered };
+}
+
+export async function runRecruitmentQuestions(now = new Date(), conversationId?: number) {
+  if (!botEnabled() || process.env.RECRUITMENT_CHAT_DELIVERY_ENABLED !== "true") return { delivered: 0 };
+  const targets = (await query("SELECT * FROM recruitment_report_targets WHERE enabled", [])).rows as Target[];
+  await query(`UPDATE recruitment_bot_mentions r SET outcome='failed',finished_at=NOW()
+    WHERE r.finished_at IS NULL AND r.created_at<NOW()-INTERVAL '1 day'`,[]);
+  let delivered = 0;
   const mentions = await query(`SELECT r.*, m.content FROM recruitment_bot_mentions r JOIN messages m ON m.id=r.message_id
     WHERE r.finished_at IS NULL AND r.created_at>NOW()-INTERVAL '1 day' AND m.deleted_at IS NULL
-      AND NOT EXISTS(SELECT 1 FROM recruitment_report_deliveries d WHERE d.delivery_key='mention:'||r.message_id)
-    ORDER BY r.created_at,m.id LIMIT 20`, []);
+      AND ($1::bigint IS NULL OR r.conversation_id=$1) AND (r.started_at IS NULL OR r.started_at<NOW()-INTERVAL '2 minutes')
+    ORDER BY r.created_at,m.id LIMIT 20`, [conversationId ?? null]);
   for (const mention of mentions.rows) {
-    const target = targets.find(row => Number(row.conversation_id) === Number(mention.conversation_id));
-    if (target) {
-      const requester = Number(mention.requester_id);
-      const messageId = Number(mention.message_id);
-      let previous: string | null = null;
-      let intent: GroupQuestion["intent"] = null;
-      const board = boardQuestion(mention.content);
-      if (!board && chatAiEnabled() && mayBeCandidateQuestion(mention.content)) {
-        const access = await loadUserAccess(requester);
-        const member = await query("SELECT 1 FROM conversation_members WHERE conversation_id=$1 AND user_id=$2", [target.conversation_id, requester]);
-        if (access?.permissions["chat.view"] && canUseBot(access) && member.rowCount) {
-          previous = await previousCandidateTerm({ query }, Number(target.conversation_id), requester, messageId, true);
-          intent = await interpretCandidateQuestion(mention.content, Boolean(previous));
+    const lease = await query(`UPDATE recruitment_bot_mentions SET started_at=NOW() WHERE message_id=$1 AND finished_at IS NULL
+      AND (started_at IS NULL OR started_at<NOW()-INTERVAL '2 minutes') RETURNING started_at::text`,[mention.message_id]);
+    if (!lease.rowCount) continue;
+    let outcome = "ignored";
+    try {
+      const answered = await query("SELECT 1 FROM recruitment_report_deliveries WHERE delivery_key=$1",[`mention:${mention.message_id}`]);
+      if (answered.rowCount) {
+        outcome = "answered";
+      } else {
+        const target = targets.find(row => Number(row.conversation_id) === Number(mention.conversation_id));
+        if (target) {
+          const requester = Number(mention.requester_id);
+          const messageId = Number(mention.message_id);
+          let previous: string | null = null;
+          let intent: GroupQuestion["intent"] = null;
+          const board = directAtsQuestion(mention.content);
+          if (!board && !isRosterFollowUp(mention.content) && chatAiEnabled() && mayBeCandidateQuestion(mention.content)) {
+            const access = await loadUserAccess(requester);
+            const member = await query("SELECT 1 FROM conversation_members WHERE conversation_id=$1 AND user_id=$2", [target.conversation_id, requester]);
+            if (access?.permissions["chat.view"] && canUseBot(access) && member.rowCount) {
+              previous = await previousCandidateTerm({ query }, Number(target.conversation_id), requester, messageId, true);
+              const priorBoard = await previousBoard({query},Number(target.conversation_id),messageId);
+              intent = await interpretCandidateQuestion(mention.content, Boolean(previous), Boolean(priorBoard));
+            }
+          }
+          const summary = !board && isBotMention(mention.content) && !candidateStatusTerm(mention.content) && !isCandidateFollowUp(mention.content)
+            && (!intent || intent.action === "ignore")
+            ? groupText(await report({all:true,userId:null},mention.report_period,now), target.audience, "Recruitment summary") : null;
+          if (await post(target, `mention:${mention.message_id}`, {
+            messageId, requester, original: mention.content, summary, intent, previous,
+          })) {
+            delivered++;
+            outcome = "answered";
+          } else if (isBotMention(mention.content) || /\b(?:ATS|candidate|interviews?|pipeline|jobs?|requisitions?|recruiters?|screening|offers?|joining)\b/i.test(mention.content)) {
+            outcome = "unanswered";
+          }
         }
       }
-      const summary = !board && isBotMention(mention.content) && !candidateStatusTerm(mention.content) && !isCandidateFollowUp(mention.content)
-        && (!intent || intent.action === "ignore")
-        ? groupText(await getReport(mention.report_period), target.audience, "Recruitment summary") : null;
-      if (await post(target, `mention:${mention.message_id}`, {
-        messageId, requester, original: mention.content, summary, intent, previous,
-      })) delivered++;
+    } catch (error) {
+      console.error("Recruitment Chat question failed", error instanceof Error ? error.name : "Unknown error");
+      outcome = "failed";
+    } finally {
+      await query("UPDATE recruitment_bot_mentions SET finished_at=NOW(),outcome=$2 WHERE message_id=$1 AND started_at=$3", [mention.message_id,outcome,lease.rows[0].started_at]);
     }
-    await query("UPDATE recruitment_bot_mentions SET finished_at=NOW() WHERE message_id=$1", [mention.message_id]);
   }
   return { delivered };
 }

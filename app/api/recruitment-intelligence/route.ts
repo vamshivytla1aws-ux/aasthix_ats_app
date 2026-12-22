@@ -8,6 +8,10 @@ import { audiences, groupText, setTarget, slotKeys, slotTitle } from "@/lib/recr
 import { statuses, validDay } from "@/lib/recruitmentIntelligence/domain";
 import { canManage, canSeeAll, canUseBot, freshness, interpret, kinds, periods, report, searchCandidate, viewFor, type Kind, type Period, type Report, type ReportFilters } from "@/lib/recruitmentIntelligence/report";
 import { candidateStatusTerm, stripBotMention } from "@/lib/recruitmentIntelligence/question";
+import { boardAnswer, isRosterFollowUp } from "@/lib/recruitmentIntelligence/board";
+import { atsAnswer, boardLink, canReadAts } from "@/lib/recruitmentIntelligence/atsRead";
+import { directAtsQuestion, readBoardContext, resolveBoardQuestion } from "@/lib/recruitmentIntelligence/atsQuestion";
+import { interpretCandidateQuestion } from "@/lib/recruitmentIntelligence/chatAi";
 import { sourceSchema } from "@/lib/recruitmentIntelligence/sheet";
 import { audit, botEnabled, linkApplication, previewSource, readSource, reviewFeedback, saveSource, synchronize, transaction } from "@/lib/recruitmentIntelligence/sync";
 
@@ -197,19 +201,36 @@ export async function POST(request: Request) {
       }
       case "question": {
         if (!access.permissions["chat.view"]) return json({ error: "Chat access is required." }, 403);
+        const direct = directAtsQuestion(body.question);
         const term = candidateStatusTerm(body.question);
-        if (term) {
-          const candidate = await searchCandidate(access, term, { exactName: true });
+        const safeQuestion = body.question.replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, "[email]").replace(/(?:\+?\d[ ()-]*){9,}/g, "[phone]");
+        const prior = await query(`SELECT board_context FROM recruitment_chat_turns
+          WHERE user_id=$1 AND board_context IS NOT NULL AND created_at>NOW()-INTERVAL '20 minutes' ORDER BY id DESC LIMIT 1`,[access.user_id]);
+        const context = readBoardContext(prior.rows[0]?.board_context);
+        const understood = direct || term || isRosterFollowUp(body.question) ? null : await interpretCandidateQuestion(body.question,false,Boolean(context));
+        const board = resolveBoardQuestion(body.question,understood,context,new Date());
+        if (board) {
+          if (!canSeeAll(access) || !canReadAts(access,board.question)) return json({ error: "Open the source board for records within your access scope." },403);
+          const db = {query};
+          const date = new Date(board.askedAt);
+          const text = board.question.kind === "ats" ? await atsAnswer(db,board.question,date) : await boardAnswer(db,board.question,date);
+          await query(`INSERT INTO recruitment_chat_turns(user_id,question,report_kind,report_period,board_context)
+            VALUES($1,$2,'board','today',$3)`,[access.user_id,safeQuestion,board]);
+          return json({ answer:text, source:boardLink(board.question) });
+        }
+        if (isRosterFollowUp(body.question) || understood?.action === "previous_board") return json({error:"Which list do you mean? Try ‘Who has interviews today?’"},422);
+        if (understood?.action === "ats") return json({error:"I couldn’t verify those filters. Try a known stage, job title, or interview date."},422);
+        if (term || understood?.action === "candidate") {
+          const candidate = await searchCandidate(access,term ?? understood!.term,{exactName:true});
           await audit({ query }, access.user_id, "candidate.searched", { sheetMatches: candidate.sheet.length, atsMatches: candidate.ats.length });
           return json({ candidate });
         }
         const last = await query(`SELECT report_kind AS kind,report_period AS period,report_filters AS filters FROM recruitment_chat_turns
-          WHERE user_id=$1 ORDER BY id DESC LIMIT 1`, [access.user_id]);
+          WHERE user_id=$1 AND board_context IS NULL ORDER BY id DESC LIMIT 1`, [access.user_id]);
         const previous = last.rows[0] as { kind: Kind; period: Period; filters: ReportFilters } | undefined;
         const intent = interpret(stripBotMention(body.question), previous);
         if (!intent.kind || !kinds.includes(intent.kind)) return json({ error: "Try a daily update, client report, pending feedback, interviews, or joining status. Use candidate lookup for a person." }, 422);
         const result = await report(viewFor(access), intent.period, new Date(), intent.filters);
-        const safeQuestion = body.question.replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, "[email]").replace(/(?:\+?\d[ ()-]*){9,}/g, "[phone]");
         await query("INSERT INTO recruitment_chat_turns(user_id,question,report_kind,report_period,report_filters) VALUES ($1,$2,$3,$4,$5)",
           [access.user_id, safeQuestion, intent.kind, intent.period, intent.filters]);
         return json({ report: result, ...intent });
