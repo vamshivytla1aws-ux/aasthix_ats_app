@@ -18,3 +18,21 @@ export function candidateStatusTerm(text: string) {
 export function isBotMention(text: string) {
   return botMention.test(text);
 }
+
+export function isCandidateFollowUp(text: string) {
+  const question = stripBotMention(text);
+  if (question.length > 250 || !/\b(?:status|stage|state|selected|rejected|interview|kanban)\b/i.test(question)) return false;
+  return /\bkanban\b/i.test(question) || /\b(?:he|she|they|him|her|them|his|their|this candidate|that candidate)\b/i.test(question);
+}
+
+export function describeInterview(datetime: string | null | undefined, status: string | null | undefined, now = new Date()) {
+  if (!datetime) return null;
+  const date = new Date(datetime);
+  if (!Number.isFinite(date.getTime())) return null;
+  let label = "Interview scheduled for";
+  if (status === "completed") label = "Interview completed · recorded date";
+  else if (status === "cancelled" || status === "canceled") label = "Cancelled interview · original date";
+  else if (date < now) label = "Past interview date";
+  const formatted = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" }).format(date);
+  return `${label} ${formatted} IST`;
+}

@@ -210,6 +210,7 @@ export async function searchCandidate(access: AuthAccess, input: string, {
     ${candidateAccessPredicate("c","$2")} AS can_open_profile,
     COALESCE(jsonb_agg(jsonb_build_object('id',a.id,'client',j.company,'role',j.title,'stage',COALESCE(a.stage,a.status),
       'interview_datetime',CASE WHEN a.interview_scheduled THEN a.interview_datetime END,
+      'interview_round_status',a.interview_round_status,
       'interview_history',COALESCE(rounds.events,'[]'::jsonb),'match',checks.score)
       ORDER BY a.id DESC) FILTER(WHERE a.id IS NOT NULL),'[]'::jsonb) AS applications
     FROM candidates c LEFT JOIN applications a ON a.candidate_id=c.id LEFT JOIN jobs j ON j.id=a.job_id
