@@ -3,6 +3,7 @@ import { query } from "../db";
 import { publishChatEvent } from "../chat/realtimeBus";
 import { loadUserAccess, type AuthAccess } from "../rbac";
 import { refreshAlerts } from "./alerts";
+import { chatAiEnabled, interpretCandidateQuestion, mayBeCandidateQuestion, type CandidateTopic } from "./chatAi";
 import { indiaTime, offsetDay } from "./domain";
 import { candidateStatusTerm, describeInterview, isBotMention, isCandidateFollowUp, stripBotMention } from "./question";
 import { canManage, canSeeAll, canUseBot, interpret, readable, report, searchCandidate, type Period, type Report } from "./report";
@@ -87,16 +88,18 @@ async function approvedGroup(db: PoolClient, id: number, audience: Audience) {
 
 type Target = { audience: Audience; conversation_id: string; approved_by: string; enabled: boolean };
 
-async function previousCandidateTerm(db: Sql, conversationId: number, requester: number, messageId: number) {
-  const previous = await db.query(`SELECT m.content FROM messages original JOIN messages m
+async function previousCandidateTerm(db: Sql, conversationId: number, requester: number, messageId: number, useAi = false) {
+  const previous = await db.query(`SELECT m.content,d.candidate_context,d.delivery_key FROM messages original JOIN messages m
     ON m.conversation_id=original.conversation_id AND m.id<original.id
+    LEFT JOIN recruitment_report_deliveries d ON d.delivery_key='mention:'||m.id AND d.conversation_id=m.conversation_id
     WHERE original.id=$1 AND m.conversation_id=$2 AND m.sender_id=$3 AND m.deleted_at IS NULL AND NOT m.is_system
       AND m.created_at>=original.created_at-INTERVAL '15 minutes'
     ORDER BY m.id DESC LIMIT 6`, [messageId, conversationId, requester]);
   for (const row of previous.rows) {
-    const term = candidateStatusTerm(row.content);
+    const term = useAi && row.delivery_key ? row.candidate_context : candidateStatusTerm(row.content);
     if (term) return term;
-    if (!isCandidateFollowUp(row.content)) break;
+    if (useAi && row.delivery_key) return null;
+    if (!useAi && !isCandidateFollowUp(row.content)) break;
   }
   return null;
 }
@@ -115,7 +118,10 @@ export async function setTarget(audience: Audience, id: number, enabled: boolean
   });
 }
 
-async function post(target: Target, key: string, content: string | { messageId: number; requester: number; original: string; summary: string | null }) {
+type GroupQuestion = { messageId: number; requester: number; original: string; summary: string | null;
+  intent: Awaited<ReturnType<typeof interpretCandidateQuestion>>; previous: string | null };
+
+async function post(target: Target, key: string, content: string | GroupQuestion) {
   const conversationId = Number(target.conversation_id);
   const message = await transaction(async db => {
     await db.query("SELECT pg_advisory_xact_lock(1236944)");
@@ -127,6 +133,7 @@ async function post(target: Target, key: string, content: string | { messageId: 
     const approver = await loadUserAccess(Number(current.approved_by), undefined, db);
     if (!approver || !canManage(approver)) return null;
     let reply = typeof content === "string" ? content : null;
+    let candidateContext: string | null = null;
     if (typeof content !== "string") {
       const access = await loadUserAccess(content.requester, undefined, db);
       const checked = await db.query("SELECT 1 FROM conversation_members WHERE conversation_id=$1 AND user_id=$2", [conversationId, content.requester]);
@@ -136,13 +143,41 @@ async function post(target: Target, key: string, content: string | { messageId: 
       [content.messageId, conversationId, content.requester])).rows[0];
       if (!original || original.content !== content.original) return null;
       const followUp = isCandidateFollowUp(original.content);
-      const term = candidateStatusTerm(original.content) ?? (followUp
-        ? await previousCandidateTerm(db, conversationId, content.requester, content.messageId) : null);
+      const intent = content.intent;
+      let term = candidateStatusTerm(original.content);
+      if (!intent && !term && followUp) term = await previousCandidateTerm(db, conversationId, content.requester, content.messageId);
+      if (intent?.action === "candidate") term = intent.term;
+      if (intent?.action === "previous") {
+        const previous = await previousCandidateTerm(db, conversationId, content.requester, content.messageId, true);
+        term = previous === content.previous ? previous : null;
+      }
+      if (intent?.action === "clarify" || intent?.action === "unsupported") term = null;
       if (term) {
-        reply = group.allWorkspaceWide && canSeeAll(access)
-          ? candidateText(await searchCandidate(access, term, { exactName: true, db }))
-          : "Aasthix AI · Open Candidate lookup in Recruitment Intelligence to see the candidate records you have access to.";
-      } else if (followUp) {
+        if (group.allWorkspaceWide && canSeeAll(access)) {
+          let result = await searchCandidate(access, term, { exactName: true, db });
+          if (intent?.action === "candidate" && !result.ats.length && !result.sheet.some(row => !row.missing_since) && !/^(?:ATS|Sheet)\b/i.test(term)) {
+            result = await searchCandidate(access, term, { db });
+            const sheet = result.sheet.filter(row => !row.missing_since);
+            // A partial name can refer to different people across the two sources.
+            if (result.ats.length + sheet.length > 1) {
+              reply = "Aasthix AI · Several records match. Please give the full candidate name or an ATS or Sheet ID.";
+            }
+          }
+          if (!reply) {
+            reply = candidateText(result, intent?.topic);
+            if (result.ats.length === 1) candidateContext = `ATS #${result.ats[0].id}`;
+            else if (!result.ats.length && !result.stale) {
+              const sheet = result.sheet.filter(row => !row.missing_since);
+              if (sheet.length === 1) candidateContext = `Sheet #${sheet[0].source_no}`;
+            }
+          }
+        } else {
+          reply = "Aasthix AI · Open Candidate lookup in Recruitment Intelligence to see the candidate records you have access to.";
+          candidateContext = term;
+        }
+      } else if (intent?.action === "unsupported") {
+        reply = "Aasthix AI · I can check recorded stages, interviews, status history, offer and joining updates, and other recruitment facts. Use the authorized candidate profile for private details or edits.";
+      } else if (intent?.action === "clarify" || intent?.action === "previous" || (!intent && followUp)) {
         reply = "Aasthix AI · Which candidate do you mean? Ask “What is the status of [full name]?” or include an ATS ID.";
       } else if (isBotMention(original.content)) {
         reply = content.summary;
@@ -158,14 +193,14 @@ async function post(target: Target, key: string, content: string | { messageId: 
     const saved = inserted.rows[0];
     if (!saved) throw new Error("Recruitment chat system identity is unavailable.");
     await db.query("UPDATE conversations SET updated_at=NOW() WHERE id=$1", [conversationId]);
-    await db.query("UPDATE recruitment_report_deliveries SET message_id=$2 WHERE delivery_key=$1", [key, saved.id]);
+    await db.query("UPDATE recruitment_report_deliveries SET message_id=$2,candidate_context=$3 WHERE delivery_key=$1", [key, saved.id, candidateContext]);
     return { ...saved, sender_name: "Aasthix AI", sender_email: BOT_EMAIL };
   });
   if (message) publishChatEvent("message.created", conversationId, message);
   return Boolean(message);
 }
 
-export function candidateText(result: Awaited<ReturnType<typeof searchCandidate>>) {
+export function candidateText(result: Awaited<ReturnType<typeof searchCandidate>>, topic: CandidateTopic = "overview") {
   const title = "Aasthix AI · Candidate status";
   const clean = (value: string) => value.replace(/[\s@]+/g, " ").trim().slice(0, 110);
   const ats = result.ats[0];
@@ -173,13 +208,30 @@ export function candidateText(result: Awaited<ReturnType<typeof searchCandidate>
     return `${title}\nMultiple ATS records match this name. Use Candidate lookup to confirm the record, then ask for its ATS ID.`;
   }
   if (ats) {
-    const applications = ats.applications as { stage: string; client: string; role: string; interview_datetime: string | null; interview_round_status: string | null }[];
+    const applications = ats.applications as { id: number; stage: string; client: string; role: string; interview_datetime: string | null;
+      interview_round_status: string | null; match: number | null; interview_history: { event_type: string; new_round_label: string | null }[] }[];
     const lines = applications.slice(0, 5).map(item => {
       const summary = [item.stage, item.role, item.client].filter(Boolean).map(clean).join(" · ");
       const interview = describeInterview(item.interview_datetime, item.interview_round_status);
-      return interview ? `${summary} · ${interview}` : summary;
+      const detail = [summary];
+      if (interview) detail.push(interview);
+      else if (topic === "interview") detail.push("No interview date recorded");
+      if (topic === "history" || topic === "interview") {
+        for (const event of item.interview_history.slice(0, 3)) detail.push([readable(clean(event.event_type)), event.new_round_label && clean(event.new_round_label)].filter(Boolean).join(" "));
+      }
+      if (topic === "match") detail.push(item.match == null ? "No saved JD match score" : `Saved JD match ${item.match}%`);
+      return detail.join(" · ");
     });
     if (applications.length > 5) lines.push("Open Candidate lookup for the remaining applications.");
+    const ids = new Set(applications.map(item => Number(item.id)));
+    const linked = result.sheet.filter(row => ids.has(Number(row.linked_application_id)) && !row.missing_since);
+    if (!result.stale) lines.push(...linked.slice(0, 3).map(row => sheetStatus(row, topic)));
+    if (!result.stale && result.sheet.some(row => !row.missing_since && !linked.includes(row))) {
+      lines.push("Candidate lookup also has same-name Sheet records without a verified link to this application.");
+    }
+    if (["feedback", "next_step", "notice", "offer", "joining"].includes(topic) && (!linked.length || result.stale)) {
+      lines.push(topic === "feedback" ? "See Candidate lookup for any authorized feedback notes." : "No current linked Sheet update for this application.");
+    }
     return [`${title} · ${clean(ats.full_name)} (ATS #${ats.id})`, ...(lines.length ? lines : ["No ATS application stage is recorded."])].join("\n");
   }
   const sheet = result.sheet.filter(row => !row.missing_since);
@@ -187,15 +239,29 @@ export function candidateText(result: Awaited<ReturnType<typeof searchCandidate>
   if (sheet.length > 1) return `${title}\nMultiple Sheet submissions match. Use Candidate lookup or ask for a specific Sheet number.`;
   if (sheet.length === 1) {
     const row = sheet[0];
-    return `${title} · ${clean(row.candidate)} (synced Sheet #${clean(row.source_no)})\n${[readable(row.status), row.role, row.client].filter(Boolean).map(clean).join(" · ")}`;
+    return `${title} · ${clean(row.candidate)}\n${sheetStatus(row, topic)}`;
   }
   return `${title}\nNo exact match in the ATS or current Sheet data. Check the name or use Candidate lookup.`;
 }
 
+function sheetStatus(row: Awaited<ReturnType<typeof searchCandidate>>["sheet"][number], topic: CandidateTopic) {
+  const safe = (value: string) => value.replace(/[\s@]+/g, " ").trim().slice(0, 110);
+  const details = [`Synced Sheet #${safe(row.source_no)}`, readable(row.status), row.role, row.client].filter(Boolean).map(safe);
+  if (topic === "notice") details.push(row.notice_days == null ? "Notice period unavailable" : `Recorded notice period ${row.notice_days} days`);
+  if (topic === "next_step" && row.next_action) details.push(safe(row.next_action));
+  if (topic === "feedback") details.push("See Candidate lookup for authorized feedback notes");
+  if (topic === "history") {
+    for (const change of (row.last_status ?? []).slice(0, 3)) details.push(`${readable(change.previous_status)} → ${readable(change.current_status)}`);
+  }
+  if (topic === "interview") details.push("Open Candidate lookup for interview details");
+  return details.join(" · ");
+}
+
 export async function enqueueMention(conversationId: number, requester: AuthAccess, messageId: unknown, content: string) {
+  const aiQuestion = chatAiEnabled() && mayBeCandidateQuestion(content);
   if (!botEnabled() || process.env.RECRUITMENT_CHAT_DELIVERY_ENABLED !== "true" ||
-      !canUseBot(requester) || (!isBotMention(content) && !candidateStatusTerm(content) && !isCandidateFollowUp(content))) return;
-  if (!isBotMention(content) && !candidateStatusTerm(content)) {
+      !canUseBot(requester) || (!aiQuestion && !isBotMention(content) && !candidateStatusTerm(content) && !isCandidateFollowUp(content))) return;
+  if (!aiQuestion && !isBotMention(content) && !candidateStatusTerm(content)) {
     const target = await query("SELECT 1 FROM recruitment_report_targets WHERE conversation_id=$1 AND enabled", [conversationId]);
     if (!target.rowCount || !await previousCandidateTerm({ query }, conversationId, requester.user_id, Number(messageId))) return;
   }
@@ -239,14 +305,28 @@ export async function runRecruitmentDelivery(now = new Date()) {
   }
   const mentions = await query(`SELECT r.*, m.content FROM recruitment_bot_mentions r JOIN messages m ON m.id=r.message_id
     WHERE r.finished_at IS NULL AND r.created_at>NOW()-INTERVAL '1 day' AND m.deleted_at IS NULL
+      AND NOT EXISTS(SELECT 1 FROM recruitment_report_deliveries d WHERE d.delivery_key='mention:'||r.message_id)
     ORDER BY r.created_at LIMIT 20`, []);
   for (const mention of mentions.rows) {
     const target = targets.find(row => Number(row.conversation_id) === Number(mention.conversation_id));
     if (target) {
+      const requester = Number(mention.requester_id);
+      const messageId = Number(mention.message_id);
+      let previous: string | null = null;
+      let intent: GroupQuestion["intent"] = null;
+      if (chatAiEnabled() && mayBeCandidateQuestion(mention.content)) {
+        const access = await loadUserAccess(requester);
+        const member = await query("SELECT 1 FROM conversation_members WHERE conversation_id=$1 AND user_id=$2", [target.conversation_id, requester]);
+        if (access?.permissions["chat.view"] && canUseBot(access) && member.rowCount) {
+          previous = await previousCandidateTerm({ query }, Number(target.conversation_id), requester, messageId, true);
+          intent = await interpretCandidateQuestion(mention.content, Boolean(previous));
+        }
+      }
       const summary = isBotMention(mention.content) && !candidateStatusTerm(mention.content) && !isCandidateFollowUp(mention.content)
+        && (!intent || intent.action === "ignore")
         ? groupText(await getReport(mention.report_period), target.audience, "Recruitment summary") : null;
       if (await post(target, `mention:${mention.message_id}`, {
-        messageId: Number(mention.message_id), requester: Number(mention.requester_id), original: mention.content, summary,
+        messageId, requester, original: mention.content, summary, intent, previous,
       })) delivered++;
     }
     await query("UPDATE recruitment_bot_mentions SET finished_at=NOW() WHERE message_id=$1", [mention.message_id]);
