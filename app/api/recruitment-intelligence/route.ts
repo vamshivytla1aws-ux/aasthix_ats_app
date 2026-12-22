@@ -7,6 +7,7 @@ import { acknowledgeAlert, listAlerts, refreshAlerts } from "@/lib/recruitmentIn
 import { audiences, groupText, setTarget, slotKeys, slotTitle } from "@/lib/recruitmentIntelligence/delivery";
 import { statuses, validDay } from "@/lib/recruitmentIntelligence/domain";
 import { canManage, canSeeAll, canUseBot, freshness, interpret, kinds, periods, report, searchCandidate, viewFor, type Kind, type Period, type Report, type ReportFilters } from "@/lib/recruitmentIntelligence/report";
+import { candidateStatusTerm, stripBotMention } from "@/lib/recruitmentIntelligence/question";
 import { sourceSchema } from "@/lib/recruitmentIntelligence/sheet";
 import { audit, botEnabled, linkApplication, previewSource, readSource, reviewFeedback, saveSource, synchronize, transaction } from "@/lib/recruitmentIntelligence/sync";
 
@@ -196,10 +197,16 @@ export async function POST(request: Request) {
       }
       case "question": {
         if (!access.permissions["chat.view"]) return json({ error: "Chat access is required." }, 403);
+        const term = candidateStatusTerm(body.question);
+        if (term) {
+          const candidate = await searchCandidate(access, term, { exactName: true });
+          await audit({ query }, access.user_id, "candidate.searched", { sheetMatches: candidate.sheet.length, atsMatches: candidate.ats.length });
+          return json({ candidate });
+        }
         const last = await query(`SELECT report_kind AS kind,report_period AS period,report_filters AS filters FROM recruitment_chat_turns
           WHERE user_id=$1 ORDER BY id DESC LIMIT 1`, [access.user_id]);
         const previous = last.rows[0] as { kind: Kind; period: Period; filters: ReportFilters } | undefined;
-        const intent = interpret(body.question, previous);
+        const intent = interpret(stripBotMention(body.question), previous);
         if (!intent.kind || !kinds.includes(intent.kind)) return json({ error: "Try a daily update, client report, pending feedback, interviews, or joining status. Use candidate lookup for a person." }, 422);
         const result = await report(viewFor(access), intent.period, new Date(), intent.filters);
         const safeQuestion = body.question.replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, "[email]").replace(/(?:\+?\d[ ()-]*){9,}/g, "[phone]");
