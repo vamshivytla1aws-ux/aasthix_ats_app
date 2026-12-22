@@ -188,19 +188,23 @@ export function BotConversation({ onBack }: { onBack: () => void }) {
   const [busy, setBusy] = useState(false);
   const [phaseIdx, setPhaseIdx] = useState(0);
   const [entries, setEntries] = useState<ChatEntry[]>([]);
+  const [legacyQuestions, setLegacyQuestions] = useState<string[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!data?.history?.length || entries.length > 0) return;
+    if (!data?.history?.length || entries.length > 0 || legacyQuestions.length > 0) return;
+    const withReplies = data.history.filter((h) => Boolean(h.assistant_reply));
+    const olderOnly = data.history.filter((h) => !h.assistant_reply).map((h) => h.question);
+    setLegacyQuestions(olderOnly);
     setEntries(
-      data.history.map((h) => ({
+      withReplies.map((h) => ({
         id: `h-${h.id}`,
         question: h.question,
         assistantReply: h.assistant_reply ?? null,
         sources: Array.isArray(h.sources) ? h.sources : [],
       }))
     );
-  }, [data, entries.length]);
+  }, [data, entries.length, legacyQuestions.length]);
 
   useEffect(() => {
     if (!busy) {
@@ -244,6 +248,18 @@ export function BotConversation({ onBack }: { onBack: () => void }) {
       <div className="flex flex-wrap gap-2">{suggestions.map(text => <button key={text} type="button" disabled={busy}
         onClick={() => void ask(text)} className="rounded-full border border-[var(--chat-border)] px-3 py-1.5 text-xs hover:border-[var(--chat-primary)]">{text}</button>)}</div>
       <CandidateLookup/>
+      {legacyQuestions.length > 0 && (
+        <details className="rounded-xl border border-[var(--chat-border)] px-3 py-2 text-xs text-[var(--chat-muted)]">
+          <summary className="cursor-pointer font-medium">Older questions ({legacyQuestions.length}) — click any to re-ask</summary>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {[...new Set(legacyQuestions)].map((q) => (
+              <button key={q} type="button" disabled={busy} onClick={() => void ask(q)} className="rounded-full border border-[var(--chat-border)] px-2.5 py-1 hover:border-[var(--chat-primary)]">
+                {q}
+              </button>
+            ))}
+          </div>
+        </details>
+      )}
       <div className="space-y-4">
         {entries.map((entry) => {
           const sources: SourceChip[] = entry.turn && "answer" in entry.turn

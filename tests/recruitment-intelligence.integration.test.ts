@@ -357,10 +357,10 @@ describe("Aasthix AI recruitment pilot", () => {
     const count=await ask("How many interviews scheduled for today",admin);
     const roster=await ask("Who are the candidates and recruiters for each?",owner,count.id);
     expect(roster).toMatchObject({parent_message_id:count.id,outcome:"answered"});
-    expect(roster.content).toContain("Tara Fiction · Recruiter A");
+    expect(roster.content).toContain("Candidate: Tara Fiction · Recruiter: Recruiter A");
     expect(roster.content).not.toContain("Private Name");
     const independent=await ask("who are the candidates and recruiters for each for interviews today?",owner);
-    expect(independent.content).toContain("Tara Fiction · Recruiter A");
+    expect(independent.content).toContain("Candidate: Tara Fiction · Recruiter: Recruiter A");
     state.user=owner;
     const jobs=await POST(request({action:"question",question:"How many open jobs?"}));
     expect(await jobs.json()).toMatchObject({answer:expect.stringContaining("1 matching records"),source:"/jobs"});

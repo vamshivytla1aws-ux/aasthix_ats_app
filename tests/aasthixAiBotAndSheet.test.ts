@@ -141,8 +141,8 @@ describe("Aasthix AI Bot 6-domain tools, agent & recruiter sheet", () => {
     expect((cand.rows[0].screening_tests as { score: number }[])[0].score).toBe(88);
     expect((await executeAiTool("search_candidates_and_screening", { search: "Meera" }, recCtx)).total).toBe(0);
 
-    // 2. Jobs, requisitions & clients/SPOC
-    const clients = await executeAiTool("query_jobs_requisitions_clients", { view: "clients" }, ownerCtx);
+    // 2. Jobs, requisitions & clients/SPOC (also verifies oversized limit=100 clamps instead of throwing!)
+    const clients = await executeAiTool("query_jobs_requisitions_clients", { view: "clients", limit: 100 }, ownerCtx);
     expect(clients.rows[0]).toMatchObject({ name: "Acme Tech", open_jobs: 1 });
     expect((clients.rows[0].spocs as { name: string }[])[0].name).toBe("Kiran SPOC");
     const reqs = await executeAiTool("query_jobs_requisitions_clients", { view: "requisitions", status: "pending" }, ownerCtx);
