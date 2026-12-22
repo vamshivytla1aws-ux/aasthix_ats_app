@@ -1083,6 +1083,40 @@ async function runRecruiterActivityTool(ctx: ToolExecutionContext, raw: unknown)
   };
 }
 
+// ---------- Tool 7: My Chat Meeting Reminders ----------
+async function runMyRemindersTool(ctx: ToolExecutionContext): Promise<ToolResult> {
+  const res = await safeQuery(
+    ctx.db,
+    `SELECT id, title, notes, due_at, status, post_to_chat
+     FROM chat_reminders
+     WHERE status = 'active'
+       AND (user_id = $1::bigint OR (post_to_chat = TRUE AND conversation_id IS NOT NULL AND EXISTS (
+         SELECT 1 FROM conversation_members cm WHERE cm.conversation_id = chat_reminders.conversation_id AND cm.user_id = $1::bigint
+       )))
+     ORDER BY due_at ASC
+     LIMIT 20`,
+    [ctx.access.user_id]
+  );
+  if (res.missing) {
+    return { tool: "list_my_reminders", summary: "Reminders table is not available yet.", total: 0, rows: [], truncated: false, sources: [{ label: "Chat Reminders", href: "/chat" }] };
+  }
+  const rows = res.rows.map((r) => ({
+    reminder_id: Number(r.id),
+    title: r.title,
+    notes: r.notes ?? null,
+    when_ist: new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" }).format(new Date(String(r.due_at))) + " IST",
+    shared_in_chat: Boolean(r.post_to_chat),
+  }));
+  return {
+    tool: "list_my_reminders",
+    summary: `Found ${rows.length} upcoming meeting reminder${rows.length === 1 ? "" : "s"}.`,
+    total: rows.length,
+    rows,
+    truncated: false,
+    sources: [{ label: "Chat", href: "/chat" }],
+  };
+}
+
 export const toolDefinitions = [
   {
     type: "function" as const,
@@ -1200,6 +1234,14 @@ export const toolDefinitions = [
       },
     },
   },
+  {
+    type: "function" as const,
+    function: {
+      name: "list_my_reminders",
+      description: "List the current user's upcoming active client meeting reminders saved inside Chat.",
+      parameters: { type: "object", properties: {} },
+    },
+  },
 ];
 
 export const toolPhaseLabel: Record<string, string> = {
@@ -1209,6 +1251,7 @@ export const toolPhaseLabel: Record<string, string> = {
   query_interviews: "Checking Interviews & AI Interviews…",
   query_offers_joining_and_analytics: "Checking Offers, Joining & Analytics…",
   query_recruiter_activity: "Checking Recruiter Daily Activity…",
+  list_my_reminders: "Checking Your Meeting Reminders…",
 };
 
 export async function executeAiTool(
@@ -1229,6 +1272,8 @@ export async function executeAiTool(
       return runOffersAnalyticsTool(ctx, args);
     case "query_recruiter_activity":
       return runRecruiterActivityTool(ctx, args);
+    case "list_my_reminders":
+      return runMyRemindersTool(ctx);
     default:
       return { tool: name, summary: `Unknown tool: ${name}`, total: 0, rows: [], truncated: false, sources: [] };
   }

@@ -63,8 +63,13 @@ export async function GET(request: Request) {
       await refreshMemberConvIds().catch(() => {});
       unsubscribeBus = subscribeChatEvents((evt) => {
         if (!active) return;
-        if (conversationId && evt.conversation_id !== conversationId) return;
-        if (!memberConvIds.has(evt.conversation_id)) return;
+        if (evt.event === "reminder.fired" || evt.event === "reminder.updated") {
+          const recipient = Number(evt.payload?.recipient_user_id ?? 0);
+          if (recipient !== access.user_id) return;
+        } else {
+          if (conversationId && evt.conversation_id !== conversationId) return;
+          if (!memberConvIds.has(evt.conversation_id)) return;
+        }
         try {
           controller.enqueue(encoder.encode(sseEvent({ event: evt.event, payload: evt.payload })));
         } catch {

@@ -9,7 +9,9 @@ export type ChatRealtimeEventName =
   | "reaction.updated"
   | "conversation.updated"
   | "member.changed"
-  | "recruitment.status";
+  | "recruitment.status"
+  | "reminder.fired"
+  | "reminder.updated";
 
 export type ChatRealtimeEvent = {
   event: ChatRealtimeEventName;

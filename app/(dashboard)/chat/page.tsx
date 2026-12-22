@@ -15,6 +15,7 @@ import { callStateReducer, type CallUiState } from "@/lib/chat/callStateReducer"
 import DesktopTitlebar from "@/components/chat/DesktopTitlebar";
 import ChatAppRail from "@/components/chat/ChatAppRail";
 import MemberProfileModal from "@/components/chat/MemberProfileModal";
+import RemindersPanel, { ReminderAlertBanner, type ParsedReminderDraft, type RemindersPayload } from "@/components/chat/RemindersPanel";
 import {
   getDesktopBridge,
   sendChatDesktopNotification,
@@ -725,6 +726,12 @@ export default function ChatPage() {
 function ChatContent({ standalone }: { standalone: boolean }) {
   const [activeConvId, setActiveConvId] = useState<number | null>(null);
   const [botOpen, setBotOpen] = useState(false);
+  const [remindersOpen, setRemindersOpen] = useState(false);
+  const [reminderDraft, setReminderDraft] = useState<ParsedReminderDraft | null>(null);
+  const { data: remindersData, mutate: mutateReminders } = useSWR<RemindersPayload>("/api/chat/reminders", dashboardFetcher, { refreshInterval: 30_000 });
+  const activeReminderAlerts = useMemo(() => remindersData?.activeAlerts ?? [], [remindersData?.activeAlerts]);
+  const seenReminderDeliveryRef = useRef<Set<number> | null>(null);
+  const handleReminderEvent = useCallback(() => { void mutateReminders(); }, [mutateReminders]);
   const { data: botAvailability } = useSWR<{ available: boolean }>(
     `${recruitmentEndpoint}?view=availability`,
     url => apiFetchJson(url, { redirectOnUnauthorized: false }),
@@ -1023,6 +1030,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
 
   const goBackToList = useCallback(() => {
     setBotOpen(false);
+    setRemindersOpen(false);
     setShowAndroidMenu(false);
     setActiveConvId(null);
     if (pushedHistoryConvRef.current && typeof window !== "undefined") {
@@ -1081,6 +1089,10 @@ function ChatContent({ standalone }: { standalone: boolean }) {
         setShowTempChatModal(false);
         return true;
       }
+      if (remindersOpen) {
+        setRemindersOpen(false);
+        return true;
+      }
       if (botOpen) {
         setBotOpen(false);
         return true;
@@ -1100,6 +1112,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
   }, [
     activeConvId,
     botOpen,
+    remindersOpen,
     goBackToList,
     profileTarget,
     showAndroidMenu,
@@ -1184,6 +1197,29 @@ function ChatContent({ standalone }: { standalone: boolean }) {
     globalUnreadSnapshotRef.current = next;
   }, [conversations, currentUserId, globalPrefData, ringVolume, activeConvId]);
 
+  useEffect(() => {
+    if (!remindersData) return;
+    const nextIds = new Set(activeReminderAlerts.map((a) => Number(a.delivery_id)));
+    if (seenReminderDeliveryRef.current === null) {
+      seenReminderDeliveryRef.current = nextIds;
+      return;
+    }
+    const prev = seenReminderDeliveryRef.current;
+    for (const alert of activeReminderAlerts) {
+      const deliveryId = Number(alert.delivery_id);
+      if (!prev.has(deliveryId)) {
+        const stageLabel = alert.stage === "morning" ? "Morning reminder" : alert.stage === "60m" ? "1 hour left" : alert.stage === "30m" ? "30 min left" : "Snoozed reminder";
+        void sendChatDesktopNotification({
+          title: `Reminder · ${stageLabel}`,
+          body: alert.title,
+          tag: `chat-reminder-${deliveryId}`,
+          conversationId: alert.conversation_id ? Number(alert.conversation_id) : undefined,
+        });
+      }
+    }
+    seenReminderDeliveryRef.current = nextIds;
+  }, [remindersData, activeReminderAlerts]);
+
   return (
       <div className={CHAT_UI_V2_ENABLED ? styles.page : undefined} data-chat-theme={chatTheme}>
       {desktopFullscreenFit ? (
@@ -1212,7 +1248,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
         <aside
           className={[
             CHAT_UI_V2_ENABLED ? styles.sidebar : "w-80 shrink-0 border-r border-slate-700 bg-[#1f2430] text-slate-100",
-            (activeConversation || botOpen) ? styles.sidebarHiddenMobile : "",
+            (activeConversation || botOpen || remindersOpen) ? styles.sidebarHiddenMobile : "",
             "flex flex-col",
           ].join(" ")}
         >
@@ -1464,15 +1500,29 @@ function ChatContent({ standalone }: { standalone: boolean }) {
               />
             ))}
             {botAvailability?.available ? (
-              <div className="mx-2 my-2">
-                <button type="button" aria-pressed={botOpen} onClick={() => { workspaceBackRef.current = null; setBotOpen(true); }}
-                  className="flex w-full items-center gap-3 rounded-xl border border-[var(--chat-border)] bg-[var(--chat-surface)] px-3 py-3 text-left text-[var(--chat-text)] aria-pressed:border-[var(--chat-primary)]">
+              <div className="mx-2 my-2 flex items-center gap-2">
+                <button type="button" aria-pressed={botOpen && !remindersOpen} onClick={() => { workspaceBackRef.current = null; setRemindersOpen(false); setBotOpen(true); }}
+                  className="flex min-w-0 flex-1 items-center gap-3 rounded-xl border border-[var(--chat-border)] bg-[var(--chat-surface)] px-3 py-3 text-left text-[var(--chat-text)] aria-pressed:border-[var(--chat-primary)]">
                   <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[var(--chat-primary)] text-white"><Bot aria-hidden className="h-5 w-5"/></span>
-                  <span><span className="block text-sm font-semibold">Aasthix AI</span><span className="block text-xs text-[var(--chat-muted)]">Recruitment intelligence</span></span>
-                  <Pin aria-hidden className="ml-auto h-4 w-4 text-[var(--chat-muted)]"/>
+                  <span className="min-w-0"><span className="block text-sm font-semibold">Aasthix AI</span><span className="block truncate text-xs text-[var(--chat-muted)]">Recruitment intelligence</span></span>
+                  <Pin aria-hidden className="ml-auto h-4 w-4 shrink-0 text-[var(--chat-muted)]"/>
+                </button>
+                <button type="button" aria-label="Meeting reminders" title="Meeting reminders" aria-pressed={remindersOpen} onClick={() => { workspaceBackRef.current = null; setReminderDraft(null); setRemindersOpen(true); }}
+                  className="relative grid h-[62px] w-12 shrink-0 place-items-center rounded-xl border border-[var(--chat-border)] bg-[var(--chat-surface)] text-[var(--chat-text)] aria-pressed:border-[var(--chat-primary)] hover:border-[var(--chat-primary)]">
+                  <Bell aria-hidden className="h-5 w-5"/>
+                  {activeReminderAlerts.length > 0 ? <span className="absolute right-1.5 top-1.5 grid h-4 min-w-[16px] place-items-center rounded-full bg-amber-500 px-1 text-[10px] font-bold text-black">{activeReminderAlerts.length}</span> : null}
                 </button>
               </div>
-            ) : null}
+            ) : (
+              <div className="mx-2 my-2">
+                <button type="button" aria-label="Meeting reminders" aria-pressed={remindersOpen} onClick={() => { workspaceBackRef.current = null; setReminderDraft(null); setRemindersOpen(true); }}
+                  className="flex w-full items-center gap-3 rounded-xl border border-[var(--chat-border)] bg-[var(--chat-surface)] px-3 py-2.5 text-left text-[var(--chat-text)] aria-pressed:border-[var(--chat-primary)] hover:border-[var(--chat-primary)]">
+                  <Bell aria-hidden className="h-4 w-4 shrink-0 text-[var(--chat-primary)]"/>
+                  <span className="text-sm font-semibold">Meeting Reminders</span>
+                  {activeReminderAlerts.length > 0 ? <span className="ml-auto grid h-5 min-w-[20px] place-items-center rounded-full bg-amber-500 px-1.5 text-[10px] font-bold text-black">{activeReminderAlerts.length}</span> : null}
+                </button>
+              </div>
+            )}
             {CHAT_UI_V2_ENABLED && recentConversations.length > 0 ? (
               <button type="button" className={styles.sectionLabel} onClick={() => setRecentCollapsed((value) => !value)}>
                 <span>Recent</span>
@@ -1497,11 +1547,26 @@ function ChatContent({ standalone }: { standalone: boolean }) {
         <main
           className={[
             CHAT_UI_V2_ENABLED ? styles.workspace : "min-w-0 flex-1 bg-[radial-gradient(circle_at_20%_0%,#10193a_0%,#0b1126_35%,#080d1d_100%)]",
-            (activeConversation || botOpen) ? styles.workspaceOpenMobile : "",
-            "flex",
+            (activeConversation || botOpen || remindersOpen) ? styles.workspaceOpenMobile : "",
+            "flex flex-col",
           ].join(" ")}
         >
-          {botOpen && botAvailability?.available ? <BotConversation onBack={goBackToList}/> : activeConversation ? (
+          {!remindersOpen && activeReminderAlerts.length > 0 && currentUserId != null ? (
+            <ReminderAlertBanner alerts={activeReminderAlerts} currentUserId={currentUserId} onMutate={() => { void mutateReminders(); }} />
+          ) : null}
+          {remindersOpen ? (
+            <RemindersPanel
+              key={reminderDraft ? `${reminderDraft.dueAt}-${reminderDraft.title}` : "blank"}
+              data={remindersData}
+              currentUserId={currentUserId ?? 0}
+              activeConversationId={activeConversation?.id ?? null}
+              activeConversationName={activeConversation?.name ?? null}
+              initialDraft={reminderDraft}
+              onClearDraft={() => setReminderDraft(null)}
+              onClose={() => setRemindersOpen(false)}
+              onMutate={() => { void mutateReminders(); }}
+            />
+          ) : botOpen && botAvailability?.available ? <BotConversation onBack={goBackToList}/> : activeConversation ? (
             <ChatWorkspace
               key={activeConversation.id}
               conversation={activeConversation}
@@ -1513,6 +1578,8 @@ function ChatContent({ standalone }: { standalone: boolean }) {
               onSelectConversation={setActiveConvId}
               onBack={goBackToList}
               onOpenProfile={(userId, name) => setProfileTarget({ userId, name })}
+              onOpenReminderDraft={(draft) => { setReminderDraft(draft); setRemindersOpen(true); }}
+              onReminderEvent={handleReminderEvent}
               onRegisterBackHandler={(handler) => {
                 workspaceBackRef.current = handler;
               }}
@@ -1672,6 +1739,8 @@ function ChatWorkspace({
   onSelectConversation,
   onBack,
   onOpenProfile,
+  onOpenReminderDraft,
+  onReminderEvent,
   onRegisterBackHandler,
   onMutateConversations,
   onPatchConversation,
@@ -1687,6 +1756,8 @@ function ChatWorkspace({
   onSelectConversation: (conversationId: number) => void;
   onBack: () => void;
   onOpenProfile: (userId: number, name: string) => void;
+  onOpenReminderDraft?: (draft: ParsedReminderDraft) => void;
+  onReminderEvent?: () => void;
   onRegisterBackHandler: (handler: (() => boolean) | null) => void;
   onMutateConversations: (delayMs?: number) => void;
   onPatchConversation: (patch: ConversationSidebarPatch) => void;
@@ -2095,6 +2166,9 @@ function ChatWorkspace({
       void mutateFiles();
       onMutateConversations(200);
     };
+    const onReminderEventLocal = () => {
+      onReminderEvent?.();
+    };
     const onRecruitmentStatus = (event: Event) => {
       const statusEvent = event as MessageEvent<string>;
       try {
@@ -2140,6 +2214,8 @@ function ChatWorkspace({
     stream.addEventListener("message.deleted", onMessageEvent);
     stream.addEventListener("thread.reply", onMessageEvent);
     stream.addEventListener("recruitment.status", onRecruitmentStatus);
+    stream.addEventListener("reminder.fired", onReminderEventLocal);
+    stream.addEventListener("reminder.updated", onReminderEventLocal);
     stream.addEventListener("reaction.updated", onCollabEvent);
     stream.addEventListener("conversation.updated", onCollabEvent);
     stream.addEventListener("member.changed", onCollabEvent);
@@ -2158,6 +2234,8 @@ function ChatWorkspace({
       stream.removeEventListener("message.deleted", onMessageEvent);
       stream.removeEventListener("thread.reply", onMessageEvent);
       stream.removeEventListener("recruitment.status", onRecruitmentStatus);
+      stream.removeEventListener("reminder.fired", onReminderEventLocal);
+      stream.removeEventListener("reminder.updated", onReminderEventLocal);
       stream.removeEventListener("reaction.updated", onCollabEvent);
       stream.removeEventListener("conversation.updated", onCollabEvent);
       stream.removeEventListener("member.changed", onCollabEvent);
@@ -2171,7 +2249,7 @@ function ChatWorkspace({
       stream.removeEventListener("call.timeout", onCallEvent);
       stream.close();
     };
-  }, [conversation.id, currentUserId, mutateMessages, mutateDetails, mutateFiles, mutateCallState, mutateCalendar, onMutateConversations]);
+  }, [conversation.id, currentUserId, mutateMessages, mutateDetails, mutateFiles, mutateCallState, mutateCalendar, onMutateConversations, onReminderEvent]);
 
   useEffect(() => {
     if (conversation.unread_count > 0) {
@@ -2369,6 +2447,28 @@ function ChatWorkspace({
       const mentions = parseMentionsFromText(trimmed);
       const plainText = stripMentionTokens(trimmed);
       if (!trimmed && !attachment) return;
+      if (!attachment && /^\/remind(?:me)?\s+/i.test(plainText)) {
+        setSending(true);
+        try {
+          const parsed = await apiFetchJson<{ ok: boolean; title?: string; dueAt?: string; stages?: { stage: string; at: string; label: string }[]; error?: string }>("/api/chat/reminders", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "parse", text: plainText }),
+          });
+          if (parsed.ok && parsed.title && parsed.dueAt) {
+            setMessageInput("");
+            resetComposer();
+            onOpenReminderDraft?.({ title: parsed.title, dueAt: parsed.dueAt, stages: parsed.stages ?? [] });
+          } else {
+            onToast(parsed.error || "Try: /remind Client meeting on 24 Dec at 3:30 PM", "error");
+          }
+        } catch (err) {
+          onToast(err instanceof ApiError ? err.message : "Could not parse reminder. Try: /remind Client meeting on 24 Dec at 3:30 PM", "error");
+        } finally {
+          setSending(false);
+        }
+        return;
+      }
       setSending(true);
       const optimisticMessage = buildOptimisticMessage(plainText, attachment, parentMessageId);
       const idempotencyKey = `chat-msg-${conversation.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -2426,7 +2526,7 @@ function ChatWorkspace({
         textareaRef.current?.focus();
       }
     },
-    [sending, buildOptimisticMessage, conversation.id, mutateMessages, onPatchConversation, onToast]
+    [sending, buildOptimisticMessage, conversation.id, mutateMessages, onPatchConversation, onToast, onOpenReminderDraft]
   );
 
   const sendComposer = useCallback(async () => {
