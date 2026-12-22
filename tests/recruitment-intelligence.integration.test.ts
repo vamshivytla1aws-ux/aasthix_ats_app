@@ -16,14 +16,15 @@ vi.mock("@/lib/db", () => {
 });
 vi.mock("@/lib/rbac", () => ({
   getAuthAccess: async () => state.user,
-  loadUserAccess: async (id: number) => id === 1 ? owner : id === 2 ? recruiter : outsider,
+  loadUserAccess: async (id: number) => id === 1 ? owner : id === 2 ? recruiter : id === 4 ? admin : outsider,
 }));
 vi.mock("@/lib/chat/realtimeBus", () => ({ publishChatEvent: state.sent }));
 
 import { applySheet, readSource, reviewFeedback, synchronize } from "@/lib/recruitmentIntelligence/sync";
 import { classifyRules, noticeDays, validDay, ctcPaise } from "@/lib/recruitmentIntelligence/domain";
 import { dateRange, report, searchCandidate } from "@/lib/recruitmentIntelligence/report";
-import { groupText, runRecruitmentTick, scheduledSlots } from "@/lib/recruitmentIntelligence/delivery";
+import { candidateText, enqueueMention, groupText, runRecruitmentDelivery, runRecruitmentTick, scheduledSlots } from "@/lib/recruitmentIntelligence/delivery";
+import { candidateStatusTerm } from "@/lib/recruitmentIntelligence/question";
 import { normalizeSheet, readSheet, type Source } from "@/lib/recruitmentIntelligence/sheet";
 import { GET, POST } from "@/app/api/recruitment-intelligence/route";
 
@@ -33,6 +34,7 @@ const recruiter: AuthAccess = { user_id: 2, email: "r@example.test", role: "recr
   access_scope: "own", permissions: { "candidates.view": true, "chat.view": true } };
 const outsider: AuthAccess = { user_id: 3, email: "staff@example.test", role: "employee",
   access_scope: "own", permissions: { "chat.view": true } };
+const admin: AuthAccess = { ...owner, user_id: 4, email: "admin@example.test", role: "admin" };
 const source: Source = { spreadsheet_id: "fictional_sheet_for_testing", worksheet: "Recruiting pilot", header_row: 1,
   column_mapping: {}, recruiter_mapping: { RecruiterA: 2, RecruiterB: 1 }, sync_enabled: false,
   interval_minutes: 5, last_attempt_at: null, last_success_at: null };
@@ -55,7 +57,7 @@ describe("Aasthix AI recruitment pilot", () => {
       CREATE TABLE job_team(job_id bigint, user_id bigint);
       ALTER TABLE applications ADD COLUMN assigned_recruiter_user_id bigint, ADD COLUMN stage text;
       ALTER TABLE candidates ADD COLUMN IF NOT EXISTS skills text;
-      INSERT INTO users(email,full_name) VALUES ('owner@example.test','Owner'),('r@example.test','Recruiter A'),('staff@example.test','Staff');
+      INSERT INTO users(email,full_name) VALUES ('owner@example.test','Owner'),('r@example.test','Recruiter A'),('staff@example.test','Staff'),('admin@example.test','Admin');
     `);
     for (const file of ["0013_applications_interview_schedule.sql", "0041_chat.sql", "0054_single_candidate_match_checks.sql",
       "0059_pipeline_interview_enhancements.sql"]) await db.exec(readFileSync(`migrations/${file}`, "utf8"));
@@ -182,6 +184,53 @@ describe("Aasthix AI recruitment pilot", () => {
     expect(failed.error).toContain("Google service account");
     expect(new Date((await readSource())!.last_success_at!).toISOString()).toBe(new Date(before!.last_success_at!).toISOString());
     expect((await state.db!.query("SELECT id FROM recruitment_sheet_submissions WHERE missing_since IS NULL")).rows).toHaveLength(2);
+  });
+
+  it("answers candidate status questions using the ATS and scoped Sheet records", async () => {
+    const db = state.db!;
+    const question = "What is the status of Private Name?";
+    expect(candidateStatusTerm(question)).toBe("Private Name");
+    expect(candidateStatusTerm("@Aasthix AI, any update on Jean-Luc D’Souza?")).toBe("Jean-Luc D’Souza");
+    expect(candidateStatusTerm("Where is ATS #2 in the pipeline?")).toBe("ATS #2");
+    expect(candidateStatusTerm("Status of the open jobs?")).toBeNull();
+    expect(candidateStatusTerm("Any update on the company retreat?")).toBeNull();
+    await db.exec("UPDATE applications SET interview_datetime = '2026-12-21T15:00:00Z', interview_scheduled = FALSE WHERE id=2");
+    state.user = owner;
+    const privateAnswer = await POST(request({ action: "question", question }));
+    expect(privateAnswer.status).toBe(200);
+    expect(await privateAnswer.json()).toMatchObject({ candidate: { sheet: [], ats: [{ full_name: "Private Name", applications: [{ stage: "Selected", interview_datetime: null }] }] } });
+    state.user = recruiter;
+    const scopedAnswer = await POST(request({ action: "question", question }));
+    expect(await scopedAnswer.json()).toMatchObject({ candidate: { sheet: [], ats: [] } });
+    const sheetAnswer = await searchCandidate(owner, "Sheet #007", { exactName: true });
+    expect(candidateText({ ...sheetAnswer, stale: false })).toContain("synced Sheet #007");
+    expect(candidateText({ ...sheetAnswer, stale: true })).toContain("stale");
+
+    const askGroup = async (group: number, text: string) => {
+      const queued = await db.query<{ id: number }>(`INSERT INTO messages(conversation_id,sender_id,content)
+        VALUES($1,1,$2) RETURNING id`, [group, text]);
+      await enqueueMention(group, owner, queued.rows[0].id, text);
+    };
+    // The recruiting group currently has a recruiter limited to their own work.
+    await askGroup(2, question);
+    expect(await runRecruitmentDelivery(date)).toMatchObject({ delivered: 1 });
+    const replies = () => db.query<{ conversation_id: number; content: string }>(`SELECT m.conversation_id,m.content FROM messages m
+      JOIN recruitment_report_deliveries d ON d.message_id=m.id WHERE d.delivery_key LIKE 'mention:%' ORDER BY m.id`);
+    expect((await replies()).rows[0].content).toMatch(/Open Candidate lookup/);
+    expect((await replies()).rows[0].content).not.toContain("Private Name");
+
+    await db.exec("DELETE FROM conversation_members WHERE conversation_id=2 AND user_id=2; INSERT INTO conversation_members(conversation_id,user_id) VALUES(1,4),(2,4)");
+    await askGroup(1, question);
+    await askGroup(2, "@Aasthix AI, status of Private Name?");
+    await askGroup(1, "Status of our submissions?");
+    expect(await runRecruitmentDelivery(date)).toMatchObject({ delivered: 2 });
+    expect(await runRecruitmentDelivery(date)).toMatchObject({ delivered: 0 });
+    const delivered = (await replies()).rows.slice(1);
+    expect(delivered.map(row => Number(row.conversation_id))).toEqual([1, 2]);
+    for (const row of delivered) {
+      expect(row.content).toContain("Private Name (ATS #2)\nSelected · Designer · Protected client");
+      expect(row.content).not.toMatch(/@example\.test|Interview scheduled/);
+    }
   });
 
   it("uses Sheets read-only scope and keeps displayed submission IDs", async () => {

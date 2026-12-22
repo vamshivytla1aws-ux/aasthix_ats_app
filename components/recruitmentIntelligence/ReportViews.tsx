@@ -123,11 +123,16 @@ export function CandidateLookup({ initialTerm = "" }: { initialTerm?: string }) 
       <button className="rounded-lg border border-current/25 px-3 text-sm" disabled={busy}>{busy ? "Searching…" : "Search"}</button>
     </form>
     {error && <p className="mt-2 text-sm" role="alert">{error}</p>}
-    {result && <div className="mt-3 grid gap-3 lg:grid-cols-2">
+    {result && <CandidateResults result={result}/>}
+  </details>;
+}
+
+function CandidateResults({ result, expanded = false }: { result: CandidateResult; expanded?: boolean }) {
+  return <div className="mt-3 grid gap-3 lg:grid-cols-2">
       <section><h4 className="font-semibold">Google Sheet</h4>
         {result.stale && <p className="text-sm opacity-75">The Sheet snapshot is stale or unavailable.</p>}
         {!result.sheet.length && <p className="text-sm opacity-75">No authorized Sheet matches.</p>}
-        {result.sheet.map(row => <details className="mt-2 rounded-lg border border-current/15 p-2 text-sm" key={row.id}>
+        {result.sheet.map(row => <details open={expanded && result.sheet.length === 1 || undefined} className="mt-2 rounded-lg border border-current/15 p-2 text-sm" key={row.id}>
           <summary className="cursor-pointer">{row.candidate} · {row.client} · #{row.source_no}</summary>
           <p className="mt-1">{row.role} · {row.submitted_on} · {label(row.status)} · Sheet record ID {row.id}</p>
           {row.missing_since && <p className="opacity-75">Historical record. The submission has disappeared from the worksheet.</p>}
@@ -140,7 +145,7 @@ export function CandidateLookup({ initialTerm = "" }: { initialTerm?: string }) 
       </section>
       <section><h4 className="font-semibold">ATS candidate records</h4>
         {!result.ats.length && <p className="text-sm opacity-75">No authorized ATS matches.</p>}
-        {result.ats.map(row => <details key={row.id} className="mt-2 rounded-lg border border-current/15 p-2 text-sm">
+        {result.ats.map(row => <details open={expanded && result.ats.length === 1 || undefined} key={row.id} className="mt-2 rounded-lg border border-current/15 p-2 text-sm">
           <summary className="cursor-pointer">{row.full_name} · ATS #{row.id}</summary>
                     <p className="mt-2">{[row.location, row.skills].filter(Boolean).join(" · ")}</p>
           {row.can_open_profile && <Link className="underline" href={`/candidates/${row.id}`}>Open candidate profile</Link>}
@@ -151,12 +156,11 @@ export function CandidateLookup({ initialTerm = "" }: { initialTerm?: string }) 
           </li>)}</ul>
         </details>)}
       </section>
-    </div>}
-  </details>;
+    </div>;
 }
 
 const suggestions = ["Today's update", "Weekly report", "Recruiter performance", "Client status", "Pending feedback", "Rejection analysis", "Upcoming interviews", "Joining status"];
-type Turn = { kind: Kind; period: Period; report: Report; filters?: Record<string, string> };
+type Turn = { kind: Kind; period: Period; report: Report; filters?: Record<string, string> } | { candidate: CandidateResult };
 export function BotConversation({ onBack }: { onBack: () => void }) {
   const { data, mutate } = useSWR<{ history: { id: string; question: string }[] }>(`${endpoint}?view=history`, load);
   const [question, setQuestion] = useState("");
@@ -166,7 +170,7 @@ export function BotConversation({ onBack }: { onBack: () => void }) {
   const [answer, setAnswer] = useState<Turn>();
   async function ask(text: string) {
     if (busy || text.trim().length < 2) return;
-    setBusy(true); setError(""); setLastQuestion(text);
+    setBusy(true); setError(""); setLastQuestion(text); setAnswer(undefined);
     try {
       setAnswer(await post<Turn>({ action: "question", question: text }));
       setQuestion(""); void mutate();
@@ -188,13 +192,15 @@ export function BotConversation({ onBack }: { onBack: () => void }) {
         <ul className="mt-2">{data.history.slice().reverse().map(turn => <li key={turn.id}>
           <button type="button" disabled={busy} onClick={() => void ask(turn.question)} className="py-1 text-left text-sm underline">{turn.question}</button>
         </li>)}</ul></details>}
-      {busy && <p role="status" className="text-sm">Loading your authorized report…</p>}
+      {busy && <p role="status" className="text-sm">Checking recruitment records…</p>}
       {error && <div role="alert" className="rounded-lg border border-red-500/50 p-3 text-sm">{error} <button type="button" className="ml-2 underline" onClick={() => void ask(lastQuestion)}>Retry</button></div>}
-      {answer && <ReportView result={answer.report} kind={answer.kind} period={answer.period}
-        filters={answer.filters && Object.keys(answer.filters).length ? "&" + new URLSearchParams(answer.filters) : ""} compact/>}
+      {answer && ("candidate" in answer
+        ? <CandidateResults result={answer.candidate} expanded/>
+        : <ReportView result={answer.report} kind={answer.kind} period={answer.period}
+          filters={answer.filters && Object.keys(answer.filters).length ? "&" + new URLSearchParams(answer.filters) : ""} compact/>)}
     </div>
     <form className="flex gap-2 border-t border-[var(--chat-border)] p-3" onSubmit={e => { e.preventDefault(); void ask(question); }}>
-      <input aria-label="Ask Aasthix AI" value={question} onChange={e => setQuestion(e.target.value)} maxLength={400} placeholder="Ask about recruiting activity"
+      <input aria-label="Ask Aasthix AI" value={question} onChange={e => setQuestion(e.target.value)} maxLength={400} placeholder="Ask about a candidate or recruiting activity"
         className="min-w-0 flex-1 rounded-xl border border-[var(--chat-border)] bg-transparent p-2 text-sm"/>
       <button aria-label="Send question" disabled={busy || question.trim().length < 2} className="rounded-xl bg-[var(--chat-primary)] px-3 text-white disabled:opacity-50"><Send className="h-4 w-4"/></button>
     </form>

@@ -2,7 +2,7 @@ import { query } from "../db";
 import type { AuthAccess } from "../rbac";
 import { candidateAccessPredicate } from "../dataScope";
 import { identityKey, indiaTime, normalizeEmail, normalizePhone, offsetDay } from "./domain";
-import { readSource } from "./sync";
+import { readSource, type Sql } from "./sync";
 
 export const canManage = (access: AuthAccess) => access.role === "workspace_owner" && access.permissions["candidates.view"];
 export const canSeeAll = (access: AuthAccess) => Boolean(access.permissions["candidates.view"] &&
@@ -179,7 +179,9 @@ export function interpret(question: string, previous?: { kind: Kind; period: Per
   return { period: explicit ?? previous?.period ?? "today", kind: kind ?? (explicit ? previous?.kind ?? "overview" : null), filters };
 }
 
-export async function searchCandidate(access: AuthAccess, input: string) {
+export async function searchCandidate(access: AuthAccess, input: string, {
+  exactName = false, db = { query },
+}: { exactName?: boolean; db?: Sql } = {}) {
   const term = input.trim();
   const email = normalizeEmail(term);
   const phone = /^[+\d ()-]+$/.test(term) ? normalizePhone(term) : "";
@@ -189,10 +191,10 @@ export async function searchCandidate(access: AuthAccess, input: string) {
   const name = !email && !phoneLookup && !atsId && !sheetId ? term : null;
   const sheetMatch = `(
     ($3::text IS NOT NULL AND email_key=$3) OR ($4::text IS NOT NULL AND phone_key=$4)
-    OR ($5::text IS NOT NULL AND strpos(lower(candidate),lower($5))>0)
+    OR ($5::text IS NOT NULL AND ${exactName ? "lower(regexp_replace(trim(candidate),'[[:space:]]+',' ','g'))=lower($5)" : "strpos(lower(candidate),lower($5))>0"})
     OR ($6::text IS NOT NULL AND source_no=$6)
   )`;
-  const sheet = await query(`SELECT id,source_no,candidate,client,role,submitted_on::text,feedback,status,notice_days,missing_since,last_status
+  const sheet = await db.query(`SELECT id,source_no,candidate,client,role,submitted_on::text,feedback,status,notice_days,missing_since,last_status
     FROM recruitment_sheet_submissions s
     LEFT JOIN LATERAL (SELECT jsonb_agg(h) AS last_status FROM (
       SELECT detected_at,previous_status,current_status,previous_feedback,current_feedback FROM recruitment_sheet_changes
@@ -204,9 +206,11 @@ export async function searchCandidate(access: AuthAccess, input: string) {
     ORDER BY submitted_on DESC,id DESC LIMIT 30`,
   [canSeeAll(access), access.user_id, email ? identityKey(`email:${email}`) : null, phoneLookup ? identityKey(`phone:${phone}`) : null,
     name, sheetId ?? (/^\d{1,7}$/.test(term) ? term : null)]);
-  const ats = await query(`SELECT c.id,c.full_name,c.skills,c.location,
+  const ats = await db.query(`SELECT c.id,c.full_name,c.skills,c.location,
     ${candidateAccessPredicate("c","$2")} AS can_open_profile,
-    COALESCE(jsonb_agg(jsonb_build_object('id',a.id,'client',j.company,'role',j.title,'stage',COALESCE(a.stage,a.status),'interview_datetime',a.interview_datetime,'interview_history',COALESCE(rounds.events,'[]'::jsonb),'match',checks.score)
+    COALESCE(jsonb_agg(jsonb_build_object('id',a.id,'client',j.company,'role',j.title,'stage',COALESCE(a.stage,a.status),
+      'interview_datetime',CASE WHEN a.interview_scheduled THEN a.interview_datetime END,
+      'interview_history',COALESCE(rounds.events,'[]'::jsonb),'match',checks.score)
       ORDER BY a.id DESC) FILTER(WHERE a.id IS NOT NULL),'[]'::jsonb) AS applications
     FROM candidates c LEFT JOIN applications a ON a.candidate_id=c.id LEFT JOIN jobs j ON j.id=a.job_id
     LEFT JOIN LATERAL (SELECT jsonb_agg(e) AS events FROM (
@@ -217,10 +221,10 @@ export async function searchCandidate(access: AuthAccess, input: string) {
     WHERE (${atsPredicate("a")} OR a.id IS NULL AND c.created_by_user_id=$2::bigint) AND (
       ($3::text IS NOT NULL AND lower(trim(c.email))=$3)
       OR ($4::text IS NOT NULL AND regexp_replace(regexp_replace(COALESCE(c.phone,''),'[^0-9]','','g'),'^(0091|91)(?=[0-9]{10}$)','')=$4)
-      OR ($5::text IS NOT NULL AND strpos(lower(c.full_name),lower($5))>0)
+      OR ($5::text IS NOT NULL AND ${exactName ? "lower(regexp_replace(trim(c.full_name),'[[:space:]]+',' ','g'))=lower($5)" : "strpos(lower(c.full_name),lower($5))>0"})
       OR ($6::bigint IS NOT NULL AND c.id=$6))
     GROUP BY c.id,c.full_name ORDER BY c.full_name,c.id LIMIT 30`,
   [canSeeAll(access), access.user_id, email || null, phoneLookup ? phone : null,
     name, atsId]);
-  return { sheet: sheet.rows, ats: ats.rows, ...freshness(await readSource(), new Date()) };
+  return { sheet: sheet.rows, ats: ats.rows, ...freshness(await readSource(db), new Date()) };
 }

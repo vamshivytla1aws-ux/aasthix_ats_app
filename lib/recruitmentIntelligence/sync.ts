@@ -5,7 +5,7 @@ import { classification, identityKey, normalizeEmail, normalizeLabel, normalizeP
 import { digest, normalizeSheet, readSheet, sheetIssue, spreadsheetId, type Source, type SourceInput, type SheetIssue } from "./sheet";
 
 export const botEnabled = () => process.env.RECRUITMENT_BOT_ENABLED === "true";
-type Sql = { query: (text: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount?: number | null }> };
+export type Sql = { query: (text: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount?: number | null }> };
 export const readSource = async (db: Sql = { query }): Promise<Source | null> =>
   (await db.query("SELECT * FROM recruitment_sheet_source WHERE id = 1")).rows[0] ?? null;
 

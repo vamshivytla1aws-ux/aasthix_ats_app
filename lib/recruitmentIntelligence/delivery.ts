@@ -4,7 +4,8 @@ import { publishChatEvent } from "../chat/realtimeBus";
 import { loadUserAccess, type AuthAccess } from "../rbac";
 import { refreshAlerts } from "./alerts";
 import { indiaTime, offsetDay } from "./domain";
-import { canManage, canSeeAll, canUseBot, interpret, readable, report, type Period, type Report } from "./report";
+import { candidateStatusTerm, isBotMention, stripBotMention } from "./question";
+import { canManage, canSeeAll, canUseBot, interpret, readable, report, searchCandidate, type Period, type Report } from "./report";
 import { audit, botEnabled, synchronize, transaction } from "./sync";
 
 export const BOT_EMAIL = "recruitment-bot@aasthix.invalid";
@@ -70,16 +71,18 @@ async function approvedGroup(db: PoolClient, id: number, audience: Audience) {
   // External guests have a separate message API and must never be a bot audience.
   await db.query("LOCK TABLE chat_external_invites, conversation_members, users, user_permissions IN SHARE MODE");
   const group = await db.query("SELECT id FROM conversations WHERE id=$1 AND type='group' FOR UPDATE", [id]);
-  if (!group.rowCount) return false;
+  if (!group.rowCount) return null;
   const guests = await db.query("SELECT 1 FROM chat_external_invites WHERE conversation_id=$1 AND revoked_at IS NULL AND expires_at>NOW()", [id]);
-  if (guests.rowCount) return false;
+  if (guests.rowCount) return null;
   const members = (await db.query("SELECT user_id FROM conversation_members WHERE conversation_id=$1", [id])).rows;
-  if (!members.length || members.length > 100) return false;
+  if (!members.length || members.length > 100) return null;
+  let allWorkspaceWide = true;
   for (const member of members) {
     const access = await loadUserAccess(Number(member.user_id), undefined, db);
-    if (!access || !access.permissions["chat.view"] || !canUseBot(access) || (audience === "management" && !canSeeAll(access))) return false;
+    if (!access || !access.permissions["chat.view"] || !canUseBot(access)) return null;
+    allWorkspaceWide &&= canSeeAll(access);
   }
-  return true;
+  return audience === "management" && !allWorkspaceWide ? null : { allWorkspaceWide };
 }
 
 type Target = { audience: Audience; conversation_id: string; approved_by: string; enabled: boolean };
@@ -98,27 +101,42 @@ export async function setTarget(audience: Audience, id: number, enabled: boolean
   });
 }
 
-async function post(target: Target, key: string, content: string, requester?: number) {
+async function post(target: Target, key: string, content: string | { messageId: number; requester: number; original: string; summary: string | null }) {
   const conversationId = Number(target.conversation_id);
   const message = await transaction(async db => {
     await db.query("SELECT pg_advisory_xact_lock(1236944)");
     const fresh = await db.query("SELECT * FROM recruitment_report_targets WHERE audience=$1 FOR UPDATE", [target.audience]);
     const current: Target | undefined = fresh.rows[0];
     if (!current?.enabled || Number(current.conversation_id) !== conversationId) return null;
-    if (!await approvedGroup(db, conversationId, target.audience)) return null;
+    const group = await approvedGroup(db, conversationId, target.audience);
+    if (!group) return null;
     const approver = await loadUserAccess(Number(current.approved_by), undefined, db);
     if (!approver || !canManage(approver)) return null;
-    if (requester) {
-      const access = await loadUserAccess(requester, undefined, db);
-      const checked = await db.query("SELECT 1 FROM conversation_members WHERE conversation_id=$1 AND user_id=$2", [conversationId, requester]);
+    let reply = typeof content === "string" ? content : null;
+    if (typeof content !== "string") {
+      const access = await loadUserAccess(content.requester, undefined, db);
+      const checked = await db.query("SELECT 1 FROM conversation_members WHERE conversation_id=$1 AND user_id=$2", [conversationId, content.requester]);
       if (!access?.permissions["chat.view"] || !canUseBot(access) || !checked.rowCount) return null;
+      const original = (await db.query(`SELECT content FROM messages WHERE id=$1 AND conversation_id=$2
+        AND sender_id=$3 AND deleted_at IS NULL AND NOT is_system FOR SHARE`,
+      [content.messageId, conversationId, content.requester])).rows[0];
+      if (!original || original.content !== content.original) return null;
+      const term = candidateStatusTerm(original.content);
+      if (term) {
+        reply = group.allWorkspaceWide && canSeeAll(access)
+          ? candidateText(await searchCandidate(access, term, { exactName: true, db }))
+          : "Aasthix AI · Open Candidate lookup in Recruitment Intelligence to see the candidate records you have access to.";
+      } else if (isBotMention(original.content)) {
+        reply = content.summary;
+      }
     }
+    if (!reply) return null;
     const claimed = await db.query(`INSERT INTO recruitment_report_deliveries(delivery_key,audience,conversation_id)
       VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING delivery_key`, [key, target.audience, conversationId]);
     if (!claimed.rowCount) return null;
     const inserted = await db.query(`INSERT INTO messages(conversation_id,sender_id,content,is_system)
       SELECT $1,id,$2,TRUE FROM users WHERE email=$3 AND is_active=FALSE AND password_hash IS NULL
-      RETURNING *`, [conversationId, content, BOT_EMAIL]);
+      RETURNING *`, [conversationId, reply, BOT_EMAIL]);
     const saved = inserted.rows[0];
     if (!saved) throw new Error("Recruitment chat system identity is unavailable.");
     await db.query("UPDATE conversations SET updated_at=NOW() WHERE id=$1", [conversationId]);
@@ -129,10 +147,38 @@ async function post(target: Target, key: string, content: string, requester?: nu
   return Boolean(message);
 }
 
+export function candidateText(result: Awaited<ReturnType<typeof searchCandidate>>) {
+  const title = "Aasthix AI · Candidate status";
+  const clean = (value: string) => value.replace(/[\s@]+/g, " ").trim().slice(0, 110);
+  const ats = result.ats[0];
+  if (result.ats.length > 1) {
+    return `${title}\nMultiple ATS records match this name. Use Candidate lookup to confirm the record, then ask for its ATS ID.`;
+  }
+  if (ats) {
+    const applications = ats.applications as { stage: string; client: string; role: string; interview_datetime: string | null }[];
+    const lines = applications.slice(0, 5).map(item => {
+      const summary = [item.stage, item.role, item.client].filter(Boolean).map(clean).join(" · ");
+      if (!item.interview_datetime) return summary;
+      const date = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" });
+      return `${summary} · Interview scheduled for ${date.format(new Date(item.interview_datetime))} IST`;
+    });
+    if (applications.length > 5) lines.push("Open Candidate lookup for the remaining applications.");
+    return [`${title} · ${clean(ats.full_name)} (ATS #${ats.id})`, ...(lines.length ? lines : ["No ATS application stage is recorded."])].join("\n");
+  }
+  const sheet = result.sheet.filter(row => !row.missing_since);
+  if (result.stale) return `${title}\nNo matching ATS record. The last synced Sheet data is unavailable or stale.`;
+  if (sheet.length > 1) return `${title}\nMultiple Sheet submissions match. Use Candidate lookup or ask for a specific Sheet number.`;
+  if (sheet.length === 1) {
+    const row = sheet[0];
+    return `${title} · ${clean(row.candidate)} (synced Sheet #${clean(row.source_no)})\n${[readable(row.status), row.role, row.client].filter(Boolean).map(clean).join(" · ")}`;
+  }
+  return `${title}\nNo exact match in the ATS or current Sheet data. Check the name or use Candidate lookup.`;
+}
+
 export async function enqueueMention(conversationId: number, requester: AuthAccess, messageId: unknown, content: string) {
   if (!botEnabled() || process.env.RECRUITMENT_CHAT_DELIVERY_ENABLED !== "true" ||
-      !canUseBot(requester) || !/@AasthixAI\b/i.test(content)) return;
-  const request = interpret(content.replace(/@AasthixAI\b/gi, ""));
+      !canUseBot(requester) || (!isBotMention(content) && !candidateStatusTerm(content))) return;
+  const request = interpret(stripBotMention(content));
   await query(`INSERT INTO recruitment_bot_mentions(message_id,conversation_id,requester_id,report_period)
     SELECT $1,$2,$3,$4 WHERE EXISTS (SELECT 1 FROM recruitment_report_targets WHERE conversation_id=$2 AND enabled)
     ON CONFLICT DO NOTHING`, [messageId, conversationId, requester.user_id, request.period]);
@@ -170,13 +216,18 @@ export async function runRecruitmentDelivery(now = new Date()) {
       if (await post(target, `schedule:${target.audience}:${target.conversation_id}:${slot.key}`, groupText(result, target.audience, slot.label, recent))) delivered++;
     }
   }
-  const mentions = await query(`SELECT r.* FROM recruitment_bot_mentions r JOIN messages m ON m.id=r.message_id
+  const mentions = await query(`SELECT r.*, m.content FROM recruitment_bot_mentions r JOIN messages m ON m.id=r.message_id
     WHERE r.finished_at IS NULL AND r.created_at>NOW()-INTERVAL '1 day' AND m.deleted_at IS NULL
     ORDER BY r.created_at LIMIT 20`, []);
   for (const mention of mentions.rows) {
     const target = targets.find(row => Number(row.conversation_id) === Number(mention.conversation_id));
-    if (target && await post(target, `mention:${mention.message_id}`,
-        groupText(await getReport(mention.report_period), target.audience, "Recruitment summary"), Number(mention.requester_id))) delivered++;
+    if (target) {
+      const summary = isBotMention(mention.content) && !candidateStatusTerm(mention.content)
+        ? groupText(await getReport(mention.report_period), target.audience, "Recruitment summary") : null;
+      if (await post(target, `mention:${mention.message_id}`, {
+        messageId: Number(mention.message_id), requester: Number(mention.requester_id), original: mention.content, summary,
+      })) delivered++;
+    }
     await query("UPDATE recruitment_bot_mentions SET finished_at=NOW() WHERE message_id=$1", [mention.message_id]);
   }
   return { delivered };
