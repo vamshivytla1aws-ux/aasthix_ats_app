@@ -3,24 +3,35 @@ type CandidateHeaderData = {
   name: string;
   email: string | null;
   phone: string | null;
-  current_salary: number | null;
-  expected_salary: number | null;
+  current_salary: number | string | null;
+  expected_salary: number | string | null;
   notice_period?: string | null;
   status: "Active" | "Placed";
 };
 
 type Density = "comfortable" | "compact" | "ultra";
 
-function formatINR(value: number | null) {
+function formatINR(value: number | string | null | undefined) {
   if (value === null || value === undefined) return "—";
+  let num: number;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return "—";
+    const parsed = Number(trimmed.replace(/,/g, ""));
+    if (!Number.isFinite(parsed)) return trimmed;
+    num = parsed;
+  } else {
+    if (!Number.isFinite(value)) return "—";
+    num = value;
+  }
   try {
     return new Intl.NumberFormat("en-IN", {
       style: "currency",
       currency: "INR",
       maximumFractionDigits: 0,
-    }).format(value);
+    }).format(num);
   } catch {
-    return `₹${Math.round(value).toLocaleString("en-IN")}`;
+    return `₹${Math.round(num).toLocaleString("en-IN")}`;
   }
 }
 
