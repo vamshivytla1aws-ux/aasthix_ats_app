@@ -216,7 +216,7 @@ export async function atsDailyDelta(db: Sql, day: string): Promise<AtsDailyDelta
 
 export function formatHourlyGroupText(input: {
   result: Report;
-  audience: "management" | "recruiting";
+  audience: "management" | "recruiting" | "hourly";
   slot: HourlySlot;
   allMembersWorkspaceWide: boolean;
   delta?: HourlyDelta | null;
@@ -231,8 +231,8 @@ export function formatHourlyGroupText(input: {
 
   const lastSync = `Sheet last synced: ${new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" }).format(new Date(result.lastSuccessAt!))} IST`;
 
-  // Scoped recruiting groups never receive workspace-wide client/recruiter breakdowns.
-  if (audience === "recruiting" && !allMembersWorkspaceWide) {
+  // Scoped recruiting/hourly groups never receive workspace-wide client/recruiter breakdowns.
+  if (audience !== "management" && !allMembersWorkspaceWide) {
     if (delta) {
       const total = delta.newSubmissions + delta.statusChanges;
       lines.push(
