@@ -25,11 +25,12 @@ import { classifyRules, noticeDays, validDay, ctcPaise } from "@/lib/recruitment
 import { dateRange, report, searchCandidate } from "@/lib/recruitmentIntelligence/report";
 import { candidateText, enqueueMention, groupText, runRecruitmentDelivery, runRecruitmentTick, scheduledSlots } from "@/lib/recruitmentIntelligence/delivery";
 import { candidateStatusTerm, describeInterview } from "@/lib/recruitmentIntelligence/question";
+import { boardAnswer, boardQuestion } from "@/lib/recruitmentIntelligence/board";
 import { normalizeSheet, readSheet, type Source } from "@/lib/recruitmentIntelligence/sheet";
 import { GET, POST } from "@/app/api/recruitment-intelligence/route";
 
 const owner: AuthAccess = { user_id: 1, email: "owner@example.test", role: "workspace_owner",
-  access_scope: "all", permissions: { "candidates.view": true, "chat.view": true, "analytics.view": true } };
+  access_scope: "all", permissions: { "candidates.view": true, "chat.view": true, "analytics.view": true, "pipeline.view": true, "interviews.view": true } };
 const recruiter: AuthAccess = { user_id: 2, email: "r@example.test", role: "recruiter",
   access_scope: "own", permissions: { "candidates.view": true, "chat.view": true } };
 const outsider: AuthAccess = { user_id: 3, email: "staff@example.test", role: "employee",
@@ -60,8 +61,8 @@ describe("Aasthix AI recruitment pilot", () => {
       ALTER TABLE candidates ADD COLUMN IF NOT EXISTS skills text;
       INSERT INTO users(email,full_name) VALUES ('owner@example.test','Owner'),('r@example.test','Recruiter A'),('staff@example.test','Staff'),('admin@example.test','Admin');
     `);
-    for (const file of ["0013_applications_interview_schedule.sql", "0041_chat.sql", "0054_single_candidate_match_checks.sql",
-      "0059_pipeline_interview_enhancements.sql"]) await db.exec(readFileSync(`migrations/${file}`, "utf8"));
+    for (const file of ["0013_applications_interview_schedule.sql", "0034_applications_interview_ops.sql", "0041_chat.sql", "0054_single_candidate_match_checks.sql",
+      "0059_pipeline_interview_enhancements.sql", "0062_applications_interview_substatus.sql"]) await db.exec(readFileSync(`migrations/${file}`, "utf8"));
     await db.exec(`
       ALTER TABLE messages ADD COLUMN deleted_at timestamptz;
       CREATE TABLE chat_external_invites(conversation_id bigint, revoked_at timestamptz, expires_at timestamptz);
@@ -289,6 +290,39 @@ describe("Aasthix AI recruitment pilot", () => {
       ai.mockRestore();
       vi.stubEnv("RECRUITMENT_CHAT_AI_ENABLED", "false");
       vi.stubEnv("OPENAI_API_KEY", undefined);
+    }
+  });
+
+  it("answers Simha's board question in both groups without Sheets or AI, and protects access", async () => {
+    const db = state.db!;
+    const question = "How many Interviews scheduled for today";
+    const parsed = boardQuestion(question);
+    expect(parsed).toEqual({ kind: "interviews", time: "today" });
+    expect(boardQuestion("Did Tara Fiction finish her interview today?")).toBeNull();
+    expect(boardQuestion("How many interviews are scheduled for tomorrow?")).toMatchObject({ time: "tomorrow" });
+    expect(boardQuestion("How many candidates are in the selected stage?")).toEqual({ kind: "pipeline", stage: "Selected" });
+    const lastSync = (await readSource())!.last_success_at;
+    await db.exec(`UPDATE recruitment_sheet_source SET last_success_at=NULL;
+      UPDATE applications SET stage='Interview',interview_scheduled=TRUE,interview_datetime='2026-12-21T18:30:00Z',interview_substatus='scheduled' WHERE id=1;
+      UPDATE applications SET stage='Interview',interview_scheduled=TRUE,interview_datetime='2026-12-22T04:00:00Z',interview_substatus='completed_followup' WHERE id=2;
+      INSERT INTO candidates(full_name,email) VALUES ('Boundary Fiction','boundary@example.test');
+      INSERT INTO applications(job_id,candidate_id,stage,interview_scheduled,interview_datetime) VALUES(1,3,'Interview',true,'2026-12-22T18:30:00Z');`);
+    const ask = async (conversation: number) => {
+      const row = (await db.query<{ id: number }>(`INSERT INTO messages(conversation_id,sender_id,content,created_at)
+        VALUES($1,4,$2,'2026-12-22T11:32:48Z') RETURNING id`, [conversation, question])).rows[0];
+      await enqueueMention(conversation, admin, row.id, question);
+      expect(await runRecruitmentDelivery(date)).toMatchObject({ delivered: 1 });
+      return (await db.query<{ content: string }>(`SELECT m.content FROM recruitment_report_deliveries d JOIN messages m ON m.id=d.message_id
+        WHERE d.delivery_key=$1`, [`mention:${row.id}`])).rows[0].content;
+    };
+    try {
+      expect(await ask(1)).toContain("ATS interviews · 2026-12-22 (IST)\n1 interview scheduled");
+      expect(await ask(2)).toContain("includes members without board access");
+      await db.exec("DELETE FROM conversation_members WHERE conversation_id=2 AND user_id=2");
+      expect(await ask(2)).toContain("1 interview scheduled");
+      expect(await boardAnswer(db, { kind: "interviews", time: "tomorrow" }, new Date("2026-12-22T11:32:48Z"))).toContain("2026-12-23 (IST)\n1 interview");
+    } finally {
+      await db.query("UPDATE recruitment_sheet_source SET last_success_at=$1", [lastSync]);
     }
   });
 
