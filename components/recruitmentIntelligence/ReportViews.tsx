@@ -5,6 +5,7 @@ import useSWR from "swr";
 import Link from "next/link";
 import { Bot, ChevronLeft, Send } from "lucide-react";
 import { apiFetchJson } from "@/lib/apiClient";
+import { describeInterview } from "@/lib/recruitmentIntelligence/question";
 import type { Kind, Period, Report } from "@/lib/recruitmentIntelligence/report";
 
 export const endpoint = "/api/recruitment-intelligence";
@@ -99,7 +100,7 @@ type CandidateResult = {
   stale: boolean;
   sheet: { id: string; source_no: string; candidate: string; client: string; role: string; submitted_on: string; feedback: string; status: string; notice_days: number | null; missing_since?: string;
     last_status: { detected_at: string; previous_status: string; current_status: string; previous_feedback: string; current_feedback: string }[] | null }[];
-  ats: { id: string; full_name: string; skills?: string; location?: string; can_open_profile: boolean; applications: { id: string; client: string; role: string; stage: string; interview_datetime?: string; match?: number; interview_history: { created_at: string; event_type: string; new_round_label: string | null }[] }[] }[];
+  ats: { id: string; full_name: string; skills?: string; location?: string; can_open_profile: boolean; applications: { id: string; client: string; role: string; stage: string; interview_datetime?: string; interview_round_status?: string; match?: number; interview_history: { created_at: string; event_type: string; new_round_label: string | null }[] }[] }[];
 };
 export function CandidateLookup({ initialTerm = "" }: { initialTerm?: string }) {
   const [term, setTerm] = useState(initialTerm);
@@ -151,7 +152,7 @@ function CandidateResults({ result, expanded = false }: { result: CandidateResul
           {row.can_open_profile && <Link className="underline" href={`/candidates/${row.id}`}>Open candidate profile</Link>}
           <ul className="mt-2 space-y-2">{row.applications.map(item => <li key={item.id}>
             {item.client} · {item.role} · {item.stage} · Application #{item.id}{item.match != null && ` · JD match ${item.match}%`}
-            {item.interview_datetime && <p>Interview {new Date(item.interview_datetime).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST</p>}
+            {item.interview_datetime && <p>{describeInterview(item.interview_datetime, item.interview_round_status)}</p>}
             {item.interview_history.map((event, index) => <p key={index}>{new Date(event.created_at).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })} · {event.event_type} {event.new_round_label}</p>)}
           </li>)}</ul>
         </details>)}

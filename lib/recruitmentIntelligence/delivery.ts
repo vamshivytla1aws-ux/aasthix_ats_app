@@ -4,9 +4,9 @@ import { publishChatEvent } from "../chat/realtimeBus";
 import { loadUserAccess, type AuthAccess } from "../rbac";
 import { refreshAlerts } from "./alerts";
 import { indiaTime, offsetDay } from "./domain";
-import { candidateStatusTerm, isBotMention, stripBotMention } from "./question";
+import { candidateStatusTerm, describeInterview, isBotMention, isCandidateFollowUp, stripBotMention } from "./question";
 import { canManage, canSeeAll, canUseBot, interpret, readable, report, searchCandidate, type Period, type Report } from "./report";
-import { audit, botEnabled, synchronize, transaction } from "./sync";
+import { audit, botEnabled, synchronize, transaction, type Sql } from "./sync";
 
 export const BOT_EMAIL = "recruitment-bot@aasthix.invalid";
 export const audiences = ["management", "recruiting"] as const;
@@ -87,6 +87,20 @@ async function approvedGroup(db: PoolClient, id: number, audience: Audience) {
 
 type Target = { audience: Audience; conversation_id: string; approved_by: string; enabled: boolean };
 
+async function previousCandidateTerm(db: Sql, conversationId: number, requester: number, messageId: number) {
+  const previous = await db.query(`SELECT m.content FROM messages original JOIN messages m
+    ON m.conversation_id=original.conversation_id AND m.id<original.id
+    WHERE original.id=$1 AND m.conversation_id=$2 AND m.sender_id=$3 AND m.deleted_at IS NULL AND NOT m.is_system
+      AND m.created_at>=original.created_at-INTERVAL '15 minutes'
+    ORDER BY m.id DESC LIMIT 6`, [messageId, conversationId, requester]);
+  for (const row of previous.rows) {
+    const term = candidateStatusTerm(row.content);
+    if (term) return term;
+    if (!isCandidateFollowUp(row.content)) break;
+  }
+  return null;
+}
+
 export async function setTarget(audience: Audience, id: number, enabled: boolean, actor: AuthAccess) {
   await transaction(async db => {
     await db.query("SELECT pg_advisory_xact_lock(1236944)");
@@ -121,11 +135,15 @@ async function post(target: Target, key: string, content: string | { messageId: 
         AND sender_id=$3 AND deleted_at IS NULL AND NOT is_system FOR SHARE`,
       [content.messageId, conversationId, content.requester])).rows[0];
       if (!original || original.content !== content.original) return null;
-      const term = candidateStatusTerm(original.content);
+      const followUp = isCandidateFollowUp(original.content);
+      const term = candidateStatusTerm(original.content) ?? (followUp
+        ? await previousCandidateTerm(db, conversationId, content.requester, content.messageId) : null);
       if (term) {
         reply = group.allWorkspaceWide && canSeeAll(access)
           ? candidateText(await searchCandidate(access, term, { exactName: true, db }))
           : "Aasthix AI · Open Candidate lookup in Recruitment Intelligence to see the candidate records you have access to.";
+      } else if (followUp) {
+        reply = "Aasthix AI · Which candidate do you mean? Ask “What is the status of [full name]?” or include an ATS ID.";
       } else if (isBotMention(original.content)) {
         reply = content.summary;
       }
@@ -155,12 +173,11 @@ export function candidateText(result: Awaited<ReturnType<typeof searchCandidate>
     return `${title}\nMultiple ATS records match this name. Use Candidate lookup to confirm the record, then ask for its ATS ID.`;
   }
   if (ats) {
-    const applications = ats.applications as { stage: string; client: string; role: string; interview_datetime: string | null }[];
+    const applications = ats.applications as { stage: string; client: string; role: string; interview_datetime: string | null; interview_round_status: string | null }[];
     const lines = applications.slice(0, 5).map(item => {
       const summary = [item.stage, item.role, item.client].filter(Boolean).map(clean).join(" · ");
-      if (!item.interview_datetime) return summary;
-      const date = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" });
-      return `${summary} · Interview scheduled for ${date.format(new Date(item.interview_datetime))} IST`;
+      const interview = describeInterview(item.interview_datetime, item.interview_round_status);
+      return interview ? `${summary} · ${interview}` : summary;
     });
     if (applications.length > 5) lines.push("Open Candidate lookup for the remaining applications.");
     return [`${title} · ${clean(ats.full_name)} (ATS #${ats.id})`, ...(lines.length ? lines : ["No ATS application stage is recorded."])].join("\n");
@@ -177,7 +194,11 @@ export function candidateText(result: Awaited<ReturnType<typeof searchCandidate>
 
 export async function enqueueMention(conversationId: number, requester: AuthAccess, messageId: unknown, content: string) {
   if (!botEnabled() || process.env.RECRUITMENT_CHAT_DELIVERY_ENABLED !== "true" ||
-      !canUseBot(requester) || (!isBotMention(content) && !candidateStatusTerm(content))) return;
+      !canUseBot(requester) || (!isBotMention(content) && !candidateStatusTerm(content) && !isCandidateFollowUp(content))) return;
+  if (!isBotMention(content) && !candidateStatusTerm(content)) {
+    const target = await query("SELECT 1 FROM recruitment_report_targets WHERE conversation_id=$1 AND enabled", [conversationId]);
+    if (!target.rowCount || !await previousCandidateTerm({ query }, conversationId, requester.user_id, Number(messageId))) return;
+  }
   const request = interpret(stripBotMention(content));
   await query(`INSERT INTO recruitment_bot_mentions(message_id,conversation_id,requester_id,report_period)
     SELECT $1,$2,$3,$4 WHERE EXISTS (SELECT 1 FROM recruitment_report_targets WHERE conversation_id=$2 AND enabled)
@@ -222,7 +243,7 @@ export async function runRecruitmentDelivery(now = new Date()) {
   for (const mention of mentions.rows) {
     const target = targets.find(row => Number(row.conversation_id) === Number(mention.conversation_id));
     if (target) {
-      const summary = isBotMention(mention.content) && !candidateStatusTerm(mention.content)
+      const summary = isBotMention(mention.content) && !candidateStatusTerm(mention.content) && !isCandidateFollowUp(mention.content)
         ? groupText(await getReport(mention.report_period), target.audience, "Recruitment summary") : null;
       if (await post(target, `mention:${mention.message_id}`, {
         messageId: Number(mention.message_id), requester: Number(mention.requester_id), original: mention.content, summary,
