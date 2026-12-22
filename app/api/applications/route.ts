@@ -10,6 +10,7 @@ import { sendEmailMessage } from "@/lib/sendEmail";
 import { buildCandidateEmailTemplate } from "@/lib/candidateEmailTemplate";
 import { syncInterviewMeeting } from "@/lib/services/googleCalendar";
 import { ATS_TIMEZONE_LABEL, formatInAtsTimezone } from "@/lib/timezones";
+import { recordStageTransition } from "@/lib/recruitmentIntelligence/stageHistory";
 
 export const runtime = "nodejs";
 
@@ -617,6 +618,15 @@ export async function POST(request: Request) {
       `,
       [candidate_id, job_id, stage ?? null, user.user_id, appSource, ownerId]
     );
+
+    const createdRow = result.rows[0] as { id: number; stage: string };
+    await recordStageTransition({
+      applicationId: Number(createdRow.id),
+      fromStage: null,
+      toStage: createdRow.stage || "Applied",
+      changedByUserId: Number(user.user_id),
+      source: "applications_post",
+    });
 
     return NextResponse.json(result.rows[0], { status: 201 });
   } catch (error) {
@@ -1313,6 +1323,16 @@ export async function PATCH(request: Request) {
 
     const movedToScreening = prevStage !== "Screening" && updated.stage === "Screening";
     const movedAppliedToInterview = prevStage === "Applied" && updated.stage === "Interview";
+
+    if (prevStage !== updated.stage) {
+      await recordStageTransition({
+        applicationId: Number(updated.id),
+        fromStage: prevStage,
+        toStage: String(updated.stage),
+        changedByUserId: Number(user.user_id),
+        source: interview_decision ? `interview_${interview_decision}` : "applications_patch",
+      });
+    }
 
     if (movedToScreening) {
       try {

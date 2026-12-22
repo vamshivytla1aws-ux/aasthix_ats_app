@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { BOT_EMAIL } from "@/lib/recruitmentIntelligence/delivery";
+import { botEnabled } from "@/lib/recruitmentIntelligence/sync";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -37,13 +39,30 @@ export async function GET(request: Request) {
       [`%${q}%`, limit]
     );
 
+    const botSuggestions: Array<{ type: string; id: number; label: string; sublabel: string }> = [];
+    if (botEnabled() && /^aasthix|^ai$|^bot$/i.test(q.replace(/\s+/g, " "))) {
+      const botRes = await query(`SELECT id FROM users WHERE email = $1 LIMIT 1`, [BOT_EMAIL]).catch(() => ({ rows: [] as { id: number }[] }));
+      const botId = Number(botRes.rows[0]?.id);
+      if (Number.isFinite(botId) && botId > 0) {
+        botSuggestions.push({
+          type: "user",
+          id: botId,
+          label: "Aasthix AI",
+          sublabel: "Recruitment assistant · ask about any ATS board",
+        });
+      }
+    }
+
     return NextResponse.json({
-      users: (usersRes.rows as MentionRow[]).map((row) => ({
-        type: "user",
-        id: Number(row.id),
-        label: String(row.full_name),
-        sublabel: String(row.email || ""),
-      })),
+      users: [
+        ...botSuggestions,
+        ...(usersRes.rows as MentionRow[]).map((row) => ({
+          type: "user",
+          id: Number(row.id),
+          label: String(row.full_name),
+          sublabel: String(row.email || ""),
+        })),
+      ],
       candidates: (candidatesRes.rows as MentionRow[]).map((row) => ({
         type: "candidate",
         id: Number(row.id),

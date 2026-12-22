@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import { z } from "zod";
+import { getAiModelConfig } from "@/lib/ai/modelConfig";
 import { query } from "@/lib/db";
 import { getAuthAccess } from "@/lib/rbac";
 import { acknowledgeAlert, listAlerts, refreshAlerts } from "@/lib/recruitmentIntelligence/alerts";
+import { aiAgentEnabled, runRecruitmentAgent, type ConversationTurn } from "@/lib/recruitmentIntelligence/aiAgent";
 import { audiences, groupText, setTarget, slotKeys, slotTitle } from "@/lib/recruitmentIntelligence/delivery";
 import { statuses, validDay } from "@/lib/recruitmentIntelligence/domain";
 import { canManage, canSeeAll, canUseBot, freshness, interpret, kinds, periods, report, searchCandidate, viewFor, type Kind, type Period, type Report, type ReportFilters } from "@/lib/recruitmentIntelligence/report";
@@ -11,7 +13,6 @@ import { candidateStatusTerm, stripBotMention } from "@/lib/recruitmentIntellige
 import { boardAnswer, isRosterFollowUp } from "@/lib/recruitmentIntelligence/board";
 import { atsAnswer, boardLink, canReadAts } from "@/lib/recruitmentIntelligence/atsRead";
 import { directAtsQuestion, readBoardContext, resolveBoardQuestion } from "@/lib/recruitmentIntelligence/atsQuestion";
-import { interpretCandidateQuestion } from "@/lib/recruitmentIntelligence/chatAi";
 import { sourceSchema } from "@/lib/recruitmentIntelligence/sheet";
 import { audit, botEnabled, linkApplication, previewSource, readSource, reviewFeedback, saveSource, synchronize, transaction } from "@/lib/recruitmentIntelligence/sync";
 
@@ -27,7 +28,7 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("ack_alert"), key: z.string().max(100) }),
   z.object({ action: z.literal("threshold"), hours: z.number().int().min(1).max(720) }),
   z.object({ action: z.literal("candidate"), term: z.string().trim().min(2).max(150) }),
-  z.object({ action: z.literal("question"), question: z.string().trim().min(2).max(400) }),
+  z.object({ action: z.literal("question"), question: z.string().trim().min(2).max(600) }),
   z.object({ action: z.literal("review"), id, status: z.enum(statuses) }),
   z.object({ action: z.literal("link"), submissionId: id, applicationId: id.nullable() }),
   z.object({ action: z.literal("acknowledge"), issue: z.string().regex(/^[0-9a-f]{64}$/) }),
@@ -98,13 +99,24 @@ export async function GET(request: Request) {
   if (params.get("view") === "availability") return json({ available: Boolean(access.permissions["chat.view"]) });
   if (params.get("view") === "history") {
     if (!access.permissions["chat.view"]) return json({ error: "Chat access is required." }, 403);
-    const history = await query(`SELECT id,question,report_kind AS kind,report_period AS period,created_at FROM recruitment_chat_turns
-      WHERE user_id=$1 ORDER BY id DESC LIMIT 30`, [access.user_id]);
+    const history = await query(
+      `SELECT id, question, assistant_reply, sources, report_kind AS kind, report_period AS period, created_at
+       FROM recruitment_chat_turns
+       WHERE user_id=$1 AND conversation_id IS NULL
+       ORDER BY id DESC LIMIT 30`,
+      [access.user_id]
+    ).catch(async () =>
+      query(
+        `SELECT id, question, report_kind AS kind, report_period AS period, created_at
+         FROM recruitment_chat_turns WHERE user_id=$1 ORDER BY id DESC LIMIT 30`,
+        [access.user_id]
+      )
+    );
     return json({ history: history.rows.reverse() });
   }
   if (params.get("view") === "admin") {
-    if (!canManage(access)) return json({ error: "Workspace owner access is required." }, 403);
-    const [source, sync, issues, targets, schedule, groups, recruiters, reviews, deliveries, trail] = await Promise.all([
+    if (!canManage(access)) return json({ error: "Workspace owner or admin access is required." }, 403);
+    const [source, sync, issues, targets, schedule, groups, recruiters, reviews, deliveries, trail, queueStats] = await Promise.all([
       readSource(),
       query("SELECT * FROM recruitment_sheet_sync_runs ORDER BY id DESC LIMIT 20", []),
       query("SELECT * FROM recruitment_sheet_issues WHERE resolved_at IS NULL ORDER BY acknowledged_at NULLS FIRST,last_seen_at DESC LIMIT 100", []),
@@ -115,10 +127,37 @@ export async function GET(request: Request) {
       query("SELECT id,source_no,candidate,client,feedback,status_origin,suggested_status FROM recruitment_sheet_submissions WHERE status='REVIEW_REQUIRED' ORDER BY updated_at DESC LIMIT 50", []),
       query("SELECT * FROM recruitment_report_deliveries ORDER BY delivered_at DESC LIMIT 40", []),
       query("SELECT * FROM recruitment_bot_audit ORDER BY id DESC LIMIT 40", []),
+      query(
+        `SELECT
+           COUNT(*) FILTER (WHERE finished_at IS NULL)::int AS queued_count,
+           COUNT(*) FILTER (WHERE finished_at IS NULL AND COALESCE(started_at, created_at) < NOW() - INTERVAL '90 seconds')::int AS stuck_count,
+           COUNT(*) FILTER (WHERE outcome = 'failed' AND created_at > NOW() - INTERVAL '24 hours')::int AS failed_24h
+         FROM recruitment_bot_mentions`,
+        []
+      ).catch(() => ({ rows: [{ queued_count: 0, stuck_count: 0, failed_24h: 0 }] })),
     ]);
-    return json({ source, ...freshness(source, new Date()), sync: sync.rows, issues: issues.rows, targets: targets.rows,
+    const stats = queueStats.rows[0] ?? {};
+    return json({
+      source, ...freshness(source, new Date()), sync: sync.rows, issues: issues.rows, targets: targets.rows,
       schedule: schedule.rows, groups: groups.rows, recruiters: recruiters.rows, reviews: reviews.rows,
-      deliveries: deliveries.rows, trail: trail.rows, deliverySwitch: process.env.RECRUITMENT_CHAT_DELIVERY_ENABLED === "true" });
+      deliveries: deliveries.rows, trail: trail.rows,
+      deliverySwitch: process.env.RECRUITMENT_CHAT_DELIVERY_ENABLED === "true",
+      serviceAccountEmail: process.env.RECRUITMENT_GOOGLE_CLIENT_EMAIL?.trim() || null,
+      runtime: {
+        botEnabled: botEnabled(),
+        deliveryEnabled: process.env.RECRUITMENT_CHAT_DELIVERY_ENABLED === "true",
+        chatAiEnabled: process.env.RECRUITMENT_CHAT_AI_ENABLED === "true",
+        hasOpenAiKey: Boolean(process.env.OPENAI_API_KEY?.trim()),
+        hasRedis: Boolean(process.env.REDIS_URL?.trim()),
+        inlineFallback: process.env.RECRUITMENT_INLINE_FALLBACK !== "false",
+        googleConfigured: Boolean(process.env.RECRUITMENT_GOOGLE_CLIENT_EMAIL?.trim() && process.env.RECRUITMENT_GOOGLE_PRIVATE_KEY?.trim()),
+        googleWriteEnabled: process.env.RECRUITMENT_GOOGLE_WRITE_ENABLED === "true",
+        model: getAiModelConfig().recruitmentChatModel,
+        queuedMentions: Number(stats.queued_count ?? 0),
+        stuckMentions: Number(stats.stuck_count ?? 0),
+        failedMentions24h: Number(stats.failed_24h ?? 0),
+      },
+    });
   }
   const period = z.enum(periods).safeParse(params.get("period") || "today");
   if (!period.success) return json({ error: "Choose a valid reporting period." }, 400);
@@ -138,6 +177,36 @@ export async function GET(request: Request) {
   return json({ report: result, manage: canManage(access), alerts: await listAlerts(canSeeAll(access), access.user_id) });
 }
 
+async function saveTurn(
+  userId: number,
+  safeQuestion: string,
+  kind: string,
+  period: string,
+  extra?: { filters?: unknown; boardContext?: unknown; assistantReply?: string | null; sources?: unknown; entityContext?: unknown }
+) {
+  try {
+    await query(
+      `INSERT INTO recruitment_chat_turns
+       (user_id, question, report_kind, report_period, report_filters, board_context, assistant_reply, sources, entity_context)
+       VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8::jsonb,$9::jsonb)`,
+      [
+        userId, safeQuestion, kind, period,
+        JSON.stringify(extra?.filters ?? {}),
+        extra?.boardContext ? JSON.stringify(extra.boardContext) : null,
+        extra?.assistantReply ?? null,
+        JSON.stringify(extra?.sources ?? []),
+        extra?.entityContext ? JSON.stringify(extra.entityContext) : null,
+      ]
+    );
+  } catch {
+    await query(
+      `INSERT INTO recruitment_chat_turns(user_id, question, report_kind, report_period, report_filters, board_context)
+       VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb)`,
+      [userId, safeQuestion, kind, period, JSON.stringify(extra?.filters ?? {}), extra?.boardContext ? JSON.stringify(extra.boardContext) : null]
+    ).catch(() => null);
+  }
+}
+
 export async function POST(request: Request) {
   if (!botEnabled()) return json({ error: "Recruitment Intelligence is disabled." }, 404);
   const access = await getAuthAccess();
@@ -147,7 +216,7 @@ export async function POST(request: Request) {
   if (!parsed.success) return json({ error: "Check the request or required fields and try again." }, 400);
   const body = parsed.data;
   if (body.action !== "candidate" && body.action !== "question" && body.action !== "ack_alert" && !canManage(access)) {
-    return json({ error: "Workspace owner access is required." }, 403);
+    return json({ error: "Workspace owner or admin access is required." }, 403);
   }
   try {
     switch (body.action) {
@@ -201,38 +270,89 @@ export async function POST(request: Request) {
       }
       case "question": {
         if (!access.permissions["chat.view"]) return json({ error: "Chat access is required." }, 403);
-        const direct = directAtsQuestion(body.question);
-        const term = candidateStatusTerm(body.question);
+        const now = new Date();
         const safeQuestion = body.question.replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, "[email]").replace(/(?:\+?\d[ ()-]*){9,}/g, "[phone]");
+        const direct = directAtsQuestion(body.question);
+        const rosterFollow = isRosterFollowUp(body.question);
         const prior = await query(`SELECT board_context FROM recruitment_chat_turns
-          WHERE user_id=$1 AND board_context IS NOT NULL AND created_at>NOW()-INTERVAL '20 minutes' ORDER BY id DESC LIMIT 1`,[access.user_id]);
+          WHERE user_id=$1 AND board_context IS NOT NULL AND created_at>NOW()-INTERVAL '20 minutes' ORDER BY id DESC LIMIT 1`, [access.user_id]);
         const context = readBoardContext(prior.rows[0]?.board_context);
-        const understood = direct || term || isRosterFollowUp(body.question) ? null : await interpretCandidateQuestion(body.question,false,Boolean(context));
-        const board = resolveBoardQuestion(body.question,understood,context,new Date());
+
+        // 1. Fast zero-LLM deterministic board shortcuts
+        const board = direct || rosterFollow ? resolveBoardQuestion(body.question, null, context, now) : null;
         if (board) {
-          if (!canSeeAll(access) || !canReadAts(access,board.question)) return json({ error: "Open the source board for records within your access scope." },403);
-          const db = {query};
+          if (!canReadAts(access, board.question) || (!canSeeAll(access) && board.question.kind === "ats" && board.question.lookup.area === "sheet_outcomes")) {
+            return json({ error: "Open the source board for records within your access scope." }, 403);
+          }
+          const db = { query };
           const date = new Date(board.askedAt);
-          const text = board.question.kind === "ats" ? await atsAnswer(db,board.question,date) : await boardAnswer(db,board.question,date);
-          await query(`INSERT INTO recruitment_chat_turns(user_id,question,report_kind,report_period,board_context)
-            VALUES($1,$2,'board','today',$3)`,[access.user_id,safeQuestion,board]);
-          return json({ answer:text, source:boardLink(board.question) });
+          const text = board.question.kind === "ats" ? await atsAnswer(db, board.question, date) : await boardAnswer(db, board.question, date);
+          const source = boardLink(board.question);
+          await saveTurn(access.user_id, safeQuestion, "board", "today", {
+            boardContext: board,
+            assistantReply: text,
+            sources: [{ label: "Open source board", href: source }],
+          });
+          return json({ answer: text, source, sources: [{ label: "Open source board", href: source }] });
         }
-        if (isRosterFollowUp(body.question) || understood?.action === "previous_board") return json({error:"Which list do you mean? Try ‘Who has interviews today?’"},422);
-        if (understood?.action === "ats") return json({error:"I couldn’t verify those filters. Try a known stage, job title, or interview date."},422);
-        if (term || understood?.action === "candidate") {
-          const candidate = await searchCandidate(access,term ?? understood!.term,{exactName:true});
+
+        // 2. Full 6-domain multi-turn AI tool-calling agent
+        if (aiAgentEnabled()) {
+          const histRes = await query(
+            `SELECT question, assistant_reply, entity_context
+             FROM recruitment_chat_turns
+             WHERE user_id=$1 AND conversation_id IS NULL AND created_at>NOW()-INTERVAL '6 hours'
+             ORDER BY id DESC LIMIT 6`,
+            [access.user_id]
+          ).catch(() => ({ rows: [] as ConversationTurn[] }));
+          const history = (histRes.rows as ConversationTurn[]).reverse();
+          const result = await runRecruitmentAgent({
+            question: body.question,
+            history,
+            context: { db: { query }, access, surface: "private", askedAt: now },
+          });
+          if (result.ok) {
+            await saveTurn(access.user_id, safeQuestion, "ai", "today", {
+              assistantReply: result.reply,
+              sources: result.sources,
+              entityContext: result.entityContext,
+            });
+            return json({
+              answer: result.reply,
+              source: result.sources[0]?.href ?? "/recruitment-intelligence",
+              sources: result.sources,
+              usedTools: result.usedTools,
+            });
+          }
+          return json({ error: result.message, errorCode: result.errorCode }, result.errorCode === "timeout" ? 504 : 502);
+        }
+
+        // 3. Deterministic fallback when AI mode is disabled
+        if (rosterFollow) return json({ error: "Which list do you mean? Try ‘Who has interviews today?’" }, 422);
+        const term = candidateStatusTerm(body.question);
+        if (term) {
+          const candidate = await searchCandidate(access, term, { exactName: true });
           await audit({ query }, access.user_id, "candidate.searched", { sheetMatches: candidate.sheet.length, atsMatches: candidate.ats.length });
+          await saveTurn(access.user_id, safeQuestion, "candidate", "today", {
+            assistantReply: `Looked up candidate: ${term} (${candidate.ats.length} ATS, ${candidate.sheet.length} Sheet matches).`,
+            sources: [{ label: "Candidates", href: "/candidates" }],
+            entityContext: { candidate_ids: candidate.ats.map(r => Number(r.id)).slice(0, 5) },
+          });
           return json({ candidate });
         }
         const last = await query(`SELECT report_kind AS kind,report_period AS period,report_filters AS filters FROM recruitment_chat_turns
           WHERE user_id=$1 AND board_context IS NULL ORDER BY id DESC LIMIT 1`, [access.user_id]);
         const previous = last.rows[0] as { kind: Kind; period: Period; filters: ReportFilters } | undefined;
         const intent = interpret(stripBotMention(body.question), previous);
-        if (!intent.kind || !kinds.includes(intent.kind)) return json({ error: "Try a daily update, client report, pending feedback, interviews, or joining status. Use candidate lookup for a person." }, 422);
-        const result = await report(viewFor(access), intent.period, new Date(), intent.filters);
-        await query("INSERT INTO recruitment_chat_turns(user_id,question,report_kind,report_period,report_filters) VALUES ($1,$2,$3,$4,$5)",
-          [access.user_id, safeQuestion, intent.kind, intent.period, intent.filters]);
+        if (!intent.kind || !kinds.includes(intent.kind)) {
+          return json({ error: "Try a daily update, client report, pending feedback, interviews, or joining status. Enable RECRUITMENT_CHAT_AI_ENABLED for full natural-language Q&A across all boards." }, 422);
+        }
+        const result = await report(viewFor(access), intent.period, now, intent.filters);
+        await saveTurn(access.user_id, safeQuestion, intent.kind, intent.period, {
+          filters: intent.filters,
+          assistantReply: `Report: ${intent.kind} (${intent.period})`,
+          sources: [{ label: "Recruitment Intelligence", href: "/recruitment-intelligence" }],
+        });
         return json({ report: result, ...intent });
       }
     }

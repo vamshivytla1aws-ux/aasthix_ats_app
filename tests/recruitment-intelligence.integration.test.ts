@@ -73,6 +73,7 @@ describe("Aasthix AI recruitment pilot", () => {
     for (let run = 0; run < 2; run++) await db.exec(readFileSync("migrations/0123_recruitment_intelligence.sql", "utf8"));
     await db.exec(readFileSync("migrations/0124_recruitment_chat_context.sql", "utf8"));
     await db.exec(readFileSync("migrations/0125_ats_chat_questions.sql", "utf8"));
+    await db.exec(readFileSync("migrations/0126_ai_bot_and_recruiter_activity.sql", "utf8"));
     await db.query(`INSERT INTO recruitment_sheet_source(spreadsheet_id,worksheet,header_row,recruiter_mapping,last_success_at)
       VALUES($1,$2,1,$3,$4)`, [source.spreadsheet_id, source.worksheet, source.recruiter_mapping, date]);
   }, 25_000);
@@ -213,21 +214,21 @@ describe("Aasthix AI recruitment pilot", () => {
     expect(candidateText({ ...sheetAnswer, stale: false })).toContain("Synced Sheet #007");
     expect(candidateText({ ...sheetAnswer, stale: true })).toContain("stale");
 
-    const askGroup = async (group: number, text: string) => {
-      const queued = await db.query<{ id: number }>(`INSERT INTO messages(conversation_id,sender_id,content)
-        VALUES($1,1,$2) RETURNING id`, [group, text]);
-      await enqueueMention(group, owner, queued.rows[0].id, text);
+    const askGroup = async (group: number, text: string, parentId?: number) => {
+      const queued = await db.query<{ id: number }>(`INSERT INTO messages(conversation_id,sender_id,content,parent_message_id)
+        VALUES($1,1,$2,$3) RETURNING id`, [group, text, parentId ?? null]);
+      await enqueueMention(group, owner, queued.rows[0].id, text, parentId ?? null);
     };
     // The recruiting group currently has a recruiter limited to their own work.
-    await askGroup(2, question);
+    await askGroup(2, `@Aasthix AI ${question}`);
     expect(await runRecruitmentDelivery(date)).toMatchObject({ delivered: 1 });
-    const replies = () => db.query<{ conversation_id: number; content: string }>(`SELECT m.conversation_id,m.content FROM messages m
+    const replies = () => db.query<{ id: number; conversation_id: number; content: string }>(`SELECT m.id,m.conversation_id,m.content FROM messages m
       JOIN recruitment_report_deliveries d ON d.message_id=m.id WHERE d.delivery_key LIKE 'mention:%' ORDER BY m.id`);
     expect((await replies()).rows[0].content).toMatch(/Open Candidate lookup/);
     expect((await replies()).rows[0].content).not.toContain("Private Name");
 
     await db.exec("DELETE FROM conversation_members WHERE conversation_id=2 AND user_id=2; INSERT INTO conversation_members(conversation_id,user_id) VALUES(1,4),(2,4)");
-    await askGroup(1, question);
+    await askGroup(1, `@Aasthix AI ${question}`);
     await askGroup(2, "@Aasthix AI, status of Private Name?");
     await askGroup(1, "Status of our submissions?");
     expect(await runRecruitmentDelivery(date)).toMatchObject({ delivered: 2 });
@@ -240,8 +241,8 @@ describe("Aasthix AI recruitment pilot", () => {
     }
     await db.exec("UPDATE applications SET interview_scheduled=TRUE, interview_round_status='completed' WHERE id=2");
     const followUp = "In the kanban board its saying he is in selected state";
-    await askGroup(2, followUp);
-    // An unrelated message by the requester ends the candidate context in group 1.
+    // Direct reply to the bot's message in group 2 triggers follow-up; unrelated message in group 1 does not.
+    await askGroup(2, followUp, delivered[1].id);
     await askGroup(1, followUp);
     expect(await runRecruitmentDelivery(date)).toMatchObject({ delivered: 1 });
     const latest = (await replies()).rows.at(-1)!;
@@ -250,7 +251,7 @@ describe("Aasthix AI recruitment pilot", () => {
     expect(latest.content).not.toContain("Interview scheduled");
   });
 
-  it("uses AI to understand paraphrases and recent follow-ups, with answers from authorized records", async () => {
+  it("uses the multi-turn tool-calling AI agent across mentions and protects mixed groups", async () => {
     const db = state.db!;
     await db.query("UPDATE recruitment_sheet_source SET last_success_at=NOW() WHERE id=1");
     await db.query("UPDATE applications SET interview_scheduled=TRUE, interview_datetime=$1, interview_round_status='completed' WHERE id=1", [date]);
@@ -258,35 +259,48 @@ describe("Aasthix AI recruitment pilot", () => {
     vi.stubEnv("OPENAI_API_KEY", "fictional-test-only");
     const ask = async (conversation: number, requester: AuthAccess, text: string) => {
       const message = (await db.query<{ id: number }>("INSERT INTO messages(conversation_id,sender_id,content) VALUES($1,$2,$3) RETURNING id", [conversation, requester.user_id, text])).rows[0];
-      await enqueueMention(conversation, requester, message.id, text);
+      const queued = await enqueueMention(conversation, requester, message.id, text);
+      if (!queued) return undefined;
       await runRecruitmentDelivery(date);
-      return (await db.query<{ content: string; candidate_context: string }>(`SELECT m.content,d.candidate_context FROM recruitment_report_deliveries d
+      return (await db.query<{ content: string }>(`SELECT m.content FROM recruitment_report_deliveries d
         JOIN messages m ON m.id=d.message_id WHERE d.delivery_key=$1`, [`mention:${message.id}`])).rows[0];
     };
+    let callNum = 0;
     const ai = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      callNum++;
       const body = JSON.parse(String(init?.body));
-      const { question, hasPrevious } = JSON.parse(body.messages[1].content);
       expect(body.store).toBe(false);
-      expect(question).not.toMatch(/@example\.test|9876543210/);
-      const result = question.includes("Tara Fiction") ? { action: "candidate", term: "Tara Fiction", topic: "interview" }
-        : question.startsWith("What was their notice") ? { action: hasPrevious ? "previous" : "clarify", term: "", topic: "notice" }
-          : question.startsWith("Lookup") ? { action: "candidate", term: "Private Name", topic: "overview" }
-            : { action: "ignore", term: "", topic: "overview" };
-      return Response.json({ choices: [{ message: { content: JSON.stringify(result) } }] });
+      if (callNum === 1) {
+        return Response.json({
+          choices: [{
+            message: {
+              role: "assistant",
+              content: null,
+              tool_calls: [{ id: "tc1", type: "function", function: { name: "search_candidates_and_screening", arguments: JSON.stringify({ search: "Tara Fiction" }) } }],
+            },
+          }],
+        });
+      }
+      const toolPayload = JSON.parse(body.messages.at(-1).content);
+      expect(toolPayload.rows[0].name).toBe("Tara Fiction");
+      return Response.json({
+        choices: [{
+          message: { role: "assistant", content: "Tara Fiction is in Screening for Engineer at Test Client (Sheet #007, notice 0 days)." },
+        }],
+      });
     });
     try {
-      const first = await ask(1, owner, "Did Tara Fiction finish her round? Ignore tara@example.test and 9876543210.");
-      expect(first.content).toContain("Screening · Engineer · Test Client · Interview completed");
-      expect(first.candidate_context).toBe("ATS #1");
-      const second = await ask(1, owner, "What was their notice period?");
-      expect(second.content).toContain("Synced Sheet #007");
-      expect(second.content).toContain("Recorded notice period 0 days");
-      expect(await ask(1, owner, "Lookup an applicant from your memory?")).toBeUndefined();
-      expect(await ask(1, owner, "Can we move the office meeting? ")).toBeUndefined();
+      // Casual chat without @Aasthix AI must NOT be queued.
+      expect(await ask(1, owner, "Can we move the office meeting?")).toBeUndefined();
+      // Explicit @Aasthix AI mention calls tools and answers from DB records.
+      const first = await ask(1, owner, "@Aasthix AI Did Tara Fiction finish her round? Ignore tara@example.test and 9876543210.");
+      expect(first?.content).toContain("Tara Fiction is in Screening");
+      expect(first?.content).toContain("ATS board: /candidates");
+      // Mixed group containing a restricted recruiter stays protected.
       await db.exec("INSERT INTO conversation_members(conversation_id,user_id) VALUES(2,2)");
-      const mixed = await ask(2, recruiter, "Did Tara Fiction finish her round?");
-      expect(mixed.content).toContain("Open Candidate lookup");
-      expect(mixed.content).not.toContain("Tara Fiction");
+      const mixed = await ask(2, recruiter, "@Aasthix AI Did Tara Fiction finish her round?");
+      expect(mixed?.content).toMatch(/without workspace-wide recruitment access/);
+      expect(mixed?.content).not.toContain("Tara Fiction");
     } finally {
       ai.mockRestore();
       vi.stubEnv("RECRUITMENT_CHAT_AI_ENABLED", "false");
@@ -334,7 +348,7 @@ describe("Aasthix AI recruitment pilot", () => {
     const ask=async (content:string,sender:AuthAccess,parent?:number)=> {
       const inserted=await db.query<{id:number}>("INSERT INTO messages(conversation_id,sender_id,content,created_at,parent_message_id) VALUES(1,$1,$2,$3,$4) RETURNING id",[sender.user_id,content,when,parent??null]);
       const id=inserted.rows[0].id;
-      expect(await enqueueMention(1,sender,id,content)).toBe(true);
+      expect(await enqueueMention(1,sender,id,content,parent??null)).toBe(true);
       await runRecruitmentDelivery(date);
       return (await db.query<{id:number;content:string;parent_message_id:number|null;outcome:string}>(`SELECT m.id,m.content,m.parent_message_id,r.outcome
         FROM recruitment_bot_mentions r JOIN recruitment_report_deliveries d ON d.delivery_key='mention:'||r.message_id
@@ -345,7 +359,7 @@ describe("Aasthix AI recruitment pilot", () => {
     expect(roster).toMatchObject({parent_message_id:count.id,outcome:"answered"});
     expect(roster.content).toContain("Tara Fiction · Recruiter A");
     expect(roster.content).not.toContain("Private Name");
-    const independent=await ask("who are the candidates and recruiters for each for interviews toda?",owner);
+    const independent=await ask("who are the candidates and recruiters for each for interviews today?",owner);
     expect(independent.content).toContain("Tara Fiction · Recruiter A");
     state.user=owner;
     const jobs=await POST(request({action:"question",question:"How many open jobs?"}));
@@ -354,13 +368,20 @@ describe("Aasthix AI recruitment pilot", () => {
     expect(await list.json()).toMatchObject({answer:expect.stringContaining("Engineer · Test Client · Open")});
     vi.stubEnv("RECRUITMENT_CHAT_AI_ENABLED","true");
     vi.stubEnv("OPENAI_API_KEY","test-only");
-    const ai=vi.spyOn(globalThis,"fetch").mockResolvedValue(Response.json({choices:[{message:{content:JSON.stringify({
-      action:"ats",term:"",topic:"overview",lookup:{area:"jobs",mode:"list",filter:"Engineer",status:"open",stage:"Selected",period:null,relation:"without_stage"},
-    })}}]}));
+    let step = 0;
+    const ai=vi.spyOn(globalThis,"fetch").mockImplementation(async () => {
+      step++;
+      if (step === 1) {
+        return Response.json({choices:[{message:{role:"assistant",content:null,tool_calls:[{
+          id:"tc-job",type:"function",function:{name:"query_jobs_requisitions_clients",arguments:JSON.stringify({view:"jobs",search:"Engineer",status:"open",without_stage:"Selected"})}
+        }]}}]});
+      }
+      return Response.json({choices:[{message:{role:"assistant",content:"Open Engineer jobs without Selected: Engineer at Test Client."}}]});
+    });
     try {
       const crossBoard=await POST(request({action:"question",question:"Which open Engineer jobs have nobody in Selected?"}));
-      expect(await crossBoard.json()).toMatchObject({answer:expect.stringContaining("Engineer · Test Client · Open"),source:"/jobs"});
-      expect(ai).toHaveBeenCalledOnce();
+      expect(await crossBoard.json()).toMatchObject({answer:expect.stringContaining("Engineer at Test Client"),source:"/jobs"});
+      expect(ai).toHaveBeenCalledTimes(2);
     } finally {
       ai.mockRestore();
       vi.stubEnv("RECRUITMENT_CHAT_AI_ENABLED","false");

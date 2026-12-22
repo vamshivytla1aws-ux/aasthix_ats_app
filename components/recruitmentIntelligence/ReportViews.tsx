@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { Bot, ChevronLeft, Send } from "lucide-react";
@@ -160,49 +160,141 @@ function CandidateResults({ result, expanded = false }: { result: CandidateResul
     </div>;
 }
 
-const suggestions = ["Who has interviews today?", "How many open jobs?", "Pipeline breakdown", "Show recruiter workload", "Today's update", "Pending feedback"];
-type Turn = { kind: Kind; period: Period; report: Report; filters?: Record<string, string> } | { candidate: CandidateResult } | { answer: string; source: string };
+const suggestions = [
+  "Who has interviews today?",
+  "How many open jobs?",
+  "Pipeline breakdown",
+  "Show recruiter workload",
+  "Which clients have open roles?",
+  "Stale applications over 7 days",
+  "Pending screening tests",
+  "Offers and joining status",
+];
+const thinkingPhases = [
+  "Understanding your question…",
+  "Checking ATS boards & records…",
+  "Cross-referencing pipeline & owners…",
+  "Drafting grounded answer…",
+];
+type SourceChip = { label: string; href: string };
+type Turn = { kind: Kind; period: Period; report: Report; filters?: Record<string, string> }
+  | { candidate: CandidateResult }
+  | { answer: string; source?: string; sources?: SourceChip[] };
+type ChatEntry = { id: string; question: string; turn?: Turn; assistantReply?: string | null; sources?: SourceChip[]; error?: string };
+
 export function BotConversation({ onBack }: { onBack: () => void }) {
-  const { data, mutate } = useSWR<{ history: { id: string; question: string }[] }>(`${endpoint}?view=history`, load);
+  const { data, mutate } = useSWR<{ history: { id: string; question: string; assistant_reply?: string | null; sources?: SourceChip[] }[] }>(`${endpoint}?view=history`, load);
   const [question, setQuestion] = useState("");
-  const [lastQuestion, setLastQuestion] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [answer, setAnswer] = useState<Turn>();
+  const [phaseIdx, setPhaseIdx] = useState(0);
+  const [entries, setEntries] = useState<ChatEntry[]>([]);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!data?.history?.length || entries.length > 0) return;
+    setEntries(
+      data.history.map((h) => ({
+        id: `h-${h.id}`,
+        question: h.question,
+        assistantReply: h.assistant_reply ?? null,
+        sources: Array.isArray(h.sources) ? h.sources : [],
+      }))
+    );
+  }, [data, entries.length]);
+
+  useEffect(() => {
+    if (!busy) {
+      setPhaseIdx(0);
+      return;
+    }
+    const timer = window.setInterval(() => setPhaseIdx((i) => Math.min(thinkingPhases.length - 1, i + 1)), 1_600);
+    return () => window.clearInterval(timer);
+  }, [busy]);
+
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+  }, [entries, busy]);
+
   async function ask(text: string) {
-    if (busy || text.trim().length < 2) return;
-    setBusy(true); setError(""); setLastQuestion(text); setAnswer(undefined);
+    const trimmed = text.trim();
+    if (busy || trimmed.length < 2) return;
+    const tempId = `t-${Date.now()}`;
+    setBusy(true);
+    setQuestion("");
+    setEntries((prev) => [...prev, { id: tempId, question: trimmed }]);
     try {
-      setAnswer(await post<Turn>({ action: "question", question: text }));
-      setQuestion(""); void mutate();
-    } catch (error) { setError(errorMessage(error)); }
-    finally { setBusy(false); }
+      const response = await post<Turn>({ action: "question", question: trimmed });
+      setEntries((prev) => prev.map((e) => (e.id === tempId ? { ...e, turn: response } : e)));
+      void mutate();
+    } catch (error) {
+      setEntries((prev) => prev.map((e) => (e.id === tempId ? { ...e, error: errorMessage(error) } : e)));
+    } finally {
+      setBusy(false);
+    }
   }
+
   return <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--chat-surface)] text-[var(--chat-text)]">
     <header className="flex flex-wrap items-center gap-3 border-b border-[var(--chat-border)] px-4 py-3">
       <button type="button" aria-label="Back to conversations" onClick={onBack} className="p-2"><ChevronLeft className="h-5 w-5"/></button>
       <Bot aria-hidden className="h-6 w-6 text-[var(--chat-primary)]"/>
-      <div className="flex-1"><h2 data-chat-visible className="font-semibold">Aasthix AI</h2><p className="text-sm text-[var(--chat-muted)]">Recruitment intelligence</p></div>
+      <div className="flex-1"><h2 data-chat-visible className="font-semibold">Aasthix AI</h2><p className="text-sm text-[var(--chat-muted)]">All ATS boards · multi-turn assistant</p></div>
       <Link href="/recruitment-intelligence" className="text-sm underline">Dashboard</Link>
     </header>
-    <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+    <div ref={scrollRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
       <div className="flex flex-wrap gap-2">{suggestions.map(text => <button key={text} type="button" disabled={busy}
-        onClick={() => void ask(text)} className="rounded-full border border-[var(--chat-border)] px-3 py-1.5 text-sm">{text}</button>)}</div>
+        onClick={() => void ask(text)} className="rounded-full border border-[var(--chat-border)] px-3 py-1.5 text-xs hover:border-[var(--chat-primary)]">{text}</button>)}</div>
       <CandidateLookup/>
-      {!!data?.history.length && <details className="rounded-xl border border-current/15 p-3"><summary className="cursor-pointer text-sm">Recent questions</summary>
-        <ul className="mt-2">{data.history.slice().reverse().map(turn => <li key={turn.id}>
-          <button type="button" disabled={busy} onClick={() => void ask(turn.question)} className="py-1 text-left text-sm underline">{turn.question}</button>
-        </li>)}</ul></details>}
-      {busy && <p role="status" className="text-sm">Working… checking recruitment records</p>}
-      {error && <div role="alert" className="rounded-lg border border-red-500/50 p-3 text-sm">{error} <button type="button" className="ml-2 underline" onClick={() => void ask(lastQuestion)}>Retry</button></div>}
-      {answer && ("candidate" in answer
-        ? <CandidateResults result={answer.candidate} expanded/>
-        : "answer" in answer ? <div className="rounded-xl border border-current/15 p-3 text-sm"><p className="whitespace-pre-wrap">{answer.answer}</p><Link className="mt-2 inline-block underline" href={answer.source}>Open source board</Link></div>
-        : <ReportView result={answer.report} kind={answer.kind} period={answer.period}
-          filters={answer.filters && Object.keys(answer.filters).length ? "&" + new URLSearchParams(answer.filters) : ""} compact/>)}
+      <div className="space-y-4">
+        {entries.map((entry) => {
+          const sources: SourceChip[] = entry.turn && "answer" in entry.turn
+            ? (entry.turn.sources?.length ? entry.turn.sources : entry.turn.source ? [{ label: "Open source board", href: entry.turn.source }] : [])
+            : (entry.sources ?? []);
+          return <div key={entry.id} className="space-y-2">
+            <div className="flex justify-end">
+              <div className="max-w-[85%] rounded-2xl rounded-tr-sm bg-[var(--chat-primary)] px-3.5 py-2 text-sm text-white [overflow-wrap:anywhere]">{entry.question}</div>
+            </div>
+            {entry.error ? (
+              <div role="alert" className="max-w-[90%] rounded-2xl rounded-tl-sm border border-red-500/40 bg-red-500/10 px-3.5 py-2 text-sm">
+                {entry.error} <button type="button" disabled={busy} className="ml-2 underline" onClick={() => void ask(entry.question)}>Retry</button>
+              </div>
+            ) : entry.turn ? (
+              <div className="max-w-[95%] rounded-2xl rounded-tl-sm border border-[var(--chat-border)] px-3.5 py-2.5 text-sm">
+                {"candidate" in entry.turn
+                  ? <CandidateResults result={entry.turn.candidate} expanded/>
+                  : "answer" in entry.turn
+                    ? <>
+                        <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{entry.turn.answer}</p>
+                        {sources.length > 0 && <div className="mt-2 flex flex-wrap gap-2">
+                          {sources.map(s => <Link key={s.href} className="rounded-full border border-[var(--chat-border)] px-2.5 py-0.5 text-xs text-[var(--chat-primary)] hover:underline" href={s.href}>{s.label}</Link>)}
+                        </div>}
+                      </>
+                    : <ReportView result={entry.turn.report} kind={entry.turn.kind} period={entry.turn.period}
+                        filters={entry.turn.filters && Object.keys(entry.turn.filters).length ? "&" + new URLSearchParams(entry.turn.filters) : ""} compact/>}
+              </div>
+            ) : entry.assistantReply ? (
+              <div className="max-w-[95%] rounded-2xl rounded-tl-sm border border-[var(--chat-border)] px-3.5 py-2.5 text-sm">
+                <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{entry.assistantReply}</p>
+                {sources.length > 0 && <div className="mt-2 flex flex-wrap gap-2">
+                  {sources.map(s => <Link key={s.href} className="rounded-full border border-[var(--chat-border)] px-2.5 py-0.5 text-xs text-[var(--chat-primary)] hover:underline" href={s.href}>{s.label}</Link>)}
+                </div>}
+              </div>
+            ) : null}
+          </div>;
+        })}
+        {busy && (
+          <div role="status" aria-live="polite" className="flex max-w-[85%] items-center gap-2.5 rounded-2xl rounded-tl-sm border border-[var(--chat-border)] px-3.5 py-2.5 text-sm">
+            <span className="inline-flex items-center gap-1" aria-hidden>
+              <span className="h-2 w-2 animate-bounce rounded-full bg-[var(--chat-primary)] [animation-delay:-0.3s]" />
+              <span className="h-2 w-2 animate-bounce rounded-full bg-[var(--chat-primary)] [animation-delay:-0.15s]" />
+              <span className="h-2 w-2 animate-bounce rounded-full bg-[var(--chat-primary)]" />
+            </span>
+            <span className="text-[var(--chat-muted)]">{thinkingPhases[phaseIdx]}</span>
+          </div>
+        )}
+      </div>
     </div>
     <form className="flex gap-2 border-t border-[var(--chat-border)] p-3" onSubmit={e => { e.preventDefault(); void ask(question); }}>
-      <input aria-label="Ask Aasthix AI" value={question} onChange={e => setQuestion(e.target.value)} maxLength={400} placeholder="Ask about a candidate or recruiting activity"
+      <input aria-label="Ask Aasthix AI" value={question} onChange={e => setQuestion(e.target.value)} maxLength={600} placeholder="Ask about candidates, jobs, clients, pipeline, interviews, offers, or follow up…"
         className="min-w-0 flex-1 rounded-xl border border-[var(--chat-border)] bg-transparent p-2 text-sm"/>
       <button aria-label="Send question" disabled={busy || question.trim().length < 2} className="rounded-xl bg-[var(--chat-primary)] px-3 text-white disabled:opacity-50"><Send className="h-4 w-4"/></button>
     </form>

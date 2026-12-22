@@ -185,6 +185,7 @@ export async function parseUserIntent(input: {
     const res = await fetch("https://api.openai.com/v1/chat/completions", {
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(25_000),
       body: JSON.stringify({
         model: MODEL,
         temperature: 0.1,

@@ -12,12 +12,16 @@ export function applyStrictMetricPolicy(plan: HrAssistantPlan, userMessage: stri
   if (plan.kind !== "query") return plan;
   const m = userMessage.toLowerCase();
 
+  const isListIntent =
+    /\b(list|show|who|which|find|get|display|fetch)\b/.test(m) &&
+    !/\b(how many|count|total|number of)\b/.test(m);
+
   const stageIntent = hasAny(m, ["selected", "placed", "hired"]);
   if (stageIntent) {
     return {
       ...plan,
       entity: "applications",
-      analytics: { metric: "count" },
+      analytics: isListIntent ? undefined : { metric: "count" },
       filters: {
         ...plan.filters,
         stage: "Selected",
@@ -29,7 +33,7 @@ export function applyStrictMetricPolicy(plan: HrAssistantPlan, userMessage: stri
     return {
       ...plan,
       entity: "interviews",
-      analytics: plan.analytics?.metric ? plan.analytics : { metric: "count" },
+      analytics: isListIntent ? undefined : (plan.analytics?.metric ? plan.analytics : { metric: "count" }),
     };
   }
 

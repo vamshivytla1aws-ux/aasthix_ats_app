@@ -16,7 +16,7 @@ export function boardQuestion(text: string): BoardQuestion | null {
   const time = interviewCountPeriods.find(period => period === interview?.[1]);
   if (time) return { kind: "interviews", time };
   const rosterTime = interviewCountPeriods.find(period => new RegExp(`\\b${period === "today" ? "toda(?:y)?" : period}\\b`).test(question));
-  const roster = /^(?:who (?:has|have) interviews|which candidates have interviews|(?:list|show)(?: me)? (?:the )?(?:scheduled )?interviews|who are the candidates and recruiters for each for interviews) (?:on |for )?(today|toda|tomorrow|yesterday|this week|next week|last week|this month)$/i.test(question);
+  const roster = /^(?:who (?:has|have) interviews|which candidates have interviews|(?:list|show)(?: me)? (?:the )?(?:scheduled )?interviews|who are the candidates and recruiters for each(?: for)? interviews) (?:on |for )?(today|toda|tomorrow|yesterday|this week|next week|last week|this month)$/i.test(question);
   if (rosterTime && roster) return { kind: "interviews", time: rosterTime, roster: true };
   if (/^(?:show(?: me)? |what is |what's )?(?:the )?(?:ATS |kanban )?pipeline (?:counts|breakdown|stage counts)$/i.test(question)) return { kind: "pipeline" };
   const stage = /^how many (?:applications|candidates) (?:are )?(?:in (?:the )?)?(applied|screening(?: failed)?|interview|selected|rejected)(?: (?:stage|column))?(?: on the (?:ATS |kanban )?board)?$/i.exec(question)?.[1];

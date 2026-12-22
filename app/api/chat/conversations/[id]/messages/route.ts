@@ -4,7 +4,7 @@ import { requirePermission } from "@/lib/rbac";
 import { mentionAggregateSql, reactionAggregateSql } from "@/lib/chat/v2";
 import { sanitizeChatAttachmentUrl } from "@/lib/security";
 import { publishChatEvent } from "@/lib/chat/realtimeBus";
-import { enqueueMention } from "@/lib/recruitmentIntelligence/delivery";
+import { enqueueMention, maybeRunInlineQuestion } from "@/lib/recruitmentIntelligence/delivery";
 import { dispatchRecruitmentQuestion } from "@/lib/recruitmentIntelligence/questionQueue";
 import { questionStatusSql } from "@/lib/recruitmentIntelligence/chatStatus";
 
@@ -279,13 +279,16 @@ export async function POST(
     const userRes = await query(`SELECT full_name, email FROM users WHERE id = $1`, [access.user_id]);
     const user = userRes.rows[0] as { full_name: string; email: string };
 
-    const fullMessage = { ...msg, mentions, sender_name: user.full_name, sender_email: user.email, recruitment_question_status: undefined as "queued" | undefined };
+    const fullMessage = { ...msg, mentions, sender_name: user.full_name, sender_email: user.email, recruitment_question_status: undefined as "queued" | undefined, recruitment_phase_detail: undefined as string | undefined };
     publishChatEvent(parentMessageId ? "thread.reply" : "message.created", convId, fullMessage as Record<string, unknown>);
 
     if (content) {
       try {
-        if (await enqueueMention(convId, access, msg.id, content)) {
+        if (await enqueueMention(convId, access, msg.id, content, parentMessageId)) {
           fullMessage.recruitment_question_status = "queued";
+          fullMessage.recruitment_phase_detail = "Queued…";
+          void dispatchRecruitmentQuestion(convId).catch(() => console.warn("Recruitment Chat will use inline/scheduled recovery"));
+          maybeRunInlineQuestion(convId);
           void dispatchRecruitmentQuestion(convId).catch(() => console.warn("Recruitment Chat will use scheduled queue recovery"));
         }
       } catch { console.error("Could not queue a recruitment question"); }
