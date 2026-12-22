@@ -36,11 +36,23 @@ type DailyActivityPayload = {
   feedbackDropdowns: string[];
   googleWriteEnabled: boolean;
 };
+type HourlyScheduleConfig = {
+  enabled: boolean;
+  start_hour: number;
+  end_hour: number;
+  weekdays_only: boolean;
+  skip_if_no_change: boolean;
+  send_to_recruiting: boolean;
+  include_ats_delta: boolean;
+  excluded_dates: string[];
+};
 type Admin = {
   source: Source | null;
   deliverySwitch: boolean;
   serviceAccountEmail?: string | null;
   runtime?: RuntimeHealth;
+  hourlySchedule?: HourlyScheduleConfig;
+  nextHourlyRun?: string;
   sync: { id: Id; started_at: string; ok: boolean | null; error: string | null; counts: Record<string, number> }[];
   issues: { issue_key: string; issue_type: string; source_no: string | null; row_hint: number | null; acknowledged_at: string | null }[];
   targets: Target[];
@@ -311,6 +323,91 @@ function DailyActivityPanel({ source }: { source: Source | null }) {
   </section>;
 }
 
+const hourLabel = (h: number) => `${h === 0 ? 12 : h > 12 ? h - 12 : h}:00 ${h >= 12 ? "PM" : "AM"}`;
+
+function HourlyScheduleCard({ config, nextRun, refresh }: { config?: HourlyScheduleConfig; nextRun?: string; refresh: () => void }) {
+  const [enabled, setEnabled] = useState(config?.enabled ?? true);
+  const [startHour, setStartHour] = useState(config?.start_hour ?? 9);
+  const [endHour, setEndHour] = useState(config?.end_hour ?? 21);
+  const [weekdaysOnly, setWeekdaysOnly] = useState(config?.weekdays_only ?? true);
+  const [skipIfNoChange, setSkipIfNoChange] = useState(config?.skip_if_no_change ?? true);
+  const [sendToRecruiting, setSendToRecruiting] = useState(config?.send_to_recruiting ?? true);
+  const [includeAtsDelta, setIncludeAtsDelta] = useState(config?.include_ats_delta ?? false);
+  const [holidays, setHolidays] = useState((config?.excluded_dates ?? []).join(", "));
+  const [preview, setPreview] = useState("");
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true); setMsg("");
+    const excludedDates = holidays.split(",").map(s => s.trim()).filter(Boolean);
+    try {
+      await post({
+        action: "hourly_schedule",
+        schedule: { enabled, startHour, endHour, weekdaysOnly, skipIfNoChange, sendToRecruiting, includeAtsDelta, excludedDates },
+      });
+      setMsg("Hourly schedule saved.");
+      refresh();
+    } catch (err) {
+      setMsg(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function loadPreview() {
+    setBusy(true); setMsg("");
+    try {
+      const res = await post<{ message: string }>({ action: "preview_hourly", audience: "management", includeAtsDelta });
+      setPreview(res.message);
+    } catch (err) {
+      setMsg(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const hours = Array.from({ length: 24 }, (_, i) => i);
+  return <form onSubmit={save} className={section + " space-y-3"}>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <h3 className="font-semibold">Hourly Sheet updates (Mon–Fri, IST)</h3>
+        <p className="text-xs opacity-75">Supersedes legacy 2-hour pulses and aligns EOD to the end hour (zero duplicate posts).</p>
+      </div>
+      {nextRun && <span className="rounded-full border border-current/20 px-2.5 py-1 text-xs">Next run: <strong>{nextRun}</strong></span>}
+    </div>
+    <div className="grid gap-3 sm:grid-cols-3">
+      <Field name="Start hour (IST)">
+        <select className={field} value={startHour} onChange={e => setStartHour(Number(e.target.value))}>
+          {hours.map(h => <option key={h} value={h}>{hourLabel(h)} ({String(h).padStart(2, "0")}:00)</option>)}
+        </select>
+      </Field>
+      <Field name="End hour (IST)">
+        <select className={field} value={endHour} onChange={e => setEndHour(Number(e.target.value))}>
+          {hours.map(h => <option key={h} value={h}>{hourLabel(h)} ({String(h).padStart(2, "0")}:00)</option>)}
+        </select>
+      </Field>
+      <Field name="Excluded holiday dates (YYYY-MM-DD)">
+        <input className={field} placeholder="2026-12-25, 2027-01-26" value={holidays} onChange={e => setHolidays(e.target.value)}/>
+      </Field>
+    </div>
+    <div className="grid gap-2 text-sm sm:grid-cols-2">
+      <label className="flex items-center gap-2"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)}/> Enable hourly Sheet updates</label>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={weekdaysOnly} onChange={e => setWeekdaysOnly(e.target.checked)}/> Weekdays only (skip Sat &amp; Sun)</label>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={skipIfNoChange} onChange={e => setSkipIfNoChange(e.target.checked)}/> Skip quiet hours (0 new / 0 changes)</label>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={sendToRecruiting} onChange={e => setSendToRecruiting(e.target.checked)}/> Send hourly ticks to Recruiting group</label>
+      <label className="flex items-center gap-2 sm:col-span-2"><input type="checkbox" checked={includeAtsDelta} onChange={e => setIncludeAtsDelta(e.target.checked)}/> Include 1-line ATS delta (interviews scheduled &amp; stage moves today)</label>
+    </div>
+    <div className="flex flex-wrap gap-2">
+      <button type="button" className={button} disabled={busy} onClick={() => void loadPreview()}>Preview hourly message</button>
+      <button className={button} disabled={busy || endHour < startHour}>Save hourly schedule</button>
+      {msg && <span role="status" className="self-center text-sm">{msg}</span>}
+    </div>
+    {preview && <p className="whitespace-pre-wrap rounded-lg border border-current/15 p-3 text-xs">{preview}</p>}
+  </form>;
+}
+
 export default function RecruitmentAdmin() {
   const { data, mutate, error } = useSWR<Admin>(`${endpoint}?view=admin`, load, { shouldRetryOnError: false });
   const [notice, setNotice] = useState("");
@@ -332,7 +429,8 @@ export default function RecruitmentAdmin() {
         {(["management", "recruiting"] as const).map(audience => <GroupSettings key={audience} audience={audience}
           target={data.targets.find(target => target.audience === audience)} groups={data.groups} refresh={refresh}/>)}
       </div>
-      <details className={section}><summary className="cursor-pointer font-semibold">Report schedule</summary>
+      <HourlyScheduleCard config={data.hourlySchedule} nextRun={data.nextHourlyRun} refresh={refresh}/>
+      <details className={section}><summary className="cursor-pointer font-semibold">Legacy / weekly / monthly schedule</summary>
         <div className="mt-2">{data.schedule.map(slot => <ScheduleRow key={slot.slot_key} slot={slot} refresh={refresh}/>)}</div>
       </details>
     </section>

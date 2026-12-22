@@ -9,6 +9,7 @@ import { atsAnswer, boardLink, canReadAts } from "./atsRead";
 import { directAtsQuestion, readBoardContext, resolveBoardQuestion, type BoardContext } from "./atsQuestion";
 import { type CandidateTopic } from "./chatAi";
 import { indiaTime, offsetDay } from "./domain";
+import { atsDailyDelta, formatHourlyGroupText, hourlyWindowDelta, loadHourlySchedule, scheduledHourlySlot } from "./hourlySchedule";
 import { candidateStatusTerm, describeInterview, isBotMention, isCandidateFollowUp, stripBotMention } from "./question";
 import { canManage, canSeeAll, canUseBot, interpret, readable, report, searchCandidate, type Period, type Report } from "./report";
 import { audit, botEnabled, synchronize, transaction, type Sql } from "./sync";
@@ -406,25 +407,83 @@ export async function runRecruitmentDelivery(now = new Date(), includeQuestions 
   if (!botEnabled() || process.env.RECRUITMENT_CHAT_DELIVERY_ENABLED !== "true") return { delivered: 0 };
   const targets = (await query("SELECT * FROM recruitment_report_targets WHERE enabled", [])).rows as Target[];
   if (targets.length < audiences.length) return { delivered: includeQuestions ? (await runRecruitmentQuestions(now)).delivered : 0, waitingForGroupApproval: true };
-  const slots = (await query("SELECT * FROM recruitment_report_schedule", [])).rows as Slot[];
+  const [slots, hourly] = await Promise.all([
+    query("SELECT * FROM recruitment_report_schedule", []).then(r => r.rows as Slot[]),
+    loadHourlySchedule(),
+  ]);
   const reports = new Map<Period, Promise<Report>>();
   const getReport = (period: Period) => {
     if (!reports.has(period)) reports.set(period, report({ all: true, userId: null }, period, now));
     return reports.get(period)!;
   };
   let delivered = 0;
-  for (const slot of scheduledSlots(slots, now)) {
-    for (const target of targets) {
-      const result = await getReport(slot.period);
-      if (!result.totals || result.stale) continue;
-      let recent: number | undefined;
-      if (target.audience === "management" && slot.slot.startsWith("pulse-")) {
-        const counted = await query(`SELECT COUNT(*)::int AS count FROM recruitment_sheet_changes
-          WHERE previous_status<>current_status AND detected_at>$1::timestamptz-INTERVAL '2 hours'
-            AND detected_at<=$1::timestamptz`, [now]);
-        recent = counted.rows[0].count;
+
+  if (hourly.enabled) {
+    const slot = scheduledHourlySlot(hourly, now);
+    if (slot) {
+      const result = await getReport("today");
+      if (result.totals && !result.stale) {
+        const delta = slot.kind === "hourly" && slot.windowFrom && slot.windowTo
+          ? await hourlyWindowDelta({ query }, slot.windowFrom, slot.windowTo, slot.label)
+          : null;
+        const shouldSkipQuiet =
+          slot.kind === "hourly" &&
+          hourly.skip_if_no_change &&
+          delta !== null &&
+          delta.newSubmissions === 0 &&
+          delta.statusChanges === 0;
+        if (!shouldSkipQuiet) {
+          const atsDelta = hourly.include_ats_delta ? await atsDailyDelta({ query }, indiaTime(now).day) : null;
+          for (const target of targets) {
+            if (target.audience === "recruiting" && slot.kind === "hourly" && !hourly.send_to_recruiting) continue;
+            let allWorkspaceWide = target.audience === "management";
+            if (target.audience === "recruiting") {
+              const members = (await query("SELECT user_id FROM conversation_members WHERE conversation_id=$1", [Number(target.conversation_id)])).rows;
+              allWorkspaceWide = members.length > 0;
+              for (const m of members) {
+                const access = await loadUserAccess(Number(m.user_id));
+                if (!access || !canSeeAll(access)) {
+                  allWorkspaceWide = false;
+                  break;
+                }
+              }
+            }
+            const text = formatHourlyGroupText({
+              result,
+              audience: target.audience,
+              slot,
+              allMembersWorkspaceWide: allWorkspaceWide,
+              delta,
+              atsDelta,
+            });
+            if (await post(target, `schedule:${target.audience}:${target.conversation_id}:${slot.key}`, text)) delivered++;
+          }
+        }
       }
-      if (await post(target, `schedule:${target.audience}:${target.conversation_id}:${slot.key}`, groupText(result, target.audience, slot.label, recent))) delivered++;
+    }
+    // Keep weekly & monthly summary slots active while superseding pulse-1..4 / morning / eod.
+    for (const slot of scheduledSlots(slots, now)) {
+      if (slot.slot !== "weekly" && slot.slot !== "monthly") continue;
+      for (const target of targets) {
+        const result = await getReport(slot.period);
+        if (!result.totals || result.stale) continue;
+        if (await post(target, `schedule:${target.audience}:${target.conversation_id}:${slot.key}`, groupText(result, target.audience, slot.label))) delivered++;
+      }
+    }
+  } else {
+    for (const slot of scheduledSlots(slots, now)) {
+      for (const target of targets) {
+        const result = await getReport(slot.period);
+        if (!result.totals || result.stale) continue;
+        let recent: number | undefined;
+        if (target.audience === "management" && slot.slot.startsWith("pulse-")) {
+          const counted = await query(`SELECT COUNT(*)::int AS count FROM recruitment_sheet_changes
+            WHERE previous_status<>current_status AND detected_at>$1::timestamptz-INTERVAL '2 hours'
+              AND detected_at<=$1::timestamptz`, [now]);
+          recent = counted.rows[0].count;
+        }
+        if (await post(target, `schedule:${target.audience}:${target.conversation_id}:${slot.key}`, groupText(result, target.audience, slot.label, recent))) delivered++;
+      }
     }
   }
   if (includeQuestions) delivered += (await runRecruitmentQuestions(now)).delivered;

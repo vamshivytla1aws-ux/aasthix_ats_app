@@ -37,6 +37,18 @@ Candidate contact fields are stored as keyed identifiers. Candidate names and re
    - Use **Export activity CSV** for auto-computed per-recruiter daily metrics (candidates added, submissions, stage moves from `application_stage_history`, screening sent, interviews scheduled/completed, selected, emails sent).
    - Optionally set `RECRUITMENT_GOOGLE_WRITE_ENABLED=true` and share the spreadsheet with the service account email as **Editor** to push an idempotent `Daily Activity Summary` tab directly to Google Sheets.
 
+## Hourly Sheet Updates (09:00 AM – 09:00 PM IST, Mon–Fri)
+
+1. Migration `0127_hourly_sheet_updates.sql` creates `recruitment_hourly_schedule` (default: `enabled = true`, `start_hour = 9`, `end_hour = 21`, `weekdays_only = true`, `skip_if_no_change = true`, `send_to_recruiting = true`, `include_ats_delta = false`, `excluded_dates = '{}'`), disables legacy `pulse-1..4`, and aligns `eod` to `21:00` so there are zero duplicate messages.
+2. Behavior:
+   - **09:00 IST** (`morning`): Morning Sheet kickoff (always posts on working days).
+   - **10:00–20:00 IST** (`hourly:HH`): 1-hour delta (new submissions + status transitions) with exact top-of-hour IST windows; skipped if `skip_if_no_change` is enabled and both counts are `0`.
+   - **21:00 IST** (`eod`): End-of-day Sheet summary (always posts on working days).
+   - **Saturday, Sunday & `excluded_dates`**: Zero messages posted.
+   - **Scoped Recruiting groups**: If any member lacks workspace-wide access, hourly updates send a neutral activity-change ping instead of restricted client/recruiter totals.
+   - **Idempotency**: Each slot uses `schedule:<audience>:<conversation_id>:<day>:<slot>` so retries/multiple ticks never duplicate a post. Missed ticks catch up until minute `49` (stops at `:50` to avoid colliding with the next hour).
+3. Configure, preview, or pause in **Recruitment Intelligence → Bot management → Hourly Sheet updates (Mon–Fri, IST)**.
+
 ## Pilot rollback
 
 Turn off the delivery flag and pause the recruitment worker. Turn off the bot feature flag in the web service if needed. The tables and audit history can be kept for investigation or rollback. Revoke the service account's file access after ending the pilot. Full source replacement requires a separate environment because the first source's history and stable identifiers are retained together.
