@@ -24,7 +24,7 @@ import { applySheet, readSource, reviewFeedback, synchronize } from "@/lib/recru
 import { classifyRules, noticeDays, validDay, ctcPaise } from "@/lib/recruitmentIntelligence/domain";
 import { dateRange, report, searchCandidate } from "@/lib/recruitmentIntelligence/report";
 import { candidateText, enqueueMention, groupText, runRecruitmentDelivery, runRecruitmentTick, scheduledSlots } from "@/lib/recruitmentIntelligence/delivery";
-import { candidateStatusTerm } from "@/lib/recruitmentIntelligence/question";
+import { candidateStatusTerm, describeInterview } from "@/lib/recruitmentIntelligence/question";
 import { normalizeSheet, readSheet, type Source } from "@/lib/recruitmentIntelligence/sheet";
 import { GET, POST } from "@/app/api/recruitment-intelligence/route";
 
@@ -194,6 +194,9 @@ describe("Aasthix AI recruitment pilot", () => {
     expect(candidateStatusTerm("Where is ATS #2 in the pipeline?")).toBe("ATS #2");
     expect(candidateStatusTerm("Status of the open jobs?")).toBeNull();
     expect(candidateStatusTerm("Any update on the company retreat?")).toBeNull();
+    expect(describeInterview("2026-12-21T12:00:00Z", "completed", date)).toContain("Interview completed");
+    expect(describeInterview("2026-12-21T12:00:00Z", "in_progress", date)).toContain("Past interview date");
+    expect(describeInterview("2026-12-21T15:00:00Z", "in_progress", date)).toContain("Interview scheduled for");
     await db.exec("UPDATE applications SET interview_datetime = '2026-12-21T15:00:00Z', interview_scheduled = FALSE WHERE id=2");
     state.user = owner;
     const privateAnswer = await POST(request({ action: "question", question }));
@@ -231,6 +234,16 @@ describe("Aasthix AI recruitment pilot", () => {
       expect(row.content).toContain("Private Name (ATS #2)\nSelected · Designer · Protected client");
       expect(row.content).not.toMatch(/@example\.test|Interview scheduled/);
     }
+    await db.exec("UPDATE applications SET interview_scheduled=TRUE, interview_round_status='completed' WHERE id=2");
+    const followUp = "In the kanban board its saying he is in selected state";
+    await askGroup(2, followUp);
+    // An unrelated message by the requester ends the candidate context in group 1.
+    await askGroup(1, followUp);
+    expect(await runRecruitmentDelivery(date)).toMatchObject({ delivered: 1 });
+    const latest = (await replies()).rows.at(-1)!;
+    expect(Number(latest.conversation_id)).toBe(2);
+    expect(latest.content).toContain("Selected · Designer · Protected client · Interview completed");
+    expect(latest.content).not.toContain("Interview scheduled");
   });
 
   it("uses Sheets read-only scope and keeps displayed submission IDs", async () => {
