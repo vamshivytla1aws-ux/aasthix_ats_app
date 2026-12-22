@@ -1,0 +1,252 @@
+"use client";
+
+import { useState, type FormEvent, type ReactNode } from "react";
+import useSWR from "swr";
+import type { Source, SourceInput } from "@/lib/recruitmentIntelligence/sheet";
+import { endpoint, errorMessage, load, post } from "./ReportViews";
+
+type Id = string | number;
+type Audience = "management" | "recruiting";
+type Target = { audience: Audience; conversation_id: Id; enabled: boolean };
+type Slot = { slot_key: string; local_time: string; enabled: boolean };
+type Admin = {
+  source: Source | null;
+  deliverySwitch: boolean;
+  sync: { id: Id; started_at: string; ok: boolean | null; error: string | null; counts: Record<string, number> }[];
+  issues: { issue_key: string; issue_type: string; source_no: string | null; row_hint: number | null; acknowledged_at: string | null }[];
+  targets: Target[];
+  schedule: Slot[];
+  groups: { id: Id; name: string | null }[];
+  recruiters: { id: Id; full_name: string; email: string }[];
+  reviews: { id: Id; source_no: string; candidate: string; client: string; feedback: string; status_origin: string; suggested_status?: string }[];
+  deliveries: { delivery_key: string; audience: Audience; delivered_at: string }[];
+  trail: { id: Id; action: string; actor_id: Id | null; created_at: string }[];
+};
+
+const field = "w-full rounded-lg border border-current/25 bg-transparent px-3 py-2 text-sm";
+const button = "rounded-lg border border-current/25 px-3 py-2 text-sm font-medium disabled:opacity-50";
+const section = "rounded-xl border border-current/15 p-4";
+const columns = [
+  ["source_no", "S.No"], ["date", "Submission date"], ["recruiter", "Recruiter"], ["client", "Client"],
+  ["role", "Role"], ["location", "Location"], ["candidate", "Candidate"], ["email", "Email"], ["contact", "Contact"],
+  ["current_ctc", "Current CTC"], ["expected_ctc", "Expected CTC"], ["notice_period", "Notice period"], ["feedback", "Feedback"],
+];
+const reviewStatuses = ["SUBMITTED", "PENDING_FEEDBACK", "SCREENING", "SCREENING_REJECTED", "INTERVIEW_SCHEDULED",
+  "INTERVIEW_COMPLETED", "L1_CLEARED", "L1_REJECTED", "L2_SCHEDULED", "L2_CLEARED", "L2_REJECTED", "HR_ROUND",
+  "ON_HOLD", "SELECTED", "OFFER_PENDING", "OFFER_RELEASED", "OFFER_ACCEPTED", "OFFER_DECLINED", "JOINING_PENDING",
+  "JOINED", "NO_SHOW", "WITHDRAWN", "REJECTED", "UNKNOWN"];
+type Preview = {
+  headers: string[]; mapping: Record<string, string>; validRows: number; recruiters: string[];
+  issues: { type: string; sourceNo: string | null; row: number | null }[];
+  preview: { sourceNo: string; date: string; recruiter: string; client: string; role: string; status: string }[];
+};
+
+const localDate = (date: string) => new Date(date).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) + " IST";
+function Field({ name, children }: { name: string; children: ReactNode }) {
+  return <label className="block space-y-1 text-sm"><span>{name}</span>{children}</label>;
+}
+
+function SourceSettings({ source, users, refresh }: { source: Source | null; users: Admin["recruiters"]; refresh: () => void }) {
+  const [spreadsheet, setSpreadsheet] = useState(source?.spreadsheet_id ?? "");
+  const [worksheet, setWorksheet] = useState(source?.worksheet ?? "");
+  const [header, setHeader] = useState(source?.header_row ?? 1);
+  const [interval, setInterval] = useState(source?.interval_minutes ?? 5);
+  const [enabled, setEnabled] = useState(source?.sync_enabled ?? false);
+  const [mapping, setMapping] = useState<Record<string, string>>(source?.column_mapping ?? {});
+  const [recruiters, setRecruiters] = useState<Record<string, number>>(source?.recruiter_mapping ?? {});
+  const [preview, setPreview] = useState<Preview>();
+  const [busy, setBusy] = useState("");
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  async function run(action: string) {
+    setBusy(action); setNotice(""); setError("");
+    const newSource: SourceInput = {
+      spreadsheet, worksheet, header_row: header, interval_minutes: interval, sync_enabled: enabled,
+      column_mapping: Object.fromEntries(Object.entries(mapping).filter(([, value]) => value.trim())),
+      recruiter_mapping: Object.fromEntries(Object.entries(recruiters).filter(([, value]) => value > 0)),
+    };
+    try {
+      if (action === "preview") {
+        setPreview(await post<Preview>({ action, source: newSource }));
+      } else if (action === "sync") {
+        const response = await post<{ counts?: Record<string, number>; skipped?: string }>({ action });
+        setNotice(response.skipped || `Sync finished. ${response.counts?.inserted ?? 0} new, ${response.counts?.updated ?? 0} updated, ${response.counts?.issues ?? 0} issues.`);
+      } else {
+        await post({ action, source: newSource });
+        setNotice("Worksheet settings saved.");
+      }
+    } catch (error) { setError(errorMessage(error)); }
+    finally { if (action !== "preview") refresh(); setBusy(""); }
+  }
+  const names = [...new Set([...Object.keys(recruiters), ...(preview?.recruiters ?? [])])].sort();
+  return <form className={section + " space-y-4"} onSubmit={e => { e.preventDefault(); void run("save_source"); }}>
+    <h2 className="text-lg font-semibold">Google Sheet connection</h2>
+    <p className="text-sm opacity-75">Share the anonymized worksheet with the configured Google service account as Viewer. Test the connection to identify columns and recruiters.</p>
+    <div className="grid gap-3 sm:grid-cols-2">
+      <Field name="Spreadsheet URL or ID"><input className={field} required value={spreadsheet} onChange={e => { setSpreadsheet(e.target.value); setPreview(undefined); }}/></Field>
+      <Field name="Worksheet name"><input className={field} required value={worksheet} onChange={e => { setWorksheet(e.target.value); setPreview(undefined); }}/></Field>
+      <Field name="Header row"><input type="number" min={1} max={100} className={field} value={header} onChange={e => setHeader(Number(e.target.value))}/></Field>
+      <Field name="Sync interval (minutes)"><input type="number" min={5} max={120} className={field} value={interval} onChange={e => setInterval(Number(e.target.value))}/></Field>
+    </div>
+    <details><summary className="cursor-pointer font-medium">Column mapping</summary>
+      <div className="mt-2 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {columns.map(([key, name]) => <Field name={name} key={key}>
+          <input className={field} maxLength={100} placeholder={preview?.mapping[key] ?? "Detect automatically"} value={mapping[key] ?? ""}
+            onChange={e => setMapping(current => ({ ...current, [key]: e.target.value }))}/>
+        </Field>)}
+      </div>
+    </details>
+    {!!names.length && <details open><summary className="cursor-pointer font-medium">Map Sheet recruiters to ATS users</summary>
+      <div className="mt-2 grid gap-3 sm:grid-cols-2">{names.map(name => <Field name={name} key={name}>
+        <select className={field} value={recruiters[name] ?? 0} onChange={e => setRecruiters(value => ({ ...value, [name]: Number(e.target.value) }))}>
+          <option value={0}>Unmapped</option>{users.map(user => <option value={user.id} key={user.id}>{user.full_name} · {user.email}</option>)}
+        </select>
+      </Field>)}</div>
+    </details>}
+    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)}/> Enable scheduled Sheet sync</label>
+    <div className="flex flex-wrap gap-2">
+      <button type="button" className={button} disabled={Boolean(busy) || !spreadsheet.trim() || !worksheet.trim()} onClick={() => void run("preview")}>Test connection and preview</button>
+      <button className={button} disabled={Boolean(busy)}>Save worksheet settings</button>
+      <button type="button" disabled={Boolean(busy) || !source} className={button} onClick={() => void run("sync")}>Sync saved worksheet now</button>
+    </div>
+    {busy && <p role="status" className="text-sm">Working…</p>}
+    {notice && <p role="status" className="text-sm">{notice}</p>}
+    {error && <p role="alert" className="text-sm">{error}</p>}
+    {preview && <div className="space-y-2 text-sm">
+      <p>{preview.validRows} valid rows. {preview.issues.length} sample issues.</p>
+      {preview.preview.map(row => <p key={row.sourceNo} className="border-t border-current/15 pt-2">#{row.sourceNo} · {row.date} · {row.recruiter} · {row.client} · {row.role} · {row.status}</p>)}
+      {preview.issues.slice(0, 10).map((issue, index) => <p key={index}>Row {issue.row ?? "unknown"} · {issue.type}</p>)}
+    </div>}
+  </form>;
+}
+
+function GroupSettings({ audience, target, groups, refresh }: { audience: Audience; target?: Target; groups: Admin["groups"]; refresh: () => void }) {
+  const [group, setGroup] = useState(String(target?.conversation_id ?? ""));
+  const [enabled, setEnabled] = useState(target?.enabled ?? false);
+  const [preview, setPreview] = useState("");
+  const [slot, setSlot] = useState("eod");
+  const [approved, setApproved] = useState(false);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function action(event?: FormEvent) {
+    event?.preventDefault(); setMessage(""); setBusy(true);
+    try {
+      if (event) {
+        await post({ action: "target", audience, conversationId: Number(group), enabled, approved });
+        setMessage("Destination saved."); refresh();
+      } else {
+        setPreview((await post<{ message: string }>({ action: "preview_target", audience, slot })).message);
+        setApproved(false);
+      }
+    } catch (error) { setMessage(errorMessage(error)); }
+    finally { setBusy(false); }
+  }
+  return <form onSubmit={action} className={section + " space-y-3"}>
+    <h3 className="font-semibold">{audience === "management" ? "Management group" : "Recruiting group"}</h3>
+    <Field name="Destination"><select className={field} value={group} required onChange={e => { setGroup(e.target.value); setApproved(false); }}>
+      <option value="">Choose a Chat group</option>{groups.map(group => <option key={group.id} value={group.id}>{group.name || "Unnamed Chat group"} · #{group.id}</option>)}
+    </select></Field>
+    <Field name="Report to preview"><select className={field} value={slot} onChange={e => { setSlot(e.target.value); setPreview(""); setApproved(false); }}>
+      <option value="morning">Morning follow-ups</option><option value="pulse-1">Two-hour update</option>
+      <option value="eod">End-of-day report</option><option value="weekly">Weekly report</option><option value="monthly">Monthly report</option>
+    </select></Field>
+    <button type="button" className={button} disabled={busy} onClick={() => void action()}>Preview report</button>
+    {preview && <p className="whitespace-pre-wrap rounded-lg border border-current/15 p-3 text-sm">{preview}</p>}
+    <label className="flex gap-2 text-sm"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)}/>Enable reports and group mentions</label>
+    {enabled && <label className="flex gap-2 text-sm"><input checked={approved} disabled={!preview} onChange={e => setApproved(e.target.checked)} type="checkbox"/>I approve this report and destination</label>}
+    <button className={button} disabled={busy || !group || (enabled && !approved)}>Save destination</button>
+    {message && <p role="status" className="text-sm">{message}</p>}
+  </form>;
+}
+
+function ScheduleRow({ slot, refresh }: { slot: Slot; refresh: () => void }) {
+  const [time, setTime] = useState(slot.local_time);
+  const [enabled, setEnabled] = useState(slot.enabled);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const names: Record<string, string> = {
+    morning: "Morning follow-ups", "pulse-1": "Update 1", "pulse-2": "Update 2", "pulse-3": "Update 3",
+    "pulse-4": "Update 4", eod: "End of day", weekly: "Weekly · Monday", monthly: "Monthly · First working day",
+  };
+  return <form className="flex flex-wrap items-center gap-2 border-t border-current/15 py-2 text-sm" onSubmit={async e => {
+    e.preventDefault(); setBusy(true); setMessage("");
+    try { await post({ action: "schedule", slot: slot.slot_key, localTime: time, enabled }); setMessage("Saved"); refresh(); }
+    catch (error) { setMessage(errorMessage(error)); }
+    finally { setBusy(false); }
+  }}>
+    <span className="flex-1">{names[slot.slot_key]}</span>
+    <input aria-label={`${names[slot.slot_key]} time IST`} type="time" required value={time} onChange={e => setTime(e.target.value)} className="rounded-lg border border-current/25 bg-transparent p-2"/>
+    <label className="flex gap-1"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)}/> Active</label>
+    <button className={button} disabled={busy}>Save</button>{message && <span role="status">{message}</span>}
+  </form>;
+}
+
+export default function RecruitmentAdmin() {
+  const { data, mutate, error } = useSWR<Admin>(`${endpoint}?view=admin`, load, { shouldRetryOnError: false });
+  const [notice, setNotice] = useState("");
+  const refresh = () => { void mutate(); };
+  async function flag(body: object) {
+    try { await post(body); setNotice("Review updated."); refresh(); }
+    catch (error) { setNotice(errorMessage(error)); }
+  }
+  if (error) return <p role="alert">{errorMessage(error)}</p>;
+  if (!data) return <p role="status">Loading bot settings…</p>;
+  return <div className="space-y-4">
+    <SourceSettings source={data.source} users={data.recruiters} refresh={refresh}/>
+    <section className="space-y-3">
+      <h2 className="text-lg font-semibold">Chat report destinations</h2>
+      <p className="text-sm opacity-75">Server delivery is {data.deliverySwitch ? "enabled" : "off"}. Scheduled times are in IST.</p>
+      <div className="grid gap-3 lg:grid-cols-2">
+        {(["management", "recruiting"] as const).map(audience => <GroupSettings key={audience} audience={audience}
+          target={data.targets.find(target => target.audience === audience)} groups={data.groups} refresh={refresh}/>)}
+      </div>
+      <details className={section}><summary className="cursor-pointer font-semibold">Report schedule</summary>
+        <div className="mt-2">{data.schedule.map(slot => <ScheduleRow key={slot.slot_key} slot={slot} refresh={refresh}/>)}</div>
+      </details>
+    </section>
+    <section className={section + " space-y-3"}>
+      <h2 className="text-lg font-semibold">Sync issues and feedback review</h2>
+      {notice && <p role="status" className="text-sm">{notice}</p>}
+      {data.source && <form className="flex flex-wrap items-end gap-2 text-sm" onSubmit={e => {
+        e.preventDefault(); void flag({ action: "threshold", hours: Number(new FormData(e.currentTarget).get("hours")) });
+      }}><Field name="Client feedback overdue after (hours)"><input type="number" name="hours" min={1} max={720} required className={field}
+        defaultValue={data.source.overdue_hours ?? 48}/></Field><button className={button}>Save threshold</button></form>}
+      {!data.issues.length && <p className="text-sm opacity-75">No open Sheet issues.</p>}
+      {data.issues.map(issue => <div key={issue.issue_key} className="flex flex-wrap items-center justify-between gap-2 border-t border-current/15 pt-2 text-sm">
+        <span>{issue.issue_type}{issue.source_no ? ` · #${issue.source_no}` : ""}{issue.row_hint ? ` · row ${issue.row_hint}` : ""}</span>
+        {issue.acknowledged_at ? <span>Acknowledged</span> : <button type="button" className={button} onClick={() => void flag({ action: "acknowledge", issue: issue.issue_key })}>Acknowledge</button>}
+      </div>)}
+      {data.reviews.map(row => <form key={row.id} className="space-y-2 border-t border-current/15 pt-2 text-sm" onSubmit={e => {
+        e.preventDefault(); const status = new FormData(e.currentTarget).get("status");
+        void flag({ action: "review", id: Number(row.id), status });
+      }}>
+        <p>#{row.source_no} · {row.candidate} · {row.client}</p><p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{row.feedback}</p>
+        {row.suggested_status && <p className="opacity-75">AI suggestion · {row.suggested_status}</p>}
+        <div className="flex flex-wrap gap-2"><select name="status" aria-label={`Status for submission ${row.source_no}`} defaultValue="" required className={field + " sm:w-auto"}>
+          <option value="">Select reviewed status</option>{reviewStatuses.map(status => <option key={status}>{status}</option>)}
+        </select><button className={button}>Save reviewed status</button></div>
+      </form>)}
+    </section>
+    <details className={section}><summary className="cursor-pointer font-semibold">Link a Sheet submission to ATS</summary>
+      <p className="my-2 text-sm opacity-75">Find the two record IDs in Candidate lookup. The candidate identifier, client and role must agree.</p>
+      <form className="flex flex-wrap items-end gap-2 text-sm" onSubmit={e => {
+        e.preventDefault(); const input = new FormData(e.currentTarget);
+        const applicationId = String(input.get("applicationId") ?? "");
+        void flag({ action: "link", submissionId: Number(input.get("submissionId")), applicationId: applicationId ? Number(applicationId) : null });
+      }}>
+        <Field name="Sheet record ID"><input className={field} name="submissionId" type="number" min={1} required/></Field>
+        <Field name="ATS application ID"><input className={field} name="applicationId" type="number" min={1}/></Field>
+        <button className={button}>Save link</button>
+      </form>
+      <p className="mt-2 text-sm opacity-75">Clear the ATS application ID to remove an existing link.</p>
+      {notice && <p role="status" className="mt-2 text-sm">{notice}</p>}
+    </details>
+    <details className={section}><summary className="cursor-pointer font-semibold">Recent sync history</summary>
+      {data.sync.map(run => <p className="mt-2 text-sm" key={run.id}>{localDate(run.started_at)} · {run.ok === null ? "In progress" : run.ok ? "Completed" : "Failed"} · {run.error || Object.entries(run.counts).map(([key, value]) => `${key} ${value}`).join(" · ")}</p>)}
+    </details>
+    <details className={section}><summary className="cursor-pointer font-semibold">Recent deliveries and audit</summary>
+      {data.deliveries.map(run => <p className="mt-2 text-sm" key={run.delivery_key}>{localDate(run.delivered_at)} · {run.audience} · {run.delivery_key}</p>)}
+      {data.trail.map(event => <p className="mt-2 text-sm" key={event.id}>{localDate(event.created_at)} · {event.action} · User {event.actor_id ?? "system"}</p>)}
+    </details>
+  </div>;
+}

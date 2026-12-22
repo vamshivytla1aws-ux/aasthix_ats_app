@@ -5,6 +5,7 @@ import useSWR from "swr";
 import { usePathname } from "next/navigation";
 import Link from "next/link";
 import AccessGate from "@/components/AccessGate";
+import { BotConversation, endpoint as recruitmentEndpoint } from "@/components/recruitmentIntelligence/ReportViews";
 import EmojiPicker from "@/components/chat/EmojiPicker";
 import GifPicker from "@/components/chat/GifPicker";
 import Toast, { type ToastTone } from "@/components/Toast";
@@ -22,6 +23,7 @@ import { DateTimePicker } from "@/components/ui/DateTimeFields";
 import { CHAT_CALLS_ENABLED, CHAT_UI_V2_ENABLED } from "@/lib/featureFlags";
 import styles from "./chat-v2.module.css";
 import {
+  Bot,
   Bell,
   CalendarDays,
   Check,
@@ -717,6 +719,12 @@ export default function ChatPage() {
 
 function ChatContent({ standalone }: { standalone: boolean }) {
   const [activeConvId, setActiveConvId] = useState<number | null>(null);
+  const [botOpen, setBotOpen] = useState(false);
+  const { data: botAvailability } = useSWR<{ available: boolean }>(
+    `${recruitmentEndpoint}?view=availability`,
+    url => apiFetchJson(url, { redirectOnUnauthorized: false }),
+    { shouldRetryOnError: false, revalidateOnFocus: false },
+  );
   const [requestedConversationId, setRequestedConversationId] = useState<number | null>(null);
   const [queryRoomId, setQueryRoomId] = useState<number | null>(null);
   const [sidebarSearch, setSidebarSearch] = useState("");
@@ -983,6 +991,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
     (convId: number, pushHistory = true) => {
       setShowComposeMenu(false);
       setShowAndroidMenu(false);
+      setBotOpen(false);
       setActiveConvId(convId);
       const target = conversations.find((c) => c.id === convId);
       if ((target?.unread_count ?? 0) > 0) {
@@ -1008,6 +1017,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
   );
 
   const goBackToList = useCallback(() => {
+    setBotOpen(false);
     setShowAndroidMenu(false);
     setActiveConvId(null);
     if (pushedHistoryConvRef.current && typeof window !== "undefined") {
@@ -1066,6 +1076,10 @@ function ChatContent({ standalone }: { standalone: boolean }) {
         setShowTempChatModal(false);
         return true;
       }
+      if (botOpen) {
+        setBotOpen(false);
+        return true;
+      }
       if (workspaceBackRef.current?.()) {
         return true;
       }
@@ -1080,6 +1094,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
     };
   }, [
     activeConvId,
+    botOpen,
     goBackToList,
     profileTarget,
     showAndroidMenu,
@@ -1097,9 +1112,9 @@ function ChatContent({ standalone }: { standalone: boolean }) {
   }, [convData, conversations, requestedConversationId, selectConversation]);
 
   useEffect(() => {
-    if (!conversations.length || activeConvId || requestedConversationId || !window.matchMedia("(min-width: 768px)").matches) return;
+    if (botOpen || !conversations.length || activeConvId || requestedConversationId || !window.matchMedia("(min-width: 768px)").matches) return;
     setActiveConvId(conversations[0].id);
-  }, [conversations, requestedConversationId, activeConvId]);
+  }, [conversations, requestedConversationId, activeConvId, botOpen]);
 
   const unreadTotal = useMemo(() => conversations.reduce((sum, conv) => sum + (conv.unread_count ?? 0), 0), [conversations]);
 
@@ -1192,7 +1207,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
         <aside
           className={[
             CHAT_UI_V2_ENABLED ? styles.sidebar : "w-80 shrink-0 border-r border-slate-700 bg-[#1f2430] text-slate-100",
-            activeConversation ? styles.sidebarHiddenMobile : "",
+            (activeConversation || botOpen) ? styles.sidebarHiddenMobile : "",
             "flex flex-col",
           ].join(" ")}
         >
@@ -1443,6 +1458,16 @@ function ChatContent({ standalone }: { standalone: boolean }) {
                 onToggleFavorite={() => setFavoriteConversationIds((ids) => ids.filter((id) => id !== conv.id))}
               />
             ))}
+            {botAvailability?.available ? (
+              <div className="mx-2 my-2">
+                <button type="button" aria-pressed={botOpen} onClick={() => { workspaceBackRef.current = null; setBotOpen(true); }}
+                  className="flex w-full items-center gap-3 rounded-xl border border-[var(--chat-border)] bg-[var(--chat-surface)] px-3 py-3 text-left text-[var(--chat-text)] aria-pressed:border-[var(--chat-primary)]">
+                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[var(--chat-primary)] text-white"><Bot aria-hidden className="h-5 w-5"/></span>
+                  <span><span className="block text-sm font-semibold">Aasthix AI</span><span className="block text-xs text-[var(--chat-muted)]">Recruitment intelligence</span></span>
+                  <Pin aria-hidden className="ml-auto h-4 w-4 text-[var(--chat-muted)]"/>
+                </button>
+              </div>
+            ) : null}
             {CHAT_UI_V2_ENABLED && recentConversations.length > 0 ? (
               <button type="button" className={styles.sectionLabel} onClick={() => setRecentCollapsed((value) => !value)}>
                 <span>Recent</span>
@@ -1467,11 +1492,11 @@ function ChatContent({ standalone }: { standalone: boolean }) {
         <main
           className={[
             CHAT_UI_V2_ENABLED ? styles.workspace : "min-w-0 flex-1 bg-[radial-gradient(circle_at_20%_0%,#10193a_0%,#0b1126_35%,#080d1d_100%)]",
-            activeConversation ? styles.workspaceOpenMobile : "",
+            (activeConversation || botOpen) ? styles.workspaceOpenMobile : "",
             "flex",
           ].join(" ")}
         >
-          {activeConversation ? (
+          {botOpen && botAvailability?.available ? <BotConversation onBack={goBackToList}/> : activeConversation ? (
             <ChatWorkspace
               key={activeConversation.id}
               conversation={activeConversation}
@@ -5734,6 +5759,7 @@ function MessageBubble({
   const [editing, setEditing] = useState(false);
   const [editInput, setEditInput] = useState(message.content || "");
   const isDeleted = Boolean(message.deleted_at) || message.content === "[message deleted]";
+  const isRecruitmentBot = message.is_system && message.sender_email === "recruitment-bot@aasthix.invalid";
   const canManage = (isMe || isAdmin) && !message.is_system && !isDeleted && message.id > 0;
   const showReceipt = isMe && !message.is_system && !isDeleted && message.id > 0;
 
@@ -5819,7 +5845,9 @@ function MessageBubble({
     >
       {!isMe ? (
         <div className="w-9 shrink-0">
-          {showSender ? (
+          {showSender && isRecruitmentBot ? (
+            <span className="grid h-9 w-9 place-items-center rounded-xl bg-[var(--chat-primary)] text-white"><Bot className="h-4 w-4" aria-label="Aasthix AI"/></span>
+          ) : showSender ? (
             <button
               type="button"
               onClick={() => onOpenProfile(Number(message.sender_id), message.sender_name)}
@@ -5847,6 +5875,8 @@ function MessageBubble({
           <div className={`mb-0.5 flex items-baseline gap-2 ${isMe ? "justify-end" : ""}`}>
             {isMe ? (
               <p className={CHAT_UI_V2_ENABLED ? styles.messageSender : "text-[11px] font-semibold text-slate-300"}>You</p>
+            ) : isRecruitmentBot ? (
+              <p className={styles.messageSender}>Aasthix AI</p>
             ) : (
               <button
                 type="button"
@@ -5925,8 +5955,11 @@ function MessageBubble({
                 ) : (
                   <>
                     <span className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                      {renderMessageWithMentions(message.content, message.mentions)}
+                      {isRecruitmentBot ? message.content.replace(" /recruitment-intelligence", "") : renderMessageWithMentions(message.content, message.mentions)}
                     </span>
+                    {isRecruitmentBot && (
+                      <a href="/recruitment-intelligence" className="mt-2 block text-sm underline">Open Recruitment Intelligence</a>
+                    )}
                     {message.edited_at ? <span className="ml-1 text-[11px] text-[var(--chat-soft)]">(edited)</span> : null}
                   </>
                 )}

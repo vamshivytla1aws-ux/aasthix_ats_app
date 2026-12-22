@@ -1,0 +1,220 @@
+import { readFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
+import { PGlite } from "@electric-sql/pglite";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { AuthAccess } from "@/lib/rbac";
+
+const state = vi.hoisted(() => ({ db: null as PGlite | null, user: null as AuthAccess | null, sent: vi.fn() }));
+vi.mock("@/lib/db", () => {
+  const query = async (sql: string, params?: unknown[]) => {
+    if (sql.startsWith("SELECT pg_try_advisory_lock")) return { rows: [{ locked: true }], rowCount: 1 };
+    if (/^LOCK TABLE|^SELECT pg_advisory_(xact_lock|unlock)/.test(sql)) return { rows: [], rowCount: 0 };
+    const out = await state.db!.query(sql, params);
+    return { rows: out.rows, rowCount: out.rows.length || (out.affectedRows ?? 0) };
+  };
+  return { query, pool: { connect: async () => ({ query, release: () => {} }) } };
+});
+vi.mock("@/lib/rbac", () => ({
+  getAuthAccess: async () => state.user,
+  loadUserAccess: async (id: number) => id === 1 ? owner : id === 2 ? recruiter : outsider,
+}));
+vi.mock("@/lib/chat/realtimeBus", () => ({ publishChatEvent: state.sent }));
+
+import { applySheet, readSource, reviewFeedback, synchronize } from "@/lib/recruitmentIntelligence/sync";
+import { classifyRules, noticeDays, validDay, ctcPaise } from "@/lib/recruitmentIntelligence/domain";
+import { dateRange, report, searchCandidate } from "@/lib/recruitmentIntelligence/report";
+import { groupText, runRecruitmentTick, scheduledSlots } from "@/lib/recruitmentIntelligence/delivery";
+import { normalizeSheet, readSheet, type Source } from "@/lib/recruitmentIntelligence/sheet";
+import { GET, POST } from "@/app/api/recruitment-intelligence/route";
+
+const owner: AuthAccess = { user_id: 1, email: "owner@example.test", role: "workspace_owner",
+  access_scope: "all", permissions: { "candidates.view": true, "chat.view": true, "analytics.view": true } };
+const recruiter: AuthAccess = { user_id: 2, email: "r@example.test", role: "recruiter",
+  access_scope: "own", permissions: { "candidates.view": true, "chat.view": true } };
+const outsider: AuthAccess = { user_id: 3, email: "staff@example.test", role: "employee",
+  access_scope: "own", permissions: { "chat.view": true } };
+const source: Source = { spreadsheet_id: "fictional_sheet_for_testing", worksheet: "Recruiting pilot", header_row: 1,
+  column_mapping: {}, recruiter_mapping: { RecruiterA: 2, RecruiterB: 1 }, sync_enabled: false,
+  interval_minutes: 5, last_attempt_at: null, last_success_at: null };
+const headers = ["Candidate Name", "Client", "DATE", "S.No", "Recruiter name", "Role", "Email", "Contact", "Client Feedback", "Notice Period"];
+const first = ["Tara Fiction", "Test Client", "21-12-2026", "007", "Recruiter A", "Engineer", "tara@example.test", "", "", "Immediate"];
+const second = ["Tara Fiction", "Another Client", "21-12-2026", "008", "Recruiter B", "Engineer", "tara@example.test", "", "L1 cleared, L2 pending", "15 days"];
+const date = new Date("2026-12-21T13:00:00Z");
+const request = (data: object) => new Request("http://localhost/api/recruitment-intelligence", { method: "POST", body: JSON.stringify(data) });
+
+describe("Aasthix AI recruitment pilot", () => {
+  beforeAll(async () => {
+    vi.stubEnv("RECRUITMENT_BOT_ENABLED", "true");
+    vi.stubEnv("RECRUITMENT_IDENTITY_SECRET", "test-key-for-anonymized-recruitment-fixture-only");
+    vi.stubEnv("RECRUITMENT_FEEDBACK_AI_ENABLED", "false");
+    const db = state.db = new PGlite();
+    await db.exec(readFileSync("migrations/0001_init_ats.sql", "utf8"));
+    await db.exec(`
+      ALTER TABLE users ADD COLUMN is_active boolean DEFAULT TRUE, ADD COLUMN access_scope text DEFAULT 'own', ADD COLUMN password_hash text;
+      CREATE TABLE user_permissions(user_id bigint REFERENCES users(id), permission_key text, allowed boolean);
+      CREATE TABLE job_team(job_id bigint, user_id bigint);
+      ALTER TABLE applications ADD COLUMN assigned_recruiter_user_id bigint, ADD COLUMN stage text;
+      ALTER TABLE candidates ADD COLUMN IF NOT EXISTS skills text;
+      INSERT INTO users(email,full_name) VALUES ('owner@example.test','Owner'),('r@example.test','Recruiter A'),('staff@example.test','Staff');
+    `);
+    for (const file of ["0013_applications_interview_schedule.sql", "0041_chat.sql", "0054_single_candidate_match_checks.sql",
+      "0059_pipeline_interview_enhancements.sql"]) await db.exec(readFileSync(`migrations/${file}`, "utf8"));
+    await db.exec(`
+      ALTER TABLE messages ADD COLUMN deleted_at timestamptz;
+      CREATE TABLE chat_external_invites(conversation_id bigint, revoked_at timestamptz, expires_at timestamptz);
+      INSERT INTO jobs(title,company,location) VALUES ('Engineer','Test Client','Hyderabad'),('Designer','Protected client','Hyderabad');
+      INSERT INTO candidates(full_name,email) VALUES ('Tara Fiction','tara@example.test'),('Private Name','private@example.test');
+      INSERT INTO applications(job_id,candidate_id,assigned_recruiter_user_id,stage) VALUES(1,1,2,'Screening'),(2,2,1,'Selected');
+    `);
+    for (let run = 0; run < 2; run++) await db.exec(readFileSync("migrations/0123_recruitment_intelligence.sql", "utf8"));
+    await db.query(`INSERT INTO recruitment_sheet_source(spreadsheet_id,worksheet,header_row,recruiter_mapping,last_success_at)
+      VALUES($1,$2,1,$3,$4)`, [source.spreadsheet_id, source.worksheet, source.recruiter_mapping, date]);
+  }, 25_000);
+  afterAll(async () => { vi.unstubAllEnvs(); await state.db?.close(); });
+
+  it("validates strict dates, amount units, structured feedback and IST slots", () => {
+    expect(validDay("29-02-2024")).toBe("2024-02-29");
+    expect(validDay("29-02-2026")).toBeNull();
+    expect(noticeDays("2 weeks")).toBe(14);
+    expect(ctcPaise("25 LPA")).toBe(250000000);
+    expect(classifyRules("Screen, reject, he is a SAP ABAP consultant").status).toBe("SCREENING_REJECTED");
+    expect(classifyRules("L1 cleared, L2 pending")).toEqual({ status: "L1_CLEARED", nextAction: "Schedule L2" });
+    expect(classifyRules("May be next week").status).toBe("REVIEW_REQUIRED");
+    expect(dateRange("today", new Date("2026-12-20T18:30:00Z")).from).toBe("2026-12-21");
+    const slots = [{ slot_key: "morning" as const, local_time: "09:00", enabled: true }, { slot_key: "eod" as const, local_time: "18:30", enabled: true }];
+    expect(scheduledSlots(slots, new Date("2026-12-21T03:30:00Z"))[0]?.slot).toBe("morning");
+    expect(scheduledSlots(slots, date)[0]?.slot).toBe("eod");
+    expect(scheduledSlots(slots, new Date("2026-12-20T03:30:00Z"))).toEqual([]);
+  });
+
+  it("preserves IDs and separates baseline, sorting, observed changes, duplicate IDs and missing rows", async () => {
+    const db = state.db!;
+    const baseline = await applySheet(db, source, [headers, first, second], 1);
+    expect(baseline.inserted).toBe(2);
+    expect(baseline.issues).toBe(0);
+    expect((await applySheet(db, source, [headers, second, first], 1)).unchanged).toBe(2);
+    expect((await db.query("SELECT source_no FROM recruitment_sheet_submissions ORDER BY id")).rows).toEqual([{ source_no: "007" }, { source_no: "008" }]);
+    expect((await db.query("SELECT * FROM recruitment_sheet_changes")).rows).toEqual([]);
+    const revised = [...first];
+    revised[8] = "Offer released; email tara@example.test";
+    const change = await applySheet(db, source, [headers, second, revised], 1);
+    expect(change.updated).toBe(1);
+    expect((await db.query("SELECT previous_status,current_status,current_feedback FROM recruitment_sheet_changes")).rows)
+      .toEqual([{ previous_status: "SUBMITTED", current_status: "OFFER_RELEASED", current_feedback: "Offer released; email [email]" }]);
+    await db.query("UPDATE recruitment_sheet_changes SET detected_at=$1", [date]);
+    expect(normalizeSheet([headers, first, revised], source).rows).toEqual([]);
+    expect((await applySheet(db, source, [headers, revised, revised], 1)).missing).toBe(0);
+    expect((await applySheet(db, source, [headers, revised], 1)).missing).toBe(1);
+    const repurposed = [...revised]; repurposed[0] = "Different Person"; repurposed[6] = "other@example.test";
+    expect((await applySheet(db, source, [headers, repurposed, second], 1)).issues).toBeGreaterThan(0);
+    expect((await db.query("SELECT candidate FROM recruitment_sheet_submissions WHERE source_no='007'")).rows).toEqual([{ candidate: "Tara Fiction" }]);
+  });
+
+  it("keeps ATS and Sheet separate, scopes every report and preserves feedback decisions", async () => {
+    const db = state.db!;
+    const own = await report({ all: false, userId: 2 }, "today", date);
+    expect(own.totals?.submissions).toBe(1);
+    expect(own.atsWork.map(item => item.client)).toEqual(["Test Client"]);
+    expect(own.changes).toEqual([{ label: "OFFER_RELEASED", count: 1 }]);
+    const all = await report({ all: true, userId: 1 }, "today", date);
+    expect(all.totals?.submissions).toBe(2);
+    expect(all.totals?.candidates).toBe(1);
+    expect((await report({ all: true, userId: 1 }, "today", date, { client: "Another" })).totals?.submissions).toBe(1);
+    expect(groupText(all, "recruiting", "Morning")).not.toContain("Submissions:");
+    expect(groupText(all, "management", "Evening")).toContain("Submissions: 2");
+    const data = await searchCandidate(recruiter, "tara@example.test");
+    expect(data.sheet).toHaveLength(1);
+    expect(data.ats).toHaveLength(1);
+    expect((await searchCandidate(recruiter, "Private Name")).ats).toEqual([]);
+    expect(data.ats[0].applications[0].stage).toBe("Screening");
+    state.user = owner;
+    const id = Number(data.sheet[0].id);
+    expect((await POST(request({ action: "link", submissionId: id, applicationId: 2 }))).status).toBe(400);
+    expect((await POST(request({ action: "link", submissionId: id, applicationId: 1 }))).status).toBe(200);
+    const row = (await db.query<{ id: number }>("SELECT id FROM recruitment_sheet_submissions WHERE source_no='007'")).rows[0];
+    expect(await reviewFeedback(row.id, "OFFER_ACCEPTED", 1)).toBe(true);
+  });
+
+  it("gates API access and keeps previous report text out of newly expanded groups", async () => {
+    state.user = outsider;
+    expect((await GET(new Request("http://localhost/test"))).status).toBe(403);
+    state.user = recruiter;
+    expect((await POST(request({ action: "sync" }))).status).toBe(403);
+    expect((await GET(new Request("http://localhost/test?view=admin"))).status).toBe(403);
+    expect((await POST(request({ action: "question", question: "Today's update" }))).status).toBe(200);
+    const db = state.db!;
+    await db.exec(`INSERT INTO conversations(name,type,created_by) VALUES ('Test management','group',1);
+      INSERT INTO conversation_members(conversation_id,user_id) VALUES(1,1);
+      INSERT INTO messages(conversation_id,sender_id,content,is_system) SELECT 1,id,'Original report',TRUE FROM users WHERE email='recruitment-bot@aasthix.invalid';
+      INSERT INTO recruitment_report_deliveries(delivery_key,audience,conversation_id,message_id) VALUES('test-slot','management',1,1);
+      INSERT INTO conversation_members(conversation_id,user_id) VALUES(1,3);`);
+    expect((await db.query<{ content: string }>("SELECT content FROM messages")).rows[0].content).toContain("Previous report");
+    expect((await db.query("SELECT id FROM users WHERE email='recruitment-bot@aasthix.invalid' AND NOT is_active AND password_hash IS NULL")).rows).toHaveLength(1);
+    state.user = owner;
+    expect((await POST(request({ action: "target", audience: "management", conversationId: 1, enabled: true, approved: true }))).status).toBe(400);
+  });
+
+  it("sends once per approved audience and slot, then scopes acknowledgements", async () => {
+    const db = state.db!;
+    await db.exec(`DELETE FROM conversation_members WHERE user_id=3;
+      INSERT INTO conversations(name,type,created_by) VALUES('Pilot recruiting','group',1);
+      INSERT INTO conversation_members(conversation_id,user_id) VALUES(2,1),(2,2)`);
+    state.user = owner;
+    const management = await POST(request({ action: "target", audience: "management", conversationId: 1, enabled: true, approved: true }));
+    expect(management.status, await management.text()).toBe(200);
+    vi.stubEnv("RECRUITMENT_CHAT_DELIVERY_ENABLED", "true");
+    expect(await runRecruitmentTick(date)).toMatchObject({ delivered: 0, waitingForGroupApproval: true });
+    expect((await POST(request({ action: "target", audience: "recruiting", conversationId: 2, enabled: true, approved: true }))).status).toBe(200);
+    expect(await runRecruitmentTick(date)).toMatchObject({ delivered: 2 });
+    expect(await runRecruitmentTick(date)).toMatchObject({ delivered: 0 });
+    expect(state.sent).toHaveBeenCalledTimes(2);
+    const alert = (await db.query<{ alert_key: string }>("SELECT alert_key FROM recruitment_followup_alerts WHERE owner_user_id=2")).rows[0];
+    expect(alert).toBeTruthy();
+    state.user = recruiter;
+    expect((await POST(request({ action: "ack_alert", key: alert.alert_key }))).status).toBe(200);
+    expect((await POST(request({ action: "ack_alert", key: "sync:failed" }))).status).toBe(404);
+  });
+
+  it("keeps the last successful snapshot when Google access fails", async () => {
+    vi.stubEnv("RECRUITMENT_GOOGLE_CLIENT_EMAIL", "");
+    const before = await readSource();
+    const failed = await synchronize(1);
+    expect(failed.error).toContain("Google service account");
+    expect(new Date((await readSource())!.last_success_at!).toISOString()).toBe(new Date(before!.last_success_at!).toISOString());
+    expect((await state.db!.query("SELECT id FROM recruitment_sheet_submissions WHERE missing_since IS NULL")).rows).toHaveLength(2);
+  });
+
+  it("uses Sheets read-only scope and keeps displayed submission IDs", async () => {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    vi.stubEnv("RECRUITMENT_GOOGLE_CLIENT_EMAIL", "pilot-service@example.test");
+    vi.stubEnv("RECRUITMENT_GOOGLE_PRIVATE_KEY", privateKey.export({ type: "pkcs8", format: "pem" }).toString());
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ access_token: "fixture-token", expires_in: 60 }))
+      .mockResolvedValueOnce(Response.json({ values: [headers, first] }));
+    try {
+      expect(await readSheet(source)).toEqual([headers, first]);
+      const [, tokenOptions] = fetchMock.mock.calls[0];
+      const payload = String((tokenOptions?.body as URLSearchParams).get("assertion")).split(".")[1];
+      expect(JSON.parse(Buffer.from(payload, "base64url").toString()).scope)
+        .toBe("https://www.googleapis.com/auth/spreadsheets.readonly");
+      const [valuesUrl, valuesOptions] = fetchMock.mock.calls[1];
+      expect(decodeURIComponent(String(valuesUrl))).toContain("/values/'Recruiting pilot'!A:AZ?valueRenderOption=FORMATTED_VALUE");
+      expect(valuesOptions?.method || "GET").toBe("GET");
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it("exports the same scoped figures in CSV and PDF", async () => {
+    state.user = recruiter;
+    const params = "from=2026-12-21&to=2026-12-21";
+    const csv = await GET(new Request(`http://localhost/test?${params}&format=csv`));
+    const content = await csv.text();
+    expect(csv.headers.get("cache-control")).toBe("private, no-store");
+    expect(content).toContain('"Totals","Submissions","1"');
+    expect(content).not.toContain("Another Client");
+    const pdf = await GET(new Request(`http://localhost/test?${params}&format=pdf`));
+    expect(pdf.headers.get("content-type")).toBe("application/pdf");
+    expect(Buffer.from(await pdf.arrayBuffer()).subarray(0, 5).toString()).toBe("%PDF-");
+  });
+});

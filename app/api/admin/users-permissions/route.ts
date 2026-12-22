@@ -22,7 +22,7 @@ export async function GET() {
     const usersRes = await query(
       `SELECT id, full_name, email, role, COALESCE(access_scope, 'own') AS access_scope,
               COALESCE(is_active, true) AS is_active, deactivated_at, temporary_password_expires_at
-       FROM users ORDER BY created_at ASC, id ASC`
+       FROM users WHERE email<>'recruitment-bot@aasthix.invalid' ORDER BY created_at ASC, id ASC`
     );
     const permsRes = await query(
       `SELECT user_id, permission_key, allowed FROM user_permissions

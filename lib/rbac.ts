@@ -370,9 +370,9 @@ export async function getAuthAccess() {
 }
 
 /** Background payroll jobs revalidate the actor against current roles and overrides. */
-export async function loadUserAccess(userId:number,tokenVersion?:number) {
+export async function loadUserAccess(userId:number,tokenVersion?:number, db: { query: typeof query } = { query }) {
 
-  const userRes = await query(
+  const userRes = await db.query(
     `SELECT id, email, role, COALESCE(is_active, true) AS is_active,
             COALESCE(access_scope, 'own') AS access_scope, COALESCE(token_version, 1) AS token_version, employment_status,
             temporary_password_expires_at
@@ -389,7 +389,7 @@ export async function loadUserAccess(userId:number,tokenVersion?:number) {
 
   const explicit = new Map<string, boolean>();
   try {
-    const permRes = await query(
+    const permRes = await db.query(
       `SELECT permission_key, allowed FROM user_permissions WHERE user_id = $1`,
       [userId]
     );

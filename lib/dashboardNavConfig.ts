@@ -197,7 +197,7 @@ export function getDomainForPath(pathname: string): DashboardDomain {
   if (pathname.startsWith("/chat") || pathname.startsWith("/notes") || pathname.startsWith("/alerts")) {
     return "collaboration";
   }
-  if (pathname.startsWith("/analytics") || pathname.startsWith("/usage") || pathname.startsWith("/audit")) {
+  if (pathname.startsWith("/recruitment-intelligence") || pathname.startsWith("/analytics") || pathname.startsWith("/usage") || pathname.startsWith("/audit")) {
     return "reporting";
   }
   if (pathname.startsWith("/attendance") || pathname.startsWith("/timesheet") || pathname.startsWith("/salary") || pathname.startsWith("/hrms")) {
