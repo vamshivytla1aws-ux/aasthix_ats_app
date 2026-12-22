@@ -30,7 +30,7 @@ import { normalizeSheet, readSheet, type Source } from "@/lib/recruitmentIntelli
 import { GET, POST } from "@/app/api/recruitment-intelligence/route";
 
 const owner: AuthAccess = { user_id: 1, email: "owner@example.test", role: "workspace_owner",
-  access_scope: "all", permissions: { "candidates.view": true, "chat.view": true, "analytics.view": true, "pipeline.view": true, "interviews.view": true } };
+  access_scope: "all", permissions: { "candidates.view": true, "chat.view": true, "analytics.view": true, "pipeline.view": true, "interviews.view": true, "jobs.view": true } };
 const recruiter: AuthAccess = { user_id: 2, email: "r@example.test", role: "recruiter",
   access_scope: "own", permissions: { "candidates.view": true, "chat.view": true } };
 const outsider: AuthAccess = { user_id: 3, email: "staff@example.test", role: "employee",
@@ -64,7 +64,7 @@ describe("Aasthix AI recruitment pilot", () => {
     for (const file of ["0013_applications_interview_schedule.sql", "0034_applications_interview_ops.sql", "0041_chat.sql", "0054_single_candidate_match_checks.sql",
       "0059_pipeline_interview_enhancements.sql", "0062_applications_interview_substatus.sql"]) await db.exec(readFileSync(`migrations/${file}`, "utf8"));
     await db.exec(`
-      ALTER TABLE messages ADD COLUMN deleted_at timestamptz;
+      ALTER TABLE messages ADD COLUMN deleted_at timestamptz, ADD COLUMN edited_at timestamptz, ADD COLUMN parent_message_id bigint REFERENCES messages(id);
       CREATE TABLE chat_external_invites(conversation_id bigint, revoked_at timestamptz, expires_at timestamptz);
       INSERT INTO jobs(title,company,location) VALUES ('Engineer','Test Client','Hyderabad'),('Designer','Protected client','Hyderabad');
       INSERT INTO candidates(full_name,email) VALUES ('Tara Fiction','tara@example.test'),('Private Name','private@example.test');
@@ -72,6 +72,7 @@ describe("Aasthix AI recruitment pilot", () => {
     `);
     for (let run = 0; run < 2; run++) await db.exec(readFileSync("migrations/0123_recruitment_intelligence.sql", "utf8"));
     await db.exec(readFileSync("migrations/0124_recruitment_chat_context.sql", "utf8"));
+    await db.exec(readFileSync("migrations/0125_ats_chat_questions.sql", "utf8"));
     await db.query(`INSERT INTO recruitment_sheet_source(spreadsheet_id,worksheet,header_row,recruiter_mapping,last_success_at)
       VALUES($1,$2,1,$3,$4)`, [source.spreadsheet_id, source.worksheet, source.recruiter_mapping, date]);
   }, 25_000);
@@ -324,6 +325,50 @@ describe("Aasthix AI recruitment pilot", () => {
     } finally {
       await db.query("UPDATE recruitment_sheet_source SET last_success_at=$1", [lastSync]);
     }
+  });
+
+  it("answers a board roster follow-up across authors and handles cross-board questions in private Chat", async () => {
+    const db=state.db!;
+    const when="2026-12-22T11:30:00Z";
+    await db.exec("UPDATE jobs SET status='Open' WHERE id=1");
+    const ask=async (content:string,sender:AuthAccess,parent?:number)=> {
+      const inserted=await db.query<{id:number}>("INSERT INTO messages(conversation_id,sender_id,content,created_at,parent_message_id) VALUES(1,$1,$2,$3,$4) RETURNING id",[sender.user_id,content,when,parent??null]);
+      const id=inserted.rows[0].id;
+      expect(await enqueueMention(1,sender,id,content)).toBe(true);
+      await runRecruitmentDelivery(date);
+      return (await db.query<{id:number;content:string;parent_message_id:number|null;outcome:string}>(`SELECT m.id,m.content,m.parent_message_id,r.outcome
+        FROM recruitment_bot_mentions r JOIN recruitment_report_deliveries d ON d.delivery_key='mention:'||r.message_id
+        JOIN messages m ON m.id=d.message_id WHERE r.message_id=$1`,[id])).rows[0];
+    };
+    const count=await ask("How many interviews scheduled for today",admin);
+    const roster=await ask("Who are the candidates and recruiters for each?",owner,count.id);
+    expect(roster).toMatchObject({parent_message_id:count.id,outcome:"answered"});
+    expect(roster.content).toContain("Tara Fiction · Recruiter A");
+    expect(roster.content).not.toContain("Private Name");
+    const independent=await ask("who are the candidates and recruiters for each for interviews toda?",owner);
+    expect(independent.content).toContain("Tara Fiction · Recruiter A");
+    state.user=owner;
+    const jobs=await POST(request({action:"question",question:"How many open jobs?"}));
+    expect(await jobs.json()).toMatchObject({answer:expect.stringContaining("1 matching records"),source:"/jobs"});
+    const list=await POST(request({action:"question",question:"Who are they?"}));
+    expect(await list.json()).toMatchObject({answer:expect.stringContaining("Engineer · Test Client · Open")});
+    vi.stubEnv("RECRUITMENT_CHAT_AI_ENABLED","true");
+    vi.stubEnv("OPENAI_API_KEY","test-only");
+    const ai=vi.spyOn(globalThis,"fetch").mockResolvedValue(Response.json({choices:[{message:{content:JSON.stringify({
+      action:"ats",term:"",topic:"overview",lookup:{area:"jobs",mode:"list",filter:"Engineer",status:"open",stage:"Selected",period:null,relation:"without_stage"},
+    })}}]}));
+    try {
+      const crossBoard=await POST(request({action:"question",question:"Which open Engineer jobs have nobody in Selected?"}));
+      expect(await crossBoard.json()).toMatchObject({answer:expect.stringContaining("Engineer · Test Client · Open"),source:"/jobs"});
+      expect(ai).toHaveBeenCalledOnce();
+    } finally {
+      ai.mockRestore();
+      vi.stubEnv("RECRUITMENT_CHAT_AI_ENABLED","false");
+      vi.stubEnv("OPENAI_API_KEY",undefined);
+    }
+    state.user=recruiter;
+    expect((await POST(request({action:"question",question:"How many open jobs?"}))).status).toBe(403);
+    expect(await runRecruitmentDelivery(date)).toMatchObject({delivered:0});
   });
 
   it("uses Sheets read-only scope and keeps displayed submission IDs", async () => {

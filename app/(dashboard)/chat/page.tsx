@@ -110,6 +110,8 @@ type Message = {
   attachment_size: number | null;
   parent_message_id: number | null;
   delivery_state?: "queued" | "sent" | "delivered" | "read" | "failed";
+  recruitment_question_status?: "queued" | "working" | "failed" | "unanswered" | null;
+  reload_message?: boolean;
   edited_at?: string | null;
   edited_by?: number | null;
   deleted_at?: string | null;
@@ -1925,7 +1927,7 @@ function ChatWorkspace({
   const { data: messageData, mutate: mutateMessages } = useSWR<{ messages: Message[]; has_more?: boolean }>(
     `/api/chat/conversations/${conversation.id}/messages?limit=100`,
     dashboardFetcher,
-    { refreshInterval: messageRefreshInterval, revalidateOnMount: true, refreshWhenHidden: true }
+    { refreshInterval: latest => latest?.messages.some(m => m.recruitment_question_status === "queued" || m.recruitment_question_status === "working") ? 2000 : messageRefreshInterval, revalidateOnMount: true, refreshWhenHidden: true }
   );
   const [olderMessages, setOlderMessages] = useState<Message[]>([]);
   const [olderHasMore, setOlderHasMore] = useState<boolean | null>(null);
@@ -2037,7 +2039,7 @@ function ChatWorkspace({
         return;
       }
       if (!incoming || Number(incoming.conversation_id) !== Number(conversation.id)) return;
-      if (incoming.parent_message_id != null) {
+      if (incoming.parent_message_id != null || incoming.reload_message) {
         void mutateMessages();
         onMutateConversations(1200);
         return;
@@ -5760,6 +5762,9 @@ function MessageBubble({
   const [editInput, setEditInput] = useState(message.content || "");
   const isDeleted = Boolean(message.deleted_at) || message.content === "[message deleted]";
   const isRecruitmentBot = message.is_system && message.sender_email === "recruitment-bot@aasthix.invalid";
+  const [retryingQuestion, setRetryingQuestion] = useState(false);
+  const questionStatus = isMe && !isDeleted ? message.recruitment_question_status : null;
+  const boardLinkLine = isRecruitmentBot ? /\nATS board: (\/(?:interviews(?:\?preset=today)?|pipeline(?:\?stage=Selected)?|jobs(?:\?view=requisition)?|candidates|screening|analytics|recruitment-intelligence))$/.exec(message.content) : null;
   const canManage = (isMe || isAdmin) && !message.is_system && !isDeleted && message.id > 0;
   const showReceipt = isMe && !message.is_system && !isDeleted && message.id > 0;
 
@@ -5955,10 +5960,10 @@ function MessageBubble({
                 ) : (
                   <>
                     <span className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                      {isRecruitmentBot ? message.content.replace(" /recruitment-intelligence", "") : renderMessageWithMentions(message.content, message.mentions)}
+                      {isRecruitmentBot ? (boardLinkLine ? message.content.slice(0,boardLinkLine.index) : message.content.replace(" /recruitment-intelligence", "")) : renderMessageWithMentions(message.content, message.mentions)}
                     </span>
                     {isRecruitmentBot && (
-                      <a href="/recruitment-intelligence" className="mt-2 block text-sm underline">Open Recruitment Intelligence</a>
+                      <a href={boardLinkLine?.[1] ?? "/recruitment-intelligence"} className="mt-2 block text-sm underline">{boardLinkLine ? "Open source board" : "Open Recruitment Intelligence"}</a>
                     )}
                     {message.edited_at ? <span className="ml-1 text-[11px] text-[var(--chat-soft)]">(edited)</span> : null}
                   </>
@@ -5992,6 +5997,17 @@ function MessageBubble({
             {receiptBadge}
           </span>
         ) : null}
+        {questionStatus ? <div className="mt-1 text-xs text-[var(--chat-muted)]" role="status">
+          {questionStatus === "queued" ? "Aasthix AI · Queued" : questionStatus === "working" ? "Aasthix AI · Working… checking recruitment records" : questionStatus === "unanswered" ? "Aasthix AI couldn’t match this question. Try a candidate name, board, or date." : "Aasthix AI couldn’t complete the lookup."}
+          {questionStatus === "failed" && <button type="button" disabled={retryingQuestion} className="ml-2 underline" onClick={async () => {
+            setRetryingQuestion(true);
+            try {
+              await apiFetchJson(`/api/recruitment-intelligence/questions/${message.id}/retry`, {method:"POST"});
+              onMutateMessages();
+            } catch { onToast?.("Couldn’t retry this question.", "error"); }
+            finally { setRetryingQuestion(false); }
+          }}>Retry</button>}
+        </div> : null}
         {message.thread_reply_count ? (
           <button type="button" onClick={onOpenThread} className="mt-1 block text-xs font-semibold text-[var(--chat-primary)] hover:underline">
             {message.thread_reply_count} thread repl{message.thread_reply_count === 1 ? "y" : "ies"}

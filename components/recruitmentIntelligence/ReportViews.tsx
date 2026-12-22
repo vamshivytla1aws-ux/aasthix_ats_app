@@ -160,8 +160,8 @@ function CandidateResults({ result, expanded = false }: { result: CandidateResul
     </div>;
 }
 
-const suggestions = ["Today's update", "Weekly report", "Recruiter performance", "Client status", "Pending feedback", "Rejection analysis", "Upcoming interviews", "Joining status"];
-type Turn = { kind: Kind; period: Period; report: Report; filters?: Record<string, string> } | { candidate: CandidateResult };
+const suggestions = ["Who has interviews today?", "How many open jobs?", "Pipeline breakdown", "Show recruiter workload", "Today's update", "Pending feedback"];
+type Turn = { kind: Kind; period: Period; report: Report; filters?: Record<string, string> } | { candidate: CandidateResult } | { answer: string; source: string };
 export function BotConversation({ onBack }: { onBack: () => void }) {
   const { data, mutate } = useSWR<{ history: { id: string; question: string }[] }>(`${endpoint}?view=history`, load);
   const [question, setQuestion] = useState("");
@@ -193,10 +193,11 @@ export function BotConversation({ onBack }: { onBack: () => void }) {
         <ul className="mt-2">{data.history.slice().reverse().map(turn => <li key={turn.id}>
           <button type="button" disabled={busy} onClick={() => void ask(turn.question)} className="py-1 text-left text-sm underline">{turn.question}</button>
         </li>)}</ul></details>}
-      {busy && <p role="status" className="text-sm">Checking recruitment records…</p>}
+      {busy && <p role="status" className="text-sm">Working… checking recruitment records</p>}
       {error && <div role="alert" className="rounded-lg border border-red-500/50 p-3 text-sm">{error} <button type="button" className="ml-2 underline" onClick={() => void ask(lastQuestion)}>Retry</button></div>}
       {answer && ("candidate" in answer
         ? <CandidateResults result={answer.candidate} expanded/>
+        : "answer" in answer ? <div className="rounded-xl border border-current/15 p-3 text-sm"><p className="whitespace-pre-wrap">{answer.answer}</p><Link className="mt-2 inline-block underline" href={answer.source}>Open source board</Link></div>
         : <ReportView result={answer.report} kind={answer.kind} period={answer.period}
           filters={answer.filters && Object.keys(answer.filters).length ? "&" + new URLSearchParams(answer.filters) : ""} compact/>)}
     </div>

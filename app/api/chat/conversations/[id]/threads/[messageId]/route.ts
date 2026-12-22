@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { mentionAggregateSql, reactionAggregateSql } from "@/lib/chat/v2";
+import { questionStatusSql } from "@/lib/recruitmentIntelligence/chatStatus";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -47,6 +48,7 @@ export async function GET(
          m.attachment_size,
          m.parent_message_id,
          m.delivery_state,
+         ${questionStatusSql("$3")},
          m.edited_at,
          m.edited_by,
          m.deleted_at,
@@ -58,7 +60,7 @@ export async function GET(
        FROM messages m
        JOIN users u ON u.id = m.sender_id
        WHERE m.id = $1 AND m.conversation_id = $2`,
-      [messageId, conversationId]
+      [messageId, conversationId, access.user_id]
     );
     if (!parentRes.rowCount) {
       return NextResponse.json({ error: "Message not found" }, { status: 404 });
@@ -78,6 +80,7 @@ export async function GET(
          m.attachment_size,
          m.parent_message_id,
          m.delivery_state,
+         ${questionStatusSql("$3")},
          m.edited_at,
          m.edited_by,
          m.deleted_at,
@@ -90,7 +93,7 @@ export async function GET(
        JOIN users u ON u.id = m.sender_id
        WHERE m.parent_message_id = $1 AND m.conversation_id = $2
        ORDER BY m.created_at ASC`,
-      [messageId, conversationId]
+      [messageId, conversationId, access.user_id]
     );
 
     return NextResponse.json({ parent_message: parentRes.rows[0], replies: repliesRes.rows });
