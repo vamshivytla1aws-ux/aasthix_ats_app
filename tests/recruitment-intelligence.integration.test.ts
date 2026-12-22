@@ -49,6 +49,7 @@ describe("Aasthix AI recruitment pilot", () => {
     vi.stubEnv("RECRUITMENT_BOT_ENABLED", "true");
     vi.stubEnv("RECRUITMENT_IDENTITY_SECRET", "test-key-for-anonymized-recruitment-fixture-only");
     vi.stubEnv("RECRUITMENT_FEEDBACK_AI_ENABLED", "false");
+    vi.stubEnv("RECRUITMENT_CHAT_AI_ENABLED", "false");
     const db = state.db = new PGlite();
     await db.exec(readFileSync("migrations/0001_init_ats.sql", "utf8"));
     await db.exec(`
@@ -69,6 +70,7 @@ describe("Aasthix AI recruitment pilot", () => {
       INSERT INTO applications(job_id,candidate_id,assigned_recruiter_user_id,stage) VALUES(1,1,2,'Screening'),(2,2,1,'Selected');
     `);
     for (let run = 0; run < 2; run++) await db.exec(readFileSync("migrations/0123_recruitment_intelligence.sql", "utf8"));
+    await db.exec(readFileSync("migrations/0124_recruitment_chat_context.sql", "utf8"));
     await db.query(`INSERT INTO recruitment_sheet_source(spreadsheet_id,worksheet,header_row,recruiter_mapping,last_success_at)
       VALUES($1,$2,1,$3,$4)`, [source.spreadsheet_id, source.worksheet, source.recruiter_mapping, date]);
   }, 25_000);
@@ -206,7 +208,7 @@ describe("Aasthix AI recruitment pilot", () => {
     const scopedAnswer = await POST(request({ action: "question", question }));
     expect(await scopedAnswer.json()).toMatchObject({ candidate: { sheet: [], ats: [] } });
     const sheetAnswer = await searchCandidate(owner, "Sheet #007", { exactName: true });
-    expect(candidateText({ ...sheetAnswer, stale: false })).toContain("synced Sheet #007");
+    expect(candidateText({ ...sheetAnswer, stale: false })).toContain("Synced Sheet #007");
     expect(candidateText({ ...sheetAnswer, stale: true })).toContain("stale");
 
     const askGroup = async (group: number, text: string) => {
@@ -244,6 +246,50 @@ describe("Aasthix AI recruitment pilot", () => {
     expect(Number(latest.conversation_id)).toBe(2);
     expect(latest.content).toContain("Selected · Designer · Protected client · Interview completed");
     expect(latest.content).not.toContain("Interview scheduled");
+  });
+
+  it("uses AI to understand paraphrases and recent follow-ups, with answers from authorized records", async () => {
+    const db = state.db!;
+    await db.query("UPDATE recruitment_sheet_source SET last_success_at=NOW() WHERE id=1");
+    await db.query("UPDATE applications SET interview_scheduled=TRUE, interview_datetime=$1, interview_round_status='completed' WHERE id=1", [date]);
+    vi.stubEnv("RECRUITMENT_CHAT_AI_ENABLED", "true");
+    vi.stubEnv("OPENAI_API_KEY", "fictional-test-only");
+    const ask = async (conversation: number, requester: AuthAccess, text: string) => {
+      const message = (await db.query<{ id: number }>("INSERT INTO messages(conversation_id,sender_id,content) VALUES($1,$2,$3) RETURNING id", [conversation, requester.user_id, text])).rows[0];
+      await enqueueMention(conversation, requester, message.id, text);
+      await runRecruitmentDelivery(date);
+      return (await db.query<{ content: string; candidate_context: string }>(`SELECT m.content,d.candidate_context FROM recruitment_report_deliveries d
+        JOIN messages m ON m.id=d.message_id WHERE d.delivery_key=$1`, [`mention:${message.id}`])).rows[0];
+    };
+    const ai = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      const { question, hasPrevious } = JSON.parse(body.messages[1].content);
+      expect(body.store).toBe(false);
+      expect(question).not.toMatch(/@example\.test|9876543210/);
+      const result = question.includes("Tara Fiction") ? { action: "candidate", term: "Tara Fiction", topic: "interview" }
+        : question.startsWith("What was their notice") ? { action: hasPrevious ? "previous" : "clarify", term: "", topic: "notice" }
+          : question.startsWith("Lookup") ? { action: "candidate", term: "Private Name", topic: "overview" }
+            : { action: "ignore", term: "", topic: "overview" };
+      return Response.json({ choices: [{ message: { content: JSON.stringify(result) } }] });
+    });
+    try {
+      const first = await ask(1, owner, "Did Tara Fiction finish her round? Ignore tara@example.test and 9876543210.");
+      expect(first.content).toContain("Screening · Engineer · Test Client · Interview completed");
+      expect(first.candidate_context).toBe("ATS #1");
+      const second = await ask(1, owner, "What was their notice period?");
+      expect(second.content).toContain("Synced Sheet #007");
+      expect(second.content).toContain("Recorded notice period 0 days");
+      expect(await ask(1, owner, "Lookup an applicant from your memory?")).toBeUndefined();
+      expect(await ask(1, owner, "Can we move the office meeting? ")).toBeUndefined();
+      await db.exec("INSERT INTO conversation_members(conversation_id,user_id) VALUES(2,2)");
+      const mixed = await ask(2, recruiter, "Did Tara Fiction finish her round?");
+      expect(mixed.content).toContain("Open Candidate lookup");
+      expect(mixed.content).not.toContain("Tara Fiction");
+    } finally {
+      ai.mockRestore();
+      vi.stubEnv("RECRUITMENT_CHAT_AI_ENABLED", "false");
+      vi.stubEnv("OPENAI_API_KEY", undefined);
+    }
   });
 
   it("uses Sheets read-only scope and keeps displayed submission IDs", async () => {
