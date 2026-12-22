@@ -16,10 +16,8 @@ export function interviewMatchesPreset(row: InterviewRow, preset: InterviewPrese
   if (preset === "completed" || preset === "followup") return row.interview_substatus === "completed_followup";
   if (preset === "no_show") return row.interview_substatus === "no_show" || Boolean(row.interview_no_show);
   if (preset === "rejected") return row.stage === "Rejected";
-  if (row.stage !== "Interview" || !row.interview_scheduled || !row.interview_datetime ||
-      (row.interview_substatus && row.interview_substatus !== "scheduled")) return false;
-  const time = Date.parse(row.interview_datetime);
-  if (!Number.isFinite(time)) return false;
+  const time = scheduledInterviewTime(row);
+  if (time === null) return false;
   if (preset === "scheduled") return true;
   if (preset === "overdue") return time < now;
   if (preset === "upcoming") return time >= now && time <= now + 3_600_000;
@@ -27,4 +25,11 @@ export function interviewMatchesPreset(row: InterviewRow, preset: InterviewPrese
   const start = Date.parse(kolkataLocalToUtcIso(date, "00:00")!);
   const days = preset === "today" ? 1 : 7;
   return time >= start && time < start + days * 86_400_000;
+}
+
+export function scheduledInterviewTime(row: InterviewRow) {
+  if (row.stage !== "Interview" || !row.interview_scheduled || !row.interview_datetime ||
+      (row.interview_substatus && row.interview_substatus !== "scheduled")) return null;
+  const time = Date.parse(row.interview_datetime);
+  return Number.isFinite(time) ? time : null;
 }
