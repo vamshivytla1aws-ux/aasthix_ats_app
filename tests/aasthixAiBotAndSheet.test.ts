@@ -135,16 +135,22 @@ describe("Aasthix AI Bot 6-domain tools, agent & recruiter sheet", () => {
     const ownerCtx = { db, access: owner, surface: "private" as const, askedAt: now };
     const recCtx = { db, access: recruiter, surface: "private" as const, askedAt: now };
 
-    // 1. Candidates & screening (score + feedback)
+    // 1. Candidates & screening (score + feedback + SQL screening_status filter accuracy)
     const cand = await executeAiTool("search_candidates_and_screening", { skills: "React", min_screening_score: 80 }, recCtx);
     expect(cand.total).toBe(1);
     expect((cand.rows[0].screening_tests as { score: number }[])[0].score).toBe(88);
     expect((await executeAiTool("search_candidates_and_screening", { search: "Meera" }, recCtx)).total).toBe(0);
+    const pendingScreen = await executeAiTool("search_candidates_and_screening", { screening_status: "pending" }, ownerCtx);
+    expect(pendingScreen.total).toBe(0);
+    expect(pendingScreen.rows).toHaveLength(0);
 
-    // 2. Jobs, requisitions & clients/SPOC (also verifies oversized limit=100 clamps instead of throwing!)
+    // 2. Jobs (with owner + recruiters), requisitions & clients/SPOC (merges vendors + jobs.company when vendor_id is null; clamps limit=100)
     const clients = await executeAiTool("query_jobs_requisitions_clients", { view: "clients", limit: 100 }, ownerCtx);
-    expect(clients.rows[0]).toMatchObject({ name: "Acme Tech", open_jobs: 1 });
-    expect((clients.rows[0].spocs as { name: string }[])[0].name).toBe("Kiran SPOC");
+    expect(clients.rows.find((c) => c.name === "Acme Tech")).toMatchObject({ name: "Acme Tech", open_jobs: 1 });
+    expect(clients.rows.find((c) => c.name === "Private Corp")).toMatchObject({ name: "Private Corp", open_jobs: 1, source: "jobs.company" });
+    expect((clients.rows.find((c) => c.name === "Acme Tech")?.spocs as { name: string }[])[0].name).toBe("Kiran SPOC");
+    const jobsList = await executeAiTool("query_jobs_requisitions_clients", { view: "jobs", status: "open" }, ownerCtx);
+    expect(jobsList.rows.find((j) => j.title === "React Engineer")).toMatchObject({ owner: "Priya Recruiter", recruiters: ["Priya Recruiter"] });
     const reqs = await executeAiTool("query_jobs_requisitions_clients", { view: "requisitions", status: "pending" }, ownerCtx);
     expect(reqs.rows[0]).toMatchObject({ title: "React Engineer", requester: "Priya Recruiter", status: "pending" });
 
