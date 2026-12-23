@@ -65,6 +65,7 @@ import { GET as listTeamEvents, POST as scheduleTeamEvent } from "@/app/api/team
 import { PATCH as rescheduleTeamEvent } from "@/app/api/team-calendar/events/[id]/route";
 import { kolkataLocalToUtcIso } from "@/lib/timezones";
 import { GET as myProfile, PATCH as updateMyProfile } from "@/app/api/hrms/profile/me/route";
+import { POST as decideApproval } from "@/app/api/hrms/approvals/route";
 
 const employeeInput = { employeeIdCode: "EMP-12", fullName: "Sample Employee", email: "employee@example.test", department: "Engineering", designation: "SDE II", joiningDate: "2026-05-13", status: "active" as const, role: "employee" };
 const employeeContext = () => ({ params: { id: String(state.employeeId) } });
@@ -90,7 +91,7 @@ describe("core HRMS with PostgreSQL storage and numbered migrations", () => {
     for (const name of ["0064_employee_attendance.sql", "0065_timesheet_module.sql", "0066_shift_timings_and_timesheet_self_access.sql", "0071_team_calendar_events.sql", "0073_salary_module.sql", "0074_hrms_leave_module.sql", "0075_hrms_enterprise_modules.sql",
       "0076_payroll_locked_status.sql", "0077_hrms_doc_compliance_payroll_controls.sql", "0078_payslip_tax_sheet_snapshot.sql", "0086_salary_defined_work_days.sql",
       "0104_employee_directory_baseline.sql", "0105_personal_access_tokens.sql", "0108_agreed_salary_breakup.sql", "0109_payslip_employee_snapshot.sql", "0110_employee_job_details.sql",
-      reviewMigration, "0118_temporary_password_onboarding.sql", "0119_employee_payslip_details.sql"]) await migration(name);
+      reviewMigration, "0118_temporary_password_onboarding.sql", "0119_employee_payslip_details.sql", "0130_hrms_reliability_approvals.sql"]) await migration(name);
   }, 30_000);
   afterAll(async () => { await state.db?.close(); });
   beforeEach(async () => {
@@ -116,15 +117,22 @@ describe("core HRMS with PostgreSQL storage and numbered migrations", () => {
     state.access = { user_id: id, role: "recruiter", permissions };
     expect((await updateMyProfile(request({ userId: 1, pan: "ABCDE1234F" }))).status).toBe(400);
     expect((await updateMyProfile(request({ pan: "bad value" }))).status).toBe(400);
-    expect((await updateMyProfile(request({ bankAccountNumber: "001234567890", pan: "abcde1234f", phone: "9000000000" }))).status).toBe(200);
+    const submitRes = await updateMyProfile(request({ bankAccountNumber: "001234567890", pan: "abcde1234f", phone: "9000000000" }));
+    expect(submitRes.status).toBe(200);
+    expect((await submitRes.json()).pendingApproval).toBe(true);
     const profile = await (await myProfile()).json();
     expect(profile).toMatchObject({ profile: { phone: "9000000000" }, canViewPay: true,
-      payslipDetails: { bankAccountNumber: "••••7890", pan: "••••234F" } });
+      pendingPayslipDetails: { bankAccountNumber: "••••7890", pan: "••••234F" } });
     expect(JSON.stringify(profile)).not.toContain("001234567890");
+    // Unapproved bank/ID change must not alter live salary details or another user's record.
+    expect(await (await state.db.query("SELECT payslip_details FROM users WHERE id = 1")).rows[0].payslip_details).toEqual({});
+    expect((await decideApproval(request({ kind: "bank_change", userId: id, decision: "approved" }))).status).toBe(403);
+    state.access = owner;
+    expect((await decideApproval(request({ kind: "bank_change", userId: id, decision: "approved" }))).status).toBe(200);
+    state.access = { user_id: id, role: "recruiter", permissions };
     const structure = await salarySetup(new Request(`http://localhost/api/salary-structures/${id}?month=2026-07`), { params: { employeeId: String(id) } });
     expect(await structure.json()).toMatchObject({ structure: { mode: "Agreed offer", ctc_annual: 1800000,
       bank_account_number: "••••7890", pan: "••••234F" } });
-    expect(await (await state.db.query("SELECT payslip_details FROM users WHERE id = 1")).rows[0].payslip_details).toEqual({});
     state.access = owner;
     const second = await generate(request({ employeeId: id, year: 2026, month: 7, paidDays: 31, lopDays: 0 }));
     expect(second.status).toBe(200);

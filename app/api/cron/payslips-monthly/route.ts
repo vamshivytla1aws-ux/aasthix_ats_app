@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { queuePayrollItem } from "@/lib/salary/payrollQueue";
@@ -6,7 +7,10 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export async function POST(request: Request) {
   const secret = process.env.CRON_SECRET;
-  if (!secret || request.headers.get("authorization") !== `Bearer ${secret}`)
+  const authHeader = request.headers.get("authorization") || "";
+  const expected = Buffer.from(`Bearer ${secret || ""}`);
+  const actual = Buffer.from(authHeader);
+  if (!secret || expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual))
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const body = await request.json().catch(() => null);
   if (!Number.isSafeInteger(body?.batchId) || body.batchId <= 0)

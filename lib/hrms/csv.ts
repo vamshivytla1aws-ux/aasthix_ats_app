@@ -65,11 +65,7 @@ export function toCsv(rows: Array<Record<string, string | number | null | undefi
 }
 
 export function downloadHrmsCsv(filename: string, rows: Array<Record<string, string | number | null>>) {
-  const safeRows = rows.map(row => Object.fromEntries(Object.entries(row).map(([key, value]) => [
-    key,
-    typeof value === "string" && /^[\s]*[=+@-]|^[\t\r\n]/.test(value) ? `'${value}` : value,
-  ])));
-  const url = URL.createObjectURL(new Blob([toCsv(safeRows)], { type: "text/csv;charset=utf-8" }));
+  const url = URL.createObjectURL(new Blob([toCsv(rows)], { type: "text/csv;charset=utf-8" }));
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;

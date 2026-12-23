@@ -25,18 +25,26 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   const params = new URL(request.url).searchParams,
     id = Number(params.get("id") || 0);
+  const isAdminOrHr =
+    auth.access.role === "admin" ||
+    auth.access.role === "workspace_owner" ||
+    auth.access.role === "hr";
   if (!id) {
-    const batches = await query(
-      "SELECT b.*, (SELECT count(*) FROM hrms_payroll_batch_items i WHERE i.batch_id=b.id AND i.status='success') AS completed,(SELECT count(*) FROM hrms_payroll_batch_items i WHERE i.batch_id=b.id) AS total FROM hrms_payroll_batches b WHERE actor_id=$1 ORDER BY id DESC LIMIT 30",
-      [auth.access.user_id],
-    );
+    const batches = isAdminOrHr
+      ? await query(
+          "SELECT b.*, (SELECT count(*) FROM hrms_payroll_batch_items i WHERE i.batch_id=b.id AND i.status='success') AS completed,(SELECT count(*) FROM hrms_payroll_batch_items i WHERE i.batch_id=b.id) AS total FROM hrms_payroll_batches b ORDER BY id DESC LIMIT 30",
+          [],
+        )
+      : await query(
+          "SELECT b.*, (SELECT count(*) FROM hrms_payroll_batch_items i WHERE i.batch_id=b.id AND i.status='success') AS completed,(SELECT count(*) FROM hrms_payroll_batch_items i WHERE i.batch_id=b.id) AS total FROM hrms_payroll_batches b WHERE actor_id=$1 ORDER BY id DESC LIMIT 30",
+          [auth.access.user_id],
+        );
     return NextResponse.json({ batches: batches.rows });
   }
   const batch = (
-    await query(
-      "SELECT * FROM hrms_payroll_batches WHERE id=$1 AND actor_id=$2",
-      [id, auth.access.user_id],
-    )
+    isAdminOrHr
+      ? await query("SELECT * FROM hrms_payroll_batches WHERE id=$1", [id])
+      : await query("SELECT * FROM hrms_payroll_batches WHERE id=$1 AND actor_id=$2", [id, auth.access.user_id])
   ).rows[0];
   if (!batch)
     return NextResponse.json({ error: "Batch not found." }, { status: 404 });
@@ -119,21 +127,31 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     if (body.action === "retry") {
+      const canSeeAllBatches =
+        auth.access.role === "admin" ||
+        auth.access.role === "workspace_owner" ||
+        auth.access.role === "hr";
       const row = (
-        await query(
-          "SELECT i.* FROM hrms_payroll_batch_items i JOIN hrms_payroll_batches b ON b.id=i.batch_id WHERE i.id=$1 AND b.actor_id=$2",
-          [body.itemId, auth.access.user_id],
-        )
+        canSeeAllBatches
+          ? await query("SELECT i.* FROM hrms_payroll_batch_items i WHERE i.id=$1", [body.itemId])
+          : await query(
+              "SELECT i.* FROM hrms_payroll_batch_items i JOIN hrms_payroll_batches b ON b.id=i.batch_id WHERE i.id=$1 AND b.actor_id=$2",
+              [body.itemId, auth.access.user_id],
+            )
       ).rows[0];
-      if (!row || row.status !== "failed")
-        throw new Error("Choose a failed employee item.");
+      const isStuckQueued =
+        row?.status === "queued" &&
+        row?.updated_at &&
+        Date.now() - new Date(row.updated_at).getTime() > 5 * 60_000;
+      if (!row || (row.status !== "failed" && !isStuckQueued))
+        throw new Error("Choose a failed employee item or a queued item stuck for over 5 minutes.");
       if (
         !(await canAccessSalaryEmployee(auth.access, Number(row.employee_id)))
       )
         return NextResponse.json({ error: "Forbidden" }, { status: 403 });
       await queuePayrollItem(Number(row.id), Number(row.attempts) + 1);
       await query(
-        "UPDATE hrms_payroll_batch_items SET status='queued',updated_at=NOW() WHERE id=$1 AND status='failed'",
+        "UPDATE hrms_payroll_batch_items SET status='queued',updated_at=NOW() WHERE id=$1 AND status IN ('failed','queued')",
         [row.id],
       );
       return NextResponse.json({ queued: true });

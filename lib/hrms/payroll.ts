@@ -1,5 +1,11 @@
-import { query } from "@/lib/db";
+import { pool, query } from "@/lib/db";
 import { writeAuditLog } from "@/lib/auditLog";
+
+const PAYROLL_LOCK_NAMESPACE = 127934524;
+
+function periodLockKey(month: number, year: number) {
+  return year * 100 + month;
+}
 
 export async function listPayrollRuns() {
   const res = await query(
@@ -30,111 +36,138 @@ export async function createOrUpdatePayrollRun(input: {
   actorUserId: number;
 }) {
   const status = input.status || "generated";
-  const existing = await query(
-    `SELECT id, status, generated_by_user_id, approved_by_user_id FROM payroll_runs WHERE month = $1 AND year = $2 LIMIT 1`,
-    [input.month, input.year],
-  );
-  const existingRun = existing.rows[0] as
-    | {
-        id: number;
-        status: string;
-        generated_by_user_id: number | null;
-        approved_by_user_id: number | null;
+  const client = await pool.connect();
+  let id = 0;
+  let blockedRunId: number | null = null;
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock($1, $2)", [PAYROLL_LOCK_NAMESPACE, periodLockKey(input.month, input.year)]);
+    const existing = await client.query(
+      `SELECT id, status FROM payroll_runs WHERE month = $1 AND year = $2 FOR UPDATE`,
+      [input.month, input.year],
+    );
+    const existingRun = existing.rows[0] as { id: number; status: string } | undefined;
+    if (existingRun?.status === "locked" || existingRun?.status === "approved") {
+      blockedRunId = Number(existingRun.id);
+      await client.query("ROLLBACK");
+    } else {
+      const upsert = await client.query(
+        `
+          INSERT INTO payroll_runs
+          (month, year, status, generated_by_user_id, generated_at, notes, created_at, updated_at)
+          VALUES ($1,$2,$3,$4,NOW(),$5,NOW(),NOW())
+          ON CONFLICT (month, year)
+          DO UPDATE SET
+            status = EXCLUDED.status,
+            generated_by_user_id = EXCLUDED.generated_by_user_id,
+            generated_at = NOW(),
+            notes = EXCLUDED.notes,
+            updated_at = NOW()
+          WHERE payroll_runs.status IN ('draft', 'generated')
+          RETURNING id
+        `,
+        [input.month, input.year, status, input.actorUserId, input.notes || null],
+      );
+      if (!upsert.rowCount) {
+        await client.query("ROLLBACK");
+        const error = new Error("Payroll month is locked or approved. Unlock before generating again.");
+        (error as Error & { code?: string }).code = "PAYROLL_LOCKED";
+        throw error;
       }
-    | undefined;
-  if (existingRun?.status === "locked" || existingRun?.status === "approved") {
+      id = Number(upsert.rows[0]?.id || 0);
+      await client.query("COMMIT");
+    }
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  if (blockedRunId !== null) {
     await writeAuditLog({
       actorUserId: input.actorUserId,
       action: "hrms.payroll.run.generate_blocked_locked",
-      metadata: {
-        payroll_run_id: existingRun.id,
-        month: input.month,
-        year: input.year,
-      },
+      metadata: { payroll_run_id: blockedRunId, month: input.month, year: input.year },
     });
-    const error = new Error(
-      "Payroll month is locked. Unlock before generating again.",
-    );
+    const error = new Error("Payroll month is locked. Unlock before generating again.");
     (error as Error & { code?: string }).code = "PAYROLL_LOCKED";
     throw error;
   }
-  const upsert = await query(
-    `
-      INSERT INTO payroll_runs
-      (month, year, status, generated_by_user_id, generated_at, notes, created_at, updated_at)
-      VALUES ($1,$2,$3,$4,NOW(),$5,NOW(),NOW())
-      ON CONFLICT (month, year)
-      DO UPDATE SET
-        status = EXCLUDED.status,
-        generated_by_user_id = EXCLUDED.generated_by_user_id,
-        generated_at = NOW(),
-        notes = EXCLUDED.notes,
-        updated_at = NOW()
-      RETURNING id
-    `,
-    [input.month, input.year, status, input.actorUserId, input.notes || null],
-  );
-  const id = Number(upsert.rows[0]?.id || 0);
+
   await writeAuditLog({
     actorUserId: input.actorUserId,
     action: "hrms.payroll.run.generated",
-    metadata: {
-      payroll_run_id: id,
-      month: input.month,
-      year: input.year,
-      status,
-    },
+    metadata: { payroll_run_id: id, month: input.month, year: input.year, status },
   });
   return id;
 }
 
 export async function approvePayrollRun(id: number, actorUserId: number) {
-  const existing = await query(
-    `SELECT generated_by_user_id, status FROM payroll_runs WHERE id = $1 LIMIT 1`,
-    [id],
-  );
-  if (existing.rowCount === 0) {
-    const error = new Error("Payroll run not found.");
-    (error as Error & { code?: string }).code = "PAYROLL_NOT_FOUND";
-    throw error;
-  }
-  const row = existing.rows[0] as {
-    generated_by_user_id: number | null;
-    status: string;
-  };
-  if (row.status === "locked") {
-    await writeAuditLog({
-      actorUserId,
-      action: "hrms.payroll.run.approve_blocked_locked",
-      metadata: { payroll_run_id: id },
-    });
-    const error = new Error("Payroll run is already locked.");
-    (error as Error & { code?: string }).code = "PAYROLL_LOCKED";
-    throw error;
-  }
-  if (
-    row.generated_by_user_id &&
-    Number(row.generated_by_user_id) === actorUserId
-  ) {
-    await writeAuditLog({
-      actorUserId,
-      action: "hrms.payroll.run.approve_blocked_maker_checker",
-      metadata: { payroll_run_id: id },
-    });
-    const error = new Error(
-      "Maker-checker violation: generator cannot approve the same payroll run.",
+  const client = await pool.connect();
+  let blocked: { code: string; action: string; message: string } | null = null;
+  try {
+    await client.query("BEGIN");
+    const existing = await client.query(
+      `SELECT id, month, year, generated_by_user_id, status FROM payroll_runs WHERE id = $1 FOR UPDATE`,
+      [id],
     );
-    (error as Error & { code?: string }).code = "MAKER_CHECKER_BLOCKED";
+    if (existing.rowCount === 0) {
+      await client.query("ROLLBACK");
+      const error = new Error("Payroll run not found.");
+      (error as Error & { code?: string }).code = "PAYROLL_NOT_FOUND";
+      throw error;
+    }
+    const row = existing.rows[0] as { month: number; year: number; generated_by_user_id: number | null; status: string };
+    await client.query("SELECT pg_advisory_xact_lock($1, $2)", [PAYROLL_LOCK_NAMESPACE, periodLockKey(Number(row.month), Number(row.year))]);
+    if (row.status === "locked") {
+      blocked = { code: "PAYROLL_LOCKED", action: "hrms.payroll.run.approve_blocked_locked", message: "Payroll run is already locked." };
+    } else if (row.status !== "generated") {
+      blocked = { code: "PAYROLL_NOT_GENERATED", action: "hrms.payroll.run.approve_blocked_not_generated", message: "Only generated payroll runs can be approved." };
+    } else if (!row.generated_by_user_id || Number(row.generated_by_user_id) === actorUserId) {
+      blocked = {
+        code: "MAKER_CHECKER_BLOCKED",
+        action: "hrms.payroll.run.approve_blocked_maker_checker",
+        message: "Maker-checker violation: a different authorized user must approve the generated payroll run.",
+      };
+    } else {
+      const slips = await client.query(`SELECT COUNT(*)::int AS c FROM payslips WHERE month = $1 AND year = $2`, [Number(row.month), Number(row.year)]);
+      if (Number(slips.rows[0]?.c || 0) < 1) {
+        blocked = {
+          code: "PAYROLL_EMPTY",
+          action: "hrms.payroll.run.approve_blocked_empty",
+          message: "Cannot approve an empty payroll month with zero payslips.",
+        };
+      }
+    }
+
+    if (blocked) {
+      await client.query("ROLLBACK");
+    } else {
+      await client.query(
+        `
+          UPDATE payroll_runs
+          SET status = 'approved', approved_by_user_id = $2, approved_at = NOW(), updated_at = NOW()
+          WHERE id = $1 AND status = 'generated'
+        `,
+        [id, actorUserId],
+      );
+      await client.query("COMMIT");
+    }
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  if (blocked) {
+    await writeAuditLog({ actorUserId, action: blocked.action, metadata: { payroll_run_id: id } });
+    const error = new Error(blocked.message);
+    (error as Error & { code?: string }).code = blocked.code;
     throw error;
   }
-  await query(
-    `
-      UPDATE payroll_runs
-      SET status = 'approved', approved_by_user_id = $2, approved_at = NOW(), updated_at = NOW()
-      WHERE id = $1
-    `,
-    [id, actorUserId],
-  );
+
   await writeAuditLog({
     actorUserId,
     action: "hrms.payroll.run.approved",
@@ -143,34 +176,51 @@ export async function approvePayrollRun(id: number, actorUserId: number) {
 }
 
 export async function lockPayrollRun(id: number, actorUserId: number) {
-  const existing = await query(
-    `SELECT status FROM payroll_runs WHERE id = $1 LIMIT 1`,
-    [id],
-  );
-  if (existing.rowCount === 0) {
-    const error = new Error("Payroll run not found.");
-    (error as Error & { code?: string }).code = "PAYROLL_NOT_FOUND";
+  const client = await pool.connect();
+  let blockedStatus: string | null = null;
+  try {
+    await client.query("BEGIN");
+    const existing = await client.query(`SELECT status, month, year FROM payroll_runs WHERE id = $1 FOR UPDATE`, [id]);
+    if (existing.rowCount === 0) {
+      await client.query("ROLLBACK");
+      const error = new Error("Payroll run not found.");
+      (error as Error & { code?: string }).code = "PAYROLL_NOT_FOUND";
+      throw error;
+    }
+    const row = existing.rows[0] as { status: string; month: number; year: number };
+    await client.query("SELECT pg_advisory_xact_lock($1, $2)", [PAYROLL_LOCK_NAMESPACE, periodLockKey(Number(row.month), Number(row.year))]);
+    if (row.status !== "approved") {
+      blockedStatus = String(row.status || "draft");
+      await client.query("ROLLBACK");
+    } else {
+      await client.query(
+        `
+          UPDATE payroll_runs
+          SET status = 'locked', locked_by_user_id = $2, locked_at = NOW(), updated_at = NOW()
+          WHERE id = $1 AND status = 'approved'
+        `,
+        [id, actorUserId],
+      );
+      await client.query("COMMIT");
+    }
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
     throw error;
+  } finally {
+    client.release();
   }
-  const status = String(existing.rows[0]?.status || "draft");
-  if (status !== "approved") {
+
+  if (blockedStatus !== null) {
     await writeAuditLog({
       actorUserId,
       action: "hrms.payroll.run.lock_blocked_not_approved",
-      metadata: { payroll_run_id: id, status },
+      metadata: { payroll_run_id: id, status: blockedStatus },
     });
     const error = new Error("Only approved payroll runs can be locked.");
     (error as Error & { code?: string }).code = "PAYROLL_NOT_APPROVED";
     throw error;
   }
-  await query(
-    `
-      UPDATE payroll_runs
-      SET status = 'locked', locked_by_user_id = $2, locked_at = NOW(), updated_at = NOW()
-      WHERE id = $1
-    `,
-    [id, actorUserId],
-  );
+
   await writeAuditLog({
     actorUserId,
     action: "hrms.payroll.run.locked",
@@ -178,47 +228,55 @@ export async function lockPayrollRun(id: number, actorUserId: number) {
   });
 }
 
-export async function unlockPayrollRun(
-  id: number,
-  actorUserId: number,
-  reason: string,
-) {
-  const existing = await query(
-    `SELECT status FROM payroll_runs WHERE id = $1 LIMIT 1`,
-    [id],
-  );
-  if (existing.rowCount === 0) {
-    const error = new Error("Payroll run not found.");
-    (error as Error & { code?: string }).code = "PAYROLL_NOT_FOUND";
-    throw error;
-  }
-  const status = String(existing.rows[0]?.status || "draft");
-  if (status !== "locked" && status !== "approved") {
-    const error = new Error(
-      "Only approved or locked payroll runs can be reopened.",
+export async function unlockPayrollRun(id: number, actorUserId: number, reason: string) {
+  const cleanReason = reason.trim();
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const existing = await client.query(`SELECT status, month, year FROM payroll_runs WHERE id = $1 FOR UPDATE`, [id]);
+    if (existing.rowCount === 0) {
+      await client.query("ROLLBACK");
+      const error = new Error("Payroll run not found.");
+      (error as Error & { code?: string }).code = "PAYROLL_NOT_FOUND";
+      throw error;
+    }
+    const row = existing.rows[0] as { status: string; month: number; year: number };
+    await client.query("SELECT pg_advisory_xact_lock($1, $2)", [PAYROLL_LOCK_NAMESPACE, periodLockKey(Number(row.month), Number(row.year))]);
+    if (row.status !== "locked" && row.status !== "approved") {
+      await client.query("ROLLBACK");
+      const error = new Error("Only approved or locked payroll runs can be reopened.");
+      (error as Error & { code?: string }).code = "PAYROLL_NOT_LOCKED";
+      throw error;
+    }
+    await client.query(
+      `
+        UPDATE payroll_runs
+        SET
+          status = 'generated',
+          approved_by_user_id = NULL,
+          approved_at = NULL,
+          locked_by_user_id = NULL,
+          locked_at = NULL,
+          unlocked_by_user_id = $2,
+          unlocked_at = NOW(),
+          unlock_reason = $3,
+          updated_at = NOW()
+        WHERE id = $1 AND status IN ('approved', 'locked')
+      `,
+      [id, actorUserId, cleanReason],
     );
-    (error as Error & { code?: string }).code = "PAYROLL_NOT_LOCKED";
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
     throw error;
+  } finally {
+    client.release();
   }
-  await query(
-    `
-      UPDATE payroll_runs
-      SET
-        status = 'generated',
-        approved_by_user_id = NULL,
-        approved_at = NULL,
-        unlocked_by_user_id = $2,
-        unlocked_at = NOW(),
-        unlock_reason = $3,
-        updated_at = NOW()
-      WHERE id = $1
-    `,
-    [id, actorUserId, reason.trim()],
-  );
+
   await writeAuditLog({
     actorUserId,
     action: "hrms.payroll.run.unlocked",
-    metadata: { payroll_run_id: id, reason: reason.trim() },
+    metadata: { payroll_run_id: id, reason: cleanReason },
   });
 }
 

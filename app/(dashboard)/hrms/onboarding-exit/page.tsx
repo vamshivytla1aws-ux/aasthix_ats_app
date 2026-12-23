@@ -41,6 +41,20 @@ const DEFAULT_EXIT = {
   hr_exit_approval: false,
 };
 
+type SettlementPreview = {
+  workflow_id: number;
+  employee_name: string;
+  last_gross_monthly: number;
+  per_day_rate: number;
+  remaining_leave_days: number;
+  leave_encashment_estimate: number;
+  open_loan_recovery: number;
+  unreturned_assets: number;
+  years_served: number;
+  gratuity_eligible: boolean;
+  net_adjustment_estimate: number;
+};
+
 type OperationFeedback = {
   operation_status?: "success" | "partial" | "blocked" | "error";
   user_message?: string;
@@ -54,13 +68,14 @@ function checklistLabel(key: string) {
 
 export default function OnboardingExitPage() {
   const [workflowType, setWorkflowType] = React.useState<"onboarding" | "exit">("onboarding");
-  const [statusFilter, setStatusFilter] = React.useState<"all" | "in_progress" | "closed">("all");
+  const [statusFilter, setStatusFilter] = React.useState<"all" | "in_progress" | "completed">("all");
   const [userId, setUserId] = React.useState("");
   const [resignationReason, setResignationReason] = React.useState("");
   const [noticeStartDate, setNoticeStartDate] = React.useState("");
   const [noticeEndDate, setNoticeEndDate] = React.useState("");
   const [toast, setToast] = React.useState<{ message: string; variant: "success" | "error" | "blocked" } | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const [settlementPreview, setSettlementPreview] = React.useState<SettlementPreview | null>(null);
 
   const usersSwr = useSWR<{ employees: Array<{ id: number; full_name: string; email: string }> }>("/api/hrms/employees", dashboardFetcher, {
     revalidateOnFocus: false,
@@ -109,12 +124,43 @@ export default function OnboardingExitPage() {
       const response = await apiFetchJson<OperationFeedback>("/api/hrms/onboarding-exit", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: row.id, status: decision === "approved" ? "closed" : "in_progress", decision }),
+        body: JSON.stringify({ id: row.id, status: decision === "approved" ? "completed" : "in_progress", decision }),
       });
       setToast({ message: response.user_message || `Workflow ${decision}.`, variant: feedbackToVariant(response) });
       await workflowsSwr.mutate();
     } catch (error) {
       setToast({ message: error instanceof Error ? error.message : "Failed to update workflow.", variant: "error" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function updateSettlementStatus(row: WorkflowRow, finalSettlementStatus: string) {
+    setBusy(true);
+    try {
+      const response = await apiFetchJson<OperationFeedback>("/api/hrms/onboarding-exit", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: row.id, finalSettlementStatus }),
+      });
+      setToast({ message: response.user_message || "Settlement status updated.", variant: feedbackToVariant(response) });
+      await workflowsSwr.mutate();
+    } catch (error) {
+      setToast({ message: error instanceof Error ? error.message : "Failed to update settlement status.", variant: "error" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function loadSettlementPreview(workflowId: number) {
+    setBusy(true);
+    try {
+      const response = await apiFetchJson<{ settlement: SettlementPreview }>(
+        `/api/hrms/onboarding-exit?settlementFor=${workflowId}`,
+      );
+      setSettlementPreview(response.settlement);
+    } catch (error) {
+      setToast({ message: error instanceof Error ? error.message : "Failed to load F&F settlement preview.", variant: "error" });
     } finally {
       setBusy(false);
     }
@@ -141,6 +187,7 @@ export default function OnboardingExitPage() {
   const rows = React.useMemo(() => {
     const all = workflowsSwr.data?.workflows || [];
     if (statusFilter === "all") return all;
+    if (statusFilter === "completed") return all.filter((row) => row.status === "completed" || row.status === "closed");
     return all.filter((row) => row.status === statusFilter);
   }, [workflowsSwr.data?.workflows, statusFilter]);
 
@@ -182,10 +229,10 @@ export default function OnboardingExitPage() {
         <section className={UI.card + " mt-4 p-4 sm:p-5"}>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-base font-semibold text-[var(--ats-text)]">Workflows</h2>
-            <select className={UI.select + " w-[180px]"} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as "all" | "in_progress" | "closed")}>
+            <select className={UI.select + " w-[180px]"} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as "all" | "in_progress" | "completed")}>
               <option value="all">All status</option>
               <option value="in_progress">In progress</option>
-              <option value="closed">Closed</option>
+              <option value="completed">Completed / Closed</option>
             </select>
           </div>
           <div className="mt-3 overflow-x-auto">
@@ -235,18 +282,45 @@ export default function OnboardingExitPage() {
                         </div>
                       </td>
                       <td className="px-2 py-2">
-                        {row.status !== "closed" ? (
-                          <div className="flex gap-2">
-                            <button type="button" className={UI.primaryButton + " py-1.5 text-xs"} onClick={() => void markDecision(row, "approved")} disabled={busy}>
-                              Approve
-                            </button>
-                            <button type="button" className={UI.secondaryButton + " py-1.5 text-xs"} onClick={() => void markDecision(row, "rejected")} disabled={busy}>
-                              Reject
-                            </button>
-                          </div>
-                        ) : (
-                          "-"
-                        )}
+                        <div className="flex flex-col gap-2">
+                          {row.workflow_type === "exit" ? (
+                            <>
+                              <select
+                                className={UI.select + " py-1 text-xs"}
+                                aria-label={`Settlement status for ${row.user_name}`}
+                                value={row.final_settlement_status || "pending"}
+                                disabled={busy}
+                                onChange={(e) => void updateSettlementStatus(row, e.target.value)}
+                              >
+                                <option value="pending">Settlement: Pending</option>
+                                <option value="in_review">Settlement: In review</option>
+                                <option value="approved">Settlement: Approved</option>
+                                <option value="paid">Settlement: Paid</option>
+                                <option value="not_applicable">Settlement: N/A</option>
+                              </select>
+                              <button
+                                type="button"
+                                className={UI.secondaryButton + " py-1 text-xs"}
+                                disabled={busy}
+                                onClick={() => void loadSettlementPreview(row.id)}
+                              >
+                                Preview F&amp;F
+                              </button>
+                            </>
+                          ) : null}
+                          {row.status !== "closed" && row.status !== "completed" ? (
+                            <div className="flex gap-2">
+                              <button type="button" className={UI.primaryButton + " py-1.5 text-xs"} onClick={() => void markDecision(row, "approved")} disabled={busy}>
+                                Approve
+                              </button>
+                              <button type="button" className={UI.secondaryButton + " py-1.5 text-xs"} onClick={() => void markDecision(row, "rejected")} disabled={busy}>
+                                Reject
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-[var(--ats-text-muted)]">Done</span>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -262,6 +336,38 @@ export default function OnboardingExitPage() {
             </table>
           </div>
         </section>
+        {settlementPreview ? (
+          <section className={UI.card + " mt-4 border-teal-200 p-4 sm:p-5"} aria-label="Full and final settlement preview">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-[var(--ats-text)]">F&amp;F Settlement Preview — {settlementPreview.employee_name}</h2>
+              <button type="button" className={UI.secondaryButton + " py-1 text-xs"} onClick={() => setSettlementPreview(null)}>
+                Close
+              </button>
+            </div>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-sm">
+              <div className={UI.sectionCard + " p-3"}>
+                <div className="text-xs text-[var(--ats-text-muted)]">Last Gross / Per-day</div>
+                <div className="font-semibold">₹{settlementPreview.last_gross_monthly.toLocaleString("en-IN")} / ₹{settlementPreview.per_day_rate.toLocaleString("en-IN")}</div>
+              </div>
+              <div className={UI.sectionCard + " p-3"}>
+                <div className="text-xs text-[var(--ats-text-muted)]">Leave Encashment ({settlementPreview.remaining_leave_days}d)</div>
+                <div className="font-semibold">₹{settlementPreview.leave_encashment_estimate.toLocaleString("en-IN")}</div>
+              </div>
+              <div className={UI.sectionCard + " p-3"}>
+                <div className="text-xs text-[var(--ats-text-muted)]">Open Loan Recovery</div>
+                <div className="font-semibold text-rose-700">₹{settlementPreview.open_loan_recovery.toLocaleString("en-IN")}</div>
+              </div>
+              <div className={UI.sectionCard + " p-3"}>
+                <div className="text-xs text-[var(--ats-text-muted)]">Net Adjustment Estimate</div>
+                <div className="font-semibold">₹{settlementPreview.net_adjustment_estimate.toLocaleString("en-IN")}</div>
+              </div>
+            </div>
+            <p className="mt-2 text-xs text-[var(--ats-text-muted)]">
+              Tenure: {settlementPreview.years_served} yrs ({settlementPreview.gratuity_eligible ? "Gratuity eligible (5+ yrs)" : "Not gratuity eligible"}) · Unreturned assets: {settlementPreview.unreturned_assets}
+              {settlementPreview.unreturned_assets > 0 ? " — must be returned before completing exit." : ""}
+            </p>
+          </section>
+        ) : null}
       </ModulePageFrame>
     </AccessGate>
   );

@@ -1,5 +1,7 @@
 import { pool, query } from "@/lib/db";
 import { atsIsoDate } from "@/lib/timezones";
+import { writeAuditLog } from "@/lib/auditLog";
+import { createHrmsNotification } from "@/lib/hrms/notifications";
 
 export type LeaveType = "sick" | "casual";
 export type LeaveStatus = "pending" | "approved" | "rejected" | "cancelled";
@@ -97,7 +99,9 @@ async function ensureBalanceRows(userId: number) {
 export async function ensureAccrual(userId: number, asOfDate: string) {
   await ensureBalanceRows(userId);
   const policy = await getPolicy();
-  const asOfMonth = monthStart(asOfDate);
+  const todayIso = atsIsoDate();
+  const cappedDate = asOfDate > todayIso ? todayIso : asOfDate;
+  const asOfMonth = monthStart(cappedDate);
   const balancesRes = await query(
     `SELECT id, leave_type, accrued_days, used_days, opening_days, last_accrual_month
      FROM employee_leave_balances
@@ -144,17 +148,39 @@ export async function getManagerForUser(userId: number) {
 }
 
 export async function setManagerMapping(actorUserId: number, userId: number, managerUserId: number) {
-  await query(
-    `INSERT INTO employee_manager_map (user_id, manager_user_id, updated_by_user_id, updated_at)
-     VALUES ($1, $2, $3, NOW())
-     ON CONFLICT (user_id)
-     DO UPDATE SET manager_user_id = EXCLUDED.manager_user_id, updated_by_user_id = EXCLUDED.updated_by_user_id, updated_at = NOW()`,
-    [userId, managerUserId, actorUserId],
-  );
-  await query(
-    `UPDATE users SET reporting_manager_user_id = $2 WHERE id = $1`,
-    [userId, managerUserId],
-  ).catch(() => {});
+  if (userId === managerUserId) throw new Error("An employee cannot be their own reporting manager.");
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const mgr = await client.query("SELECT id, COALESCE(is_active, TRUE) AS is_active, COALESCE(employment_status, 'active') AS employment_status FROM users WHERE id = $1 LIMIT 1", [managerUserId]);
+    if (!mgr.rowCount || !mgr.rows[0].is_active || mgr.rows[0].employment_status !== "active") {
+      throw new Error("Selected reporting manager must be an active employee.");
+    }
+    const seen = new Set<number>([userId]);
+    let cursor: number | null = managerUserId;
+    for (let hop = 0; hop < 50 && cursor != null; hop++) {
+      if (seen.has(cursor)) throw new Error("Reporting manager assignment would create a cycle.");
+      seen.add(cursor);
+      const up: { rows: Array<{ reporting_manager_user_id: number | string | null }> } = await client.query("SELECT reporting_manager_user_id FROM users WHERE id = $1 LIMIT 1", [cursor]);
+      const next: number | string | null | undefined = up.rows[0]?.reporting_manager_user_id;
+      cursor = next ? Number(next) : null;
+    }
+    await client.query(
+      `INSERT INTO employee_manager_map (user_id, manager_user_id, updated_by_user_id, updated_at)
+       VALUES ($1, $2, $3, NOW())
+       ON CONFLICT (user_id)
+       DO UPDATE SET manager_user_id = EXCLUDED.manager_user_id, updated_by_user_id = EXCLUDED.updated_by_user_id, updated_at = NOW()`,
+      [userId, managerUserId, actorUserId],
+    );
+    await client.query(`UPDATE users SET reporting_manager_user_id = $2 WHERE id = $1`, [userId, managerUserId]);
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+  await writeAuditLog({ actorUserId, action: "hrms.leave.manager_map.updated", metadata: { user_id: userId, manager_user_id: managerUserId } });
 }
 
 export async function getLeaveDashboard(userId: number) {
@@ -217,10 +243,15 @@ export async function createLeaveRequest(input: {
   if (!["sick", "casual"].includes(input.leaveType)) {
     throw new Error("Leave type must be sick or casual.");
   }
-  if (!input.fromDate || !input.toDate) throw new Error("From and To date are required.");
+  const isValidIso = (d: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+    const dt = new Date(`${d}T00:00:00.000Z`);
+    return Number.isFinite(dt.getTime()) && dt.toISOString().slice(0, 10) === d;
+  };
+  if (!isValidIso(input.fromDate) || !isValidIso(input.toDate)) throw new Error("Enter valid calendar dates (YYYY-MM-DD).");
   if (input.toDate < input.fromDate) throw new Error("To date must be on or after from date.");
 
-  await ensureAccrual(input.userId, input.fromDate);
+  await ensureAccrual(input.userId, atsIsoDate());
   const managerUserId = await getManagerForUser(input.userId);
   const holidaySet = await getHolidaySet(input.fromDate, input.toDate);
   const totalDays = countChargeableDays(input.fromDate, input.toDate, holidaySet);
@@ -228,38 +259,49 @@ export async function createLeaveRequest(input: {
     throw new Error("No working days in the selected leave range (weekends/holidays excluded).");
   }
 
-  const overlapRes = await query(
-    `SELECT id FROM leave_requests
-     WHERE user_id = $1
-       AND status IN ('pending', 'approved')
-       AND from_date <= $3::date
-       AND to_date >= $2::date
-     LIMIT 1`,
-    [input.userId, input.fromDate, input.toDate],
-  );
-  if (overlapRes.rowCount) {
-    throw new Error("You already have a pending or approved leave request overlapping these dates.");
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(127934525, $1::int)", [input.userId]);
+    const overlapRes = await client.query(
+      `SELECT id FROM leave_requests
+       WHERE user_id = $1
+         AND status IN ('pending', 'approved')
+         AND from_date <= $3::date
+         AND to_date >= $2::date
+       LIMIT 1`,
+      [input.userId, input.fromDate, input.toDate],
+    );
+    if (overlapRes.rowCount) {
+      throw new Error("You already have a pending or approved leave request overlapping these dates.");
+    }
+
+    const balanceRes = await client.query(
+      `SELECT opening_days, accrued_days, used_days
+       FROM employee_leave_balances WHERE user_id = $1 AND leave_type = $2 LIMIT 1`,
+      [input.userId, input.leaveType],
+    );
+    const row = (balanceRes.rows[0] || {}) as any;
+    const remaining = Math.max(0, Number(row.opening_days || 0) + Number(row.accrued_days || 0) - Number(row.used_days || 0));
+    const paidDays = Math.min(totalDays, remaining);
+    const lopDays = Math.max(0, totalDays - paidDays);
+
+    const ins = await client.query(
+      `INSERT INTO leave_requests
+        (user_id, manager_user_id, leave_type, from_date, to_date, total_days, paid_days, lop_days, reason, status, created_at, updated_at)
+       VALUES
+        ($1, $2, $3, $4::date, $5::date, $6, $7, $8, $9, 'pending', NOW(), NOW())
+       RETURNING *`,
+      [input.userId, managerUserId, input.leaveType, input.fromDate, input.toDate, totalDays, paidDays, lopDays, input.reason || null],
+    );
+    await client.query("COMMIT");
+    return ins.rows[0];
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
   }
-
-  const balanceRes = await query(
-    `SELECT opening_days, accrued_days, used_days
-     FROM employee_leave_balances WHERE user_id = $1 AND leave_type = $2 LIMIT 1`,
-    [input.userId, input.leaveType],
-  );
-  const row = (balanceRes.rows[0] || {}) as any;
-  const remaining = Math.max(0, Number(row.opening_days || 0) + Number(row.accrued_days || 0) - Number(row.used_days || 0));
-  const paidDays = Math.min(totalDays, remaining);
-  const lopDays = Math.max(0, totalDays - paidDays);
-
-  const ins = await query(
-    `INSERT INTO leave_requests
-      (user_id, manager_user_id, leave_type, from_date, to_date, total_days, paid_days, lop_days, reason, status, created_at, updated_at)
-     VALUES
-      ($1, $2, $3, $4::date, $5::date, $6, $7, $8, $9, 'pending', NOW(), NOW())
-     RETURNING *`,
-    [input.userId, managerUserId, input.leaveType, input.fromDate, input.toDate, totalDays, paidDays, lopDays, input.reason || null],
-  );
-  return ins.rows[0];
 }
 
 export async function decideLeaveRequest(input: {
@@ -275,10 +317,12 @@ export async function decideLeaveRequest(input: {
   const request = reqRes.rows[0] as any;
   if (request.status !== "pending") throw new Error("Leave request already decided.");
 
+  if (Number(request.user_id) === input.actorUserId) {
+    throw new Error("You cannot approve or reject your own leave request.");
+  }
   const actorCanApprove =
     input.canApproveAll === true ||
-    input.actorRole === "admin" ||
-    input.actorRole === "coordinator" ||
+    (input.canApproveAll === undefined && (input.actorRole === "admin" || input.actorRole === "workspace_owner")) ||
     Number(request.manager_user_id || 0) === input.actorUserId;
   if (!actorCanApprove) throw new Error("You can only approve your mapped team requests.");
 
@@ -336,7 +380,10 @@ export async function decideLeaveRequest(input: {
       );
     }
     await client.query("COMMIT");
-    return updatedRes.rows[0];
+    const decided = updatedRes.rows[0] as any;
+    await writeAuditLog({ actorUserId: input.actorUserId, action: `hrms.leave.${input.decision}`, metadata: { request_id: input.requestId, employee_id: Number(decided.user_id), paid_days: paidDays, lop_days: lopDays } });
+    await createHrmsNotification({ userId: Number(decided.user_id), category: "leave", title: `Leave ${input.decision}`, body: `Your ${decided.leave_type} leave request (${String(decided.from_date).slice(0, 10)} to ${String(decided.to_date).slice(0, 10)}) was ${input.decision}.`, href: "/leave" });
+    return decided;
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
     throw err;
@@ -358,6 +405,9 @@ export async function updateLeavePolicies(actorUserId: number, input: Partial<Le
     sick_carry_forward_cap: input.sick_carry_forward_cap == null ? current.sick_carry_forward_cap : Number(input.sick_carry_forward_cap),
     casual_carry_forward_cap: input.casual_carry_forward_cap == null ? current.casual_carry_forward_cap : Number(input.casual_carry_forward_cap),
   };
+  for (const [k, v] of Object.entries(next)) {
+    if (!Number.isFinite(v) || v < 0 || v > 365) throw new Error(`Invalid leave policy value for ${k}.`);
+  }
   await query(
     `UPDATE leave_policies
      SET sick_accrual_monthly = $2, casual_accrual_monthly = $3, sick_carry_forward_cap = $4, casual_carry_forward_cap = $5, updated_by_user_id = $6, updated_at = NOW()
@@ -411,6 +461,15 @@ export async function cancelLeaveRequest(input: {
       throw new Error("Leave request could not be cancelled.");
     }
 
+    if (status === "approved") {
+      const dt = new Date(`${fromDateStr}T00:00:00.000Z`);
+      const pr = await client.query(`SELECT status FROM payroll_runs WHERE month = $1 AND year = $2 LIMIT 1`, [dt.getUTCMonth() + 1, dt.getUTCFullYear()]);
+      const prStatus = String(pr.rows[0]?.status || "");
+      if (prStatus === "approved" || prStatus === "locked") {
+        await client.query("ROLLBACK");
+        throw new Error("Cannot cancel approved leave inside an approved or locked payroll month.");
+      }
+    }
     const paidDays = Number(lockedReq.paid_days || 0);
     if (status === "approved" && paidDays > 0) {
       await client.query(

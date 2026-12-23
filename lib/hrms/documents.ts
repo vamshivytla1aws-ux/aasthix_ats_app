@@ -1,4 +1,4 @@
-import { query } from "@/lib/db";
+import { pool, query } from "@/lib/db";
 import { writeAuditLog } from "@/lib/auditLog";
 
 export const DOCUMENT_CATEGORIES = [
@@ -40,7 +40,7 @@ export async function listEmployeeDocuments(params: {
       values.push(Number(params.employeeId));
     }
   } else if (hasTeam) {
-    where = "WHERE u.reporting_manager_user_id = $1";
+    where = "WHERE (u.reporting_manager_user_id = $1 OR d.user_id = $1)";
     values.push(params.actorUserId);
     if (params.employeeId && Number(params.employeeId) > 0) {
       where += " AND d.user_id = $2";
@@ -149,24 +149,34 @@ export async function listDocumentPolicies() {
 }
 
 export async function replaceDocumentPolicies(policies: DocumentPolicyInput[], actorUserId: number) {
-  await query("DELETE FROM hrms_document_policies", []);
-  for (const policy of policies) {
-    await query(
-      `
-        INSERT INTO hrms_document_policies
-        (category, department, employment_type, is_mandatory, expiry_days, is_active, created_by_user_id, created_at, updated_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,NOW(),NOW())
-      `,
-      [
-        policy.category,
-        policy.department?.trim() || null,
-        policy.employmentType?.trim() || null,
-        policy.isMandatory,
-        policy.expiryDays ?? null,
-        policy.isActive,
-        actorUserId,
-      ],
-    );
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("DELETE FROM hrms_document_policies", []);
+    for (const policy of policies) {
+      await client.query(
+        `
+          INSERT INTO hrms_document_policies
+          (category, department, employment_type, is_mandatory, expiry_days, is_active, created_by_user_id, created_at, updated_at)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,NOW(),NOW())
+        `,
+        [
+          policy.category,
+          policy.department?.trim() || null,
+          policy.employmentType?.trim() || null,
+          policy.isMandatory,
+          policy.expiryDays ?? null,
+          policy.isActive,
+          actorUserId,
+        ],
+      );
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
   }
   await writeAuditLog({
     actorUserId,
@@ -230,10 +240,12 @@ export async function getEmployeeCompliance(args: ComplianceArgs) {
   }
 
   const today = new Date();
+  today.setUTCHours(0, 0, 0, 0);
   const threshold = new Date(today);
-  threshold.setDate(threshold.getDate() + 30);
+  threshold.setUTCDate(threshold.getUTCDate() + 30);
 
   const missing: string[] = [];
+  const expired: Array<{ category: string; file_name: string; expiry_date: string }> = [];
   const expiringSoon: Array<{ category: string; file_name: string; expiry_date: string }> = [];
 
   for (const category of matchedPolicyCategories) {
@@ -244,12 +256,20 @@ export async function getEmployeeCompliance(args: ComplianceArgs) {
     }
     if (doc.expiry_date) {
       const expiry = new Date(doc.expiry_date);
-      if (!Number.isNaN(expiry.getTime()) && expiry <= threshold) {
-        expiringSoon.push({
-          category,
-          file_name: doc.file_name,
-          expiry_date: doc.expiry_date,
-        });
+      if (!Number.isNaN(expiry.getTime())) {
+        if (expiry < today) {
+          expired.push({
+            category,
+            file_name: doc.file_name,
+            expiry_date: doc.expiry_date,
+          });
+        } else if (expiry <= threshold) {
+          expiringSoon.push({
+            category,
+            file_name: doc.file_name,
+            expiry_date: doc.expiry_date,
+          });
+        }
       }
     }
   }
@@ -259,8 +279,9 @@ export async function getEmployeeCompliance(args: ComplianceArgs) {
     employee_name: user.full_name,
     mandatory_categories: Array.from(matchedPolicyCategories),
     missing,
+    expired,
     expiring_soon: expiringSoon,
-    compliant: missing.length === 0,
+    compliant: missing.length === 0 && expired.length === 0,
   };
 }
 

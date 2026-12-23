@@ -103,9 +103,9 @@ export async function ensurePayslipPdf(
       const annualTotalIncome = Math.round(Number(row.gross_monthly || 0) * 12 * 100) / 100;
       const standardDeduction = 75000;
       const taxable = Math.max(0, annualTotalIncome - standardDeduction);
-      const incomeTaxPayable = Math.round(tdsMonthly * 12 * 100) / 100;
-      const cess = Math.round(incomeTaxPayable * 0.04 * 100) / 100;
-      const totalIncomeTaxPayable = Math.round((incomeTaxPayable + cess) * 100) / 100;
+      const totalIncomeTaxPayable = Math.round(tdsMonthly * 12 * 100) / 100;
+      const incomeTaxPayable = Math.round((totalIncomeTaxPayable / 1.04) * 100) / 100;
+      const cess = Math.round((totalIncomeTaxPayable - incomeTaxPayable) * 100) / 100;
       const monthIndex = fyAprilIndex(Number(row.month));
       const monthlyTaxDeduction = new Array(12).fill(0);
       monthlyTaxDeduction[monthIndex] = tdsMonthly;

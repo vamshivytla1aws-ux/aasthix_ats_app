@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requirePermission } from "@/lib/rbac";
-import { query } from "@/lib/db";
+import { pool, query } from "@/lib/db";
+import { writeAuditLog } from "@/lib/auditLog";
 import { withEmployeeSnapshot } from "@/lib/salary/employeeSnapshot";
 import { canAccessSalaryEmployee } from "@/lib/salary/access";
 import { getPayrollRunByMonthYear } from "@/lib/hrms/payroll";
@@ -71,12 +72,28 @@ export async function DELETE(_request: Request, { params }: { params: { id: stri
   const payslip = exists.rows[0];
   if((await query('SELECT 1 FROM payslips WHERE id=$1 AND pdf_blob IS NOT NULL',[payslipId])).rowCount)return NextResponse.json({error:'Issued payslips are retained. Use a correction with a reason instead of deleting the historical PDF.'},{status:409});
   if (!await canAccessSalaryEmployee(auth.access, Number(payslip.employee_id))) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-  if ((await getPayrollRunByMonthYear(Number(payslip.month), Number(payslip.year)))?.status === "locked") {
-    return NextResponse.json({ error: "Payroll month is locked. The payslip cannot be deleted." }, { status: 409 });
+  const runStatus = (await getPayrollRunByMonthYear(Number(payslip.month), Number(payslip.year)))?.status;
+  if (runStatus === "locked" || runStatus === "approved") {
+    return NextResponse.json({ error: "Payroll month is approved or locked. The payslip cannot be deleted." }, { status: 409 });
   }
 
-  await query(`DELETE FROM payslip_line_items WHERE payslip_id = $1`, [payslipId]);
-  await query(`DELETE FROM payslips WHERE id = $1`, [payslipId]);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(`DELETE FROM payslip_line_items WHERE payslip_id = $1`, [payslipId]);
+    await client.query(`DELETE FROM payslips WHERE id = $1`, [payslipId]);
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+  await writeAuditLog({
+    actorUserId: auth.access.user_id,
+    action: "hrms.payslip.deleted",
+    metadata: { payslip_id: payslipId, employee_id: Number(payslip.employee_id), month: Number(payslip.month), year: Number(payslip.year) },
+  });
   return NextResponse.json({
     operation_status: "success",
     user_message: "Payslip deleted successfully.",

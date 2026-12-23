@@ -49,7 +49,7 @@ export async function processPayrollItem(id: number) {
     throw new Error("Payroll permissions were revoked.");
   }
   const claimed = await query(
-    "UPDATE hrms_payroll_batch_items SET status='processing',attempts=attempts+1,error=NULL,updated_at=NOW() WHERE id=$1 AND status<>'success'",
+    "UPDATE hrms_payroll_batch_items SET status='processing',attempts=attempts+1,error=NULL,updated_at=NOW() WHERE id=$1 AND (status='queued' OR status='failed' OR (status='processing' AND updated_at < NOW() - INTERVAL '10 minutes'))",
     [id],
   );
   if (!claimed.rowCount) return;

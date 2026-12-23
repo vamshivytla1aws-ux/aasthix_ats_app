@@ -45,8 +45,21 @@ export async function GET() {
       role === "workspace_owner" ||
       access.permissions["employee_directory.view_all"] === true;
 
+    const nodes = (res.rows || []).map((row: Record<string, unknown>) =>
+      canManage
+        ? row
+        : {
+            id: row.id,
+            full_name: row.full_name,
+            department: row.department,
+            designation: row.designation,
+            employment_status: row.employment_status,
+            reporting_manager_user_id: row.reporting_manager_user_id,
+          },
+    );
+
     return NextResponse.json(
-      { nodes: res.rows || [], can_open_profile: canManage },
+      { nodes, can_open_profile: canManage },
       { headers: { "Cache-Control": "private, no-store" } },
     );
   } catch (err) {

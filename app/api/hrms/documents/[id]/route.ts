@@ -42,6 +42,8 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       "Content-Type": String(doc.file_type || "application/octet-stream"),
       "Content-Length": String(Buffer.byteLength(doc.file_blob)),
       "Content-Disposition": `attachment; filename="${encodeURIComponent(String(doc.file_name || "document"))}"`,
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "private, no-store",
     },
   });
 }

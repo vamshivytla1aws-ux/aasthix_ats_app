@@ -385,7 +385,7 @@ export async function loadUserAccess(userId:number,tokenVersion?:number, db: { q
   if (!row.is_active || row.temporary_password_expires_at || (tokenVersion!=null&&tokenVersion!==Number(row.token_version||1))) return null;
   const configuredOwner = process.env.WORKSPACE_OWNER_EMAIL?.trim().toLowerCase();
   const role = configuredOwner && row.email.trim().toLowerCase() === configuredOwner ? "workspace_owner" : normalizeRole(row.role);
-  if (role === "employee" && ["inactive", "resigned"].includes(row.employment_status || "")) return null;
+  if (["inactive", "resigned"].includes(String(row.employment_status || "").toLowerCase())) return null;
 
   const explicit = new Map<string, boolean>();
   try {

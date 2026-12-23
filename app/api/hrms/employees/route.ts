@@ -26,6 +26,7 @@ export async function GET(request: Request) {
   const rows = await listEmployees({
     actorUserId: access.user_id,
     role: access.role,
+    permissions: access.permissions,
     q,
     department,
     status,
@@ -42,6 +43,14 @@ export async function POST(request: Request) {
     if (!body) return NextResponse.json({ error: "Invalid payload." }, { status: 400 });
     if (typeof body.fullName !== "string" || !body.fullName.trim()) return NextResponse.json({ error: "Full name is required." }, { status: 400 });
     if (typeof body.email !== "string" || !body.email.trim()) return NextResponse.json({ error: "Email is required." }, { status: 400 });
+    const requestedRole = String(body.role || "employee").trim().toLowerCase();
+    if (
+      ["admin", "workspace_owner", "hr", "coordinator"].includes(requestedRole) &&
+      !auth.access.permissions["access_control.manage"] &&
+      auth.access.role !== "workspace_owner"
+    ) {
+      return NextResponse.json({ error: "Use Access Control to assign privileged roles." }, { status: 403 });
+    }
     const id = await createEmployee(
       {
         employeeIdCode: body.employeeIdCode || "",

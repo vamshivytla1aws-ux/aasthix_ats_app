@@ -5,9 +5,10 @@ import { apiFetchJson } from "@/lib/apiClient";
 import { PAYSLIP_DETAIL_FIELDS, type MaskedPayslipDetails } from "@/lib/hrms/payslipDetails";
 import { UI } from "@/lib/ui";
 
-export default function EditOwnPayslipDetails({ phone, saved, onSaved }: {
+export default function EditOwnPayslipDetails({ phone, saved, pending, onSaved }: {
   phone: string;
   saved?: MaskedPayslipDetails;
+  pending?: MaskedPayslipDetails | null;
   onSaved: () => Promise<unknown>;
 }) {
   const [editing, setEditing] = useState(false);
@@ -32,13 +33,13 @@ export default function EditOwnPayslipDetails({ phone, saved, onSaved }: {
     setBusy(true);
     setError("");
     try {
-      await apiFetchJson("/api/hrms/profile/me", {
+      const res = await apiFetchJson<{ ok?: boolean; pendingApproval?: boolean; message?: string }>("/api/hrms/profile/me", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
       setEditing(false);
-      setNotice("Your details were saved for new payslips.");
+      setNotice(res.message || "Your details were updated.");
       await onSaved();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to save your details.");
@@ -47,8 +48,18 @@ export default function EditOwnPayslipDetails({ phone, saved, onSaved }: {
     }
   }
 
+  const pendingEntries = pending ? PAYSLIP_DETAIL_FIELDS.filter((field) => Boolean(pending[field.key])) : [];
+
   return <section className={UI.card + " p-4 sm:p-5"} aria-label="My payslip details">
     <h2 className="font-semibold">My payslip details</h2>
+    {pendingEntries.length > 0 && (
+      <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900" role="status">
+        <p className="font-medium">Pending HR approval</p>
+        <p className="mt-0.5 text-xs">
+          Payroll will continue using your verified details below until HR approves: {pendingEntries.map((f) => `${f.label} (${pending?.[f.key]})`).join(" · ")}
+        </p>
+      </div>
+    )}
     <dl className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
       {PAYSLIP_DETAIL_FIELDS.map(field => <div key={field.key}>
         <dt className="text-sm text-[var(--ats-text-muted)]">{field.label}</dt>

@@ -33,7 +33,7 @@ function renderValue(value: string | null | undefined) {
 
 export default function HrmsMyProfilePage() {
   const { mutate: refresh } = useSWRConfig();
-  const { data, error, mutate } = useSWR<{ profile: SelfProfile; payslipDetails?: MaskedPayslipDetails; canEditPayslipDetails?: boolean; canViewPay?: boolean }>("/api/hrms/profile/me", dashboardFetcher, {
+  const { data, error, mutate } = useSWR<{ profile: SelfProfile; payslipDetails?: MaskedPayslipDetails; pendingPayslipDetails?: MaskedPayslipDetails | null; canEditPayslipDetails?: boolean; canViewPay?: boolean }>("/api/hrms/profile/me", dashboardFetcher, {
     revalidateOnFocus: false,
   });
   const profile = data?.profile;
@@ -108,7 +108,7 @@ export default function HrmsMyProfilePage() {
             </div>
           </aside>
         </div>}
-        {profile && data?.canEditPayslipDetails && <EditOwnPayslipDetails phone={profile.phone || ""} saved={data.payslipDetails}
+        {profile && data?.canEditPayslipDetails && <EditOwnPayslipDetails phone={profile.phone || ""} saved={data.payslipDetails} pending={data.pendingPayslipDetails}
           onSaved={async () => {
             await Promise.all([mutate(), refresh(key => typeof key === "string" && key.startsWith(`/api/salary-structures/${profile.id}?`))]);
           }} />}

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getAuthAccess } from "@/lib/rbac";
+import { writeAuditLog } from "@/lib/auditLog";
 import { listEmployees } from "@/lib/hrms/employeeDirectory";
 import { toCsv } from "@/lib/hrms/csv";
 
@@ -23,7 +24,7 @@ export async function GET(request: Request) {
   const q = url.searchParams.get("q") || "";
   const department = url.searchParams.get("department") || "";
   const status = url.searchParams.get("status") || "";
-  const rows = await listEmployees({ actorUserId: access.user_id, role: access.role, q, department, status });
+  const rows = await listEmployees({ actorUserId: access.user_id, role: access.role, permissions: access.permissions, q, department, status });
 
   const csv = toCsv(
     rows.map((row: any) => ({
@@ -42,11 +43,19 @@ export async function GET(request: Request) {
     })),
   );
 
+  await writeAuditLog({
+    actorUserId: access.user_id,
+    action: "hrms.employees.csv_exported",
+    metadata: { row_count: rows.length, q, department, status },
+  });
+
   return new NextResponse(csv, {
     status: 200,
     headers: {
       "Content-Type": "text/csv; charset=utf-8",
       "Content-Disposition": "attachment; filename=\"employees.csv\"",
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
     },
   });
 }

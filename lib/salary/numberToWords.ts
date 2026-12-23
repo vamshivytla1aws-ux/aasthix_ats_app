@@ -58,11 +58,15 @@ function integerToIndianWords(n: number) {
 }
 
 export function amountToRupeesWords(amount: number) {
-  const rounded = Math.max(0, Number.isFinite(amount) ? amount : 0);
-  const rupees = Math.floor(rounded);
-  const paise = Math.round((rounded - rupees) * 100);
+  const numeric = Number.isFinite(amount) ? amount : 0;
+  const isNegative = numeric < 0;
+  const rounded = Math.round(Math.abs(numeric) * 100) / 100;
+  const totalPaise = Math.round(rounded * 100);
+  const rupees = Math.floor(totalPaise / 100);
+  const paise = totalPaise % 100;
   const rupeeWords = integerToIndianWords(rupees);
-  if (paise <= 0) return `${rupeeWords} Rupees Only`;
-  return `${rupeeWords} Rupees and ${twoDigits(paise)} Paise Only`;
+  const prefix = isNegative ? "Minus " : "";
+  if (paise <= 0) return `${prefix}${rupeeWords} Rupees Only`;
+  return `${prefix}${rupeeWords} Rupees and ${twoDigits(paise)} Paise Only`;
 }
 

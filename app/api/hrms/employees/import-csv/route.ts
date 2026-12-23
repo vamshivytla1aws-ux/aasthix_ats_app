@@ -30,10 +30,12 @@ export async function POST(request: Request) {
   if (!form) return NextResponse.json({ error: "Invalid form data." }, { status: 400 });
   const file = form.get("file");
   if (!(file instanceof File)) return NextResponse.json({ error: "CSV file is required." }, { status: 400 });
+  if (file.size > 2 * 1024 * 1024) return NextResponse.json({ error: "CSV file must be 2 MB or smaller." }, { status: 400 });
 
   const csvText = await file.text();
   const rows = parseCsv(csvText);
   if (rows.length <= 1) return NextResponse.json({ error: "CSV must contain headers and at least one row." }, { status: 400 });
+  if (rows.length - 1 > 500) return NextResponse.json({ error: "CSV import supports up to 500 rows per batch." }, { status: 400 });
   const header = rows[0];
 
   const headerIndex = new Map<string, number>();
@@ -66,7 +68,7 @@ export async function POST(request: Request) {
       designation: row.designation || null,
       employmentType: row.employmentType || null,
       joiningDate: row.joiningDate || null,
-      reportingManagerUserId: row.reportingManagerUserId ? Number(row.reportingManagerUserId) : null,
+      reportingManagerUserId: row.reportingManagerUserId && /^\d+$/.test(row.reportingManagerUserId) && Number(row.reportingManagerUserId) > 0 ? Number(row.reportingManagerUserId) : null,
       workLocation: row.workLocation || null,
       status: (row.status || "active") as "active" | "inactive" | "resigned",
       role: row.role || "employee",

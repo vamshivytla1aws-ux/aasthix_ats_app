@@ -187,6 +187,7 @@ export function normalizeEmployeeStatus(value: string): EmployeeStatus {
 export async function listEmployees(params: {
   actorUserId: number;
   role: string;
+  permissions?: Record<string, boolean>;
   q?: string;
   department?: string;
   status?: string;
@@ -209,15 +210,21 @@ export async function listEmployees(params: {
     const values: Array<string | number> = [];
     let idx = 1;
 
-    if (isHrmsSelfOnly(params.role)) {
-      where.push(`u.id = $${idx++}`);
-      values.push(params.actorUserId);
-    } else if (params.role === "hiring_manager" || params.role === "manager") {
-      if (caps.reporting_manager_user_id) {
-        where.push(`u.reporting_manager_user_id = $${idx++}`);
+    const hasAll =
+      params.role === "admin" ||
+      params.role === "workspace_owner" ||
+      (params.permissions ? params.permissions["employee_directory.view_all"] === true : !isHrmsSelfOnly(params.role) && params.role !== "hiring_manager" && params.role !== "manager");
+    const hasTeam = params.permissions
+      ? params.permissions["employee_directory.view_team"] === true
+      : params.role === "hiring_manager" || params.role === "manager";
+    if (!hasAll) {
+      if (hasTeam && caps.reporting_manager_user_id) {
+        where.push(`(u.reporting_manager_user_id = ${idx} OR u.id = ${idx})`);
         values.push(params.actorUserId);
+        idx += 1;
       } else {
-        where.push("1 = 0");
+        where.push(`u.id = ${idx++}`);
+        values.push(params.actorUserId);
       }
     }
 
@@ -512,10 +519,14 @@ export async function importEmployees(rows: EmployeeDirectoryInput[], actorUserI
 
       let finalCode = row.employeeIdCode?.trim() || "";
       if (caps.employee_code && !finalCode) {
+        await client.query("SAVEPOINT sp_emp_code_seq");
         try {
           const seqRes = await client.query("SELECT nextval('employee_code_seq') as n");
           finalCode = `EMP-${seqRes.rows[0].n}`;
-        } catch (e) {
+          await client.query("RELEASE SAVEPOINT sp_emp_code_seq");
+        } catch {
+          await client.query("ROLLBACK TO SAVEPOINT sp_emp_code_seq");
+          await client.query("RELEASE SAVEPOINT sp_emp_code_seq");
           finalCode = "";
         }
       }
@@ -706,6 +717,21 @@ export async function updateEmployee(id: number, input: EmployeeDirectoryInput, 
       const error = new Error("An employee cannot be their own reporting manager.");
       (error as Error & { code: string }).code = "INVALID_REPORTING_MANAGER";
       throw error;
+    }
+    if (managerId && caps.reporting_manager_user_id) {
+      const seen = new Set<number>([id]);
+      let cursor: number | null = managerId;
+      for (let hop = 0; hop < 50 && cursor != null; hop++) {
+        if (seen.has(cursor)) {
+          const error = new Error("Reporting manager assignment would create a cycle.");
+          (error as Error & { code: string }).code = "INVALID_REPORTING_MANAGER";
+          throw error;
+        }
+        seen.add(cursor);
+        const upRes = await query("SELECT reporting_manager_user_id FROM users WHERE id = $1 LIMIT 1", [cursor]);
+        const nextVal = upRes.rows[0]?.reporting_manager_user_id;
+        cursor = nextVal ? Number(nextVal) : null;
+      }
     }
     const setClauses = ["full_name = $2", "email = $3"];
     const vals: Array<string | number | null> = [id, input.fullName.trim(), input.email.trim().toLowerCase()];

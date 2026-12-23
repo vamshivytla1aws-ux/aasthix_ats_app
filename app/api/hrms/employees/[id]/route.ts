@@ -25,7 +25,20 @@ export async function PATCH(request: Request, context: { params: { id: string } 
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return NextResponse.json({ error: "A valid email is required." }, { status: 400 });
     const status = text("status", current.employment_status || "active"), role = text("role", current.role || "employee").toLowerCase();
     if (!["active", "inactive", "resigned"].includes(status)) return NextResponse.json({ error: "Invalid employment status." }, { status: 400 });
-    if (role !== current.role && !["employee", "manager", "hiring_manager", "recruiter", "hr", "coordinator", "user"].includes(role)) return NextResponse.json({ error: "Use Access Control to change administrator roles." }, { status: 400 });
+    if (role !== current.role) {
+      if (id === auth.access.user_id) return NextResponse.json({ error: "You cannot change your own role." }, { status: 403 });
+      const privilegedTargets = new Set(["admin", "workspace_owner", "hr", "coordinator"]);
+      if (
+        (privilegedTargets.has(role) || privilegedTargets.has(String(current.role || "").toLowerCase())) &&
+        !auth.access.permissions["access_control.manage"] &&
+        auth.access.role !== "workspace_owner"
+      ) {
+        return NextResponse.json({ error: "Use Access Control to assign or change privileged roles." }, { status: 403 });
+      }
+      if (!["employee", "manager", "hiring_manager", "recruiter", "hr", "coordinator", "user"].includes(role)) {
+        return NextResponse.json({ error: "Use Access Control to change administrator roles." }, { status: 400 });
+      }
+    }
     if (id === auth.access.user_id && status !== "active") return NextResponse.json({ error: "You cannot deactivate your own account." }, { status: 409 });
     const joiningDate = text("joiningDate", current.joining_date);
     if (joiningDate) {
@@ -56,12 +69,13 @@ export async function PATCH(request: Request, context: { params: { id: string } 
     });
   } catch (error) {
     const code = typeof error === "object" && error && "code" in error ? String((error as { code?: unknown }).code || "") : "";
+    const isDuplicate = code === "23505";
     return NextResponse.json(
       {
-        operation_status: code === "MANAGER_NOT_FOUND" ? "blocked" : "error",
-        user_message: error instanceof Error ? error.message : "Failed to update employee.",
+        operation_status: code === "MANAGER_NOT_FOUND" || isDuplicate ? "blocked" : "error",
+        user_message: isDuplicate ? "Another employee already uses this email or employee ID." : error instanceof Error ? error.message : "Failed to update employee.",
       },
-      { status: code === "EMPLOYEE_SCHEMA_OUTDATED" ? 503 : ["MANAGER_NOT_FOUND", "INVALID_REPORTING_MANAGER"].includes(code) ? 400 : 500 },
+      { status: code === "EMPLOYEE_SCHEMA_OUTDATED" ? 503 : isDuplicate ? 409 : ["MANAGER_NOT_FOUND", "INVALID_REPORTING_MANAGER"].includes(code) ? 400 : 500 },
     );
   }
 }
@@ -78,6 +92,16 @@ export async function DELETE(_request: Request, context: { params: { id: string 
     const current = await getEmployeeSelfProfile(id);
     if (!current) return NextResponse.json({ error: "Employee not found." }, { status: 404 });
     if (["admin", "workspace_owner"].includes(String(current.role)) && !["admin", "workspace_owner"].includes(auth.access.role)) return NextResponse.json({ error: "This account must be managed by an administrator." }, { status: 403 });
+    const reportsRes = await (await import("@/lib/db")).query(
+      `SELECT COUNT(*)::int AS c FROM users WHERE reporting_manager_user_id = $1 AND COALESCE(employment_status, 'active') = 'active' AND COALESCE(is_active, TRUE) = TRUE`,
+      [id],
+    );
+    if (Number(reportsRes.rows[0]?.c || 0) > 0) {
+      return NextResponse.json(
+        { operation_status: "blocked", user_message: "Reassign active direct reports before deactivating this employee." },
+        { status: 409 },
+      );
+    }
     await deactivateEmployee(id, auth.access.user_id);
     return NextResponse.json({
       operation_status: "success",

@@ -188,12 +188,18 @@ export async function decideCorrectionRequest(input: {
           decided_by_user_id = $4,
           decided_at = NOW(),
           updated_at = NOW()
-        WHERE id = $1
+        WHERE id = $1 AND status = 'pending'
         RETURNING user_id, attendance_date::text AS attendance_date, requested_check_in, requested_check_out
       `,
       [input.id, input.decision, input.decisionNote || null, input.decidedByUserId],
     );
-    if (input.decision === "approved" && updatedRes.rowCount && updatedRes.rows[0]) {
+    if (!updatedRes.rowCount) {
+      await client.query("ROLLBACK");
+      const err = new Error("Correction request is already decided.");
+      (err as Error & { code?: string }).code = "CORRECTION_ALREADY_DECIDED";
+      throw err;
+    }
+    if (input.decision === "approved" && updatedRes.rows[0]) {
       const row = updatedRes.rows[0] as {
         user_id: number;
         attendance_date: string;

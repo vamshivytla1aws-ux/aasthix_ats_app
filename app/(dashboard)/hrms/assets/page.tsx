@@ -73,12 +73,29 @@ export default function AssetsPage() {
   }
 
   async function updateAsset(id: number, payload: Record<string, unknown>) {
-    await apiFetchJson("/api/hrms/assets", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id, ...payload }),
-    });
-    await mutate();
+    setMsg(null);
+    try {
+      await apiFetchJson("/api/hrms/assets", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, ...payload }),
+      });
+      setMsg("Asset updated.");
+      await mutate();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Could not update asset.");
+    }
+  }
+
+  async function removeAsset(id: number) {
+    setMsg(null);
+    try {
+      await apiFetchJson(`/api/hrms/assets?id=${id}`, { method: "DELETE" });
+      setMsg("Asset deleted.");
+      await mutate();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Could not delete asset.");
+    }
   }
 
   const assets = data?.assets || [];
@@ -192,10 +209,7 @@ export default function AssetsPage() {
                             <button
                               type="button"
                               aria-label={`Delete ${asset.asset_tag}`}
-                              onClick={async () => {
-                                await apiFetchJson(`/api/hrms/assets?id=${asset.id}`, { method: "DELETE" });
-                                await mutate();
-                              }}
+                              onClick={() => void removeAsset(asset.id)}
                               className="text-slate-400 hover:text-rose-600"
                             >
                               <Trash2 className="h-3.5 w-3.5" />

@@ -12,8 +12,8 @@ import { UI } from "@/lib/ui";
 type OrgNode = {
   id: number;
   full_name: string;
-  email: string;
-  role: string;
+  email?: string;
+  role?: string;
   department: string | null;
   designation: string | null;
   employment_status: string;
@@ -26,12 +26,28 @@ function buildTree(nodes: OrgNode[]): TreeNode[] {
   const map = new Map<number, TreeNode>();
   for (const n of nodes) map.set(Number(n.id), { ...n, id: Number(n.id), children: [] });
   const roots: TreeNode[] = [];
+  const hasParent = new Set<number>();
   for (const node of map.values()) {
     const managerId = node.reporting_manager_user_id ? Number(node.reporting_manager_user_id) : null;
     if (managerId && managerId !== node.id && map.has(managerId)) {
       map.get(managerId)!.children.push(node);
+      hasParent.add(node.id);
     } else {
       roots.push(node);
+    }
+  }
+  // Ensure cyclic manager pairs are still rendered as roots instead of vanishing.
+  const visited = new Set<number>();
+  const walk = (n: TreeNode) => {
+    if (visited.has(n.id)) return;
+    visited.add(n.id);
+    for (const c of n.children) walk(c);
+  };
+  for (const r of roots) walk(r);
+  for (const node of map.values()) {
+    if (!visited.has(node.id) && hasParent.has(node.id)) {
+      roots.push(node);
+      walk(node);
     }
   }
   return roots;
@@ -93,7 +109,7 @@ function OrgBranch({
             ) : null}
           </div>
           <div className="mt-0.5 text-xs text-slate-500">
-            {node.email}
+            {node.email ? node.email : "Direct team structure"}
             {hasChildren ? ` · ${node.children.length} direct report${node.children.length === 1 ? "" : "s"}` : ""}
           </div>
         </div>
@@ -142,7 +158,7 @@ export default function OrgChartPage() {
       if (!q) return true;
       return (
         n.full_name.toLowerCase().includes(q) ||
-        n.email.toLowerCase().includes(q) ||
+        (n.email || "").toLowerCase().includes(q) ||
         (n.designation || "").toLowerCase().includes(q) ||
         (n.department || "").toLowerCase().includes(q)
       );

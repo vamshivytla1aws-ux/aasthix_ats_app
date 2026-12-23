@@ -66,16 +66,16 @@ export async function PATCH(request: Request, { params }: { params: { employeeId
     const originalDate = new Date(existing.effective_from);
     const run = await getPayrollRunByMonthYear(dt.getUTCMonth() + 1, dt.getUTCFullYear());
     const originalRun = targetDate === existing.effective_from ? run : await getPayrollRunByMonthYear(originalDate.getUTCMonth() + 1, originalDate.getUTCFullYear());
-    if (run?.status === "locked" || originalRun?.status === "locked") {
+    if (run?.status === "locked" || run?.status === "approved" || originalRun?.status === "locked" || originalRun?.status === "approved") {
       await writeAuditLog({
         actorUserId: auth.access.user_id,
         action: "hrms.ctc.update_blocked_locked_month",
-        metadata: { salary_structure_id: versionId, month: dt.getMonth() + 1, year: dt.getFullYear() },
+        metadata: { salary_structure_id: versionId, month: dt.getUTCMonth() + 1, year: dt.getUTCFullYear() },
       });
       return NextResponse.json(
         {
           operation_status: "blocked",
-          user_message: "Payroll month is locked. CTC edit is blocked.",
+          user_message: "Payroll month is approved or locked. CTC edit is blocked.",
           hint: "Unlock payroll month from Payroll Control to edit this period.",
         },
         { status: 409 },

@@ -21,6 +21,11 @@ export async function POST(request: Request) {
     .filter((item) => item?.status === "valid" && item.normalized)
     .map((item) => item.normalized as EmployeeDirectoryInput);
 
+  const canAssignPrivileged = Boolean(auth.access.permissions["access_control.manage"]) || auth.access.role === "workspace_owner";
+  if (!canAssignPrivileged && rows.some((row) => ["admin", "workspace_owner", "hr", "coordinator"].includes(String(row.role || "").trim().toLowerCase()))) {
+    return NextResponse.json({ operation_status: "blocked", error: "Use Access Control to assign privileged roles via import." }, { status: 403 });
+  }
+
   if (rows.length === 0) {
     return NextResponse.json(
       {

@@ -27,6 +27,14 @@ export async function GET(request: Request) {
   }
 
   try {
+    const runRes = await query(`SELECT status FROM payroll_runs WHERE month = $1 AND year = $2 LIMIT 1`, [month, year]);
+    const runStatus = String(runRes.rows[0]?.status || "draft");
+    if (runStatus !== "approved" && runStatus !== "locked") {
+      return NextResponse.json(
+        { error: `NEFT/RTGS export requires an approved or locked payroll run (current status: ${runStatus}).` },
+        { status: 409 },
+      );
+    }
     const res = await query(
       `
       SELECT

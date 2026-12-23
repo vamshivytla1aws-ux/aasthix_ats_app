@@ -13,6 +13,7 @@ import { UI } from "@/lib/ui";
 
 type ClaimRow = {
   id: number;
+  employee_id: number;
   employee_name: string;
   kind: "reimbursement" | "arrear" | "loan";
   category: string;
@@ -24,7 +25,11 @@ type ClaimRow = {
 };
 
 export default function ReimbursementsPage() {
-  const { data, error, isLoading, mutate } = useSWR<{ claims: ClaimRow[]; can_approve: boolean }>(
+  const { data, error, isLoading, mutate } = useSWR<{
+    claims: ClaimRow[];
+    can_approve: boolean;
+    current_user_id?: number;
+  }>(
     "/api/hrms/reimbursements",
     dashboardFetcher,
     { revalidateOnFocus: false },
@@ -66,16 +71,34 @@ export default function ReimbursementsPage() {
   }
 
   async function decide(id: number, status: "approved" | "rejected" | "paid") {
-    await apiFetchJson("/api/hrms/reimbursements", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id, status }),
-    });
-    await mutate();
+    setMsg(null);
+    try {
+      await apiFetchJson("/api/hrms/reimbursements", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, status }),
+      });
+      setMsg(`Claim marked ${status}.`);
+      await mutate();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Could not update claim.");
+    }
+  }
+
+  async function removeClaim(id: number) {
+    setMsg(null);
+    try {
+      await apiFetchJson(`/api/hrms/reimbursements?id=${id}`, { method: "DELETE" });
+      setMsg("Claim deleted.");
+      await mutate();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Could not delete claim.");
+    }
   }
 
   const claims = data?.claims || [];
   const canApprove = Boolean(data?.can_approve);
+  const currentUserId = Number(data?.current_user_id || 0);
 
   return (
     <AccessGate permissionKey="leave.view_self">
@@ -109,19 +132,20 @@ export default function ReimbursementsPage() {
               <input type="date" value={incurredDate} onChange={(e) => setIncurredDate(e.target.value)} className={UI.input + " text-xs"} />
             </div>
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-              {kind === "loan" ? (
-                <input
-                  type="number"
-                  min={1}
-                  max={60}
-                  value={repaymentMonths}
-                  onChange={(e) => setRepaymentMonths(e.target.value)}
-                  placeholder="Repayment months (e.g., 6)"
-                  className={UI.input + " w-52 text-xs"}
-                />
-              ) : (
-                <span className="text-xs text-indigo-700">{msg || ""}</span>
-              )}
+              <div className="flex flex-wrap items-center gap-3">
+                {kind === "loan" ? (
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={repaymentMonths}
+                    onChange={(e) => setRepaymentMonths(e.target.value)}
+                    placeholder="Repayment months (e.g., 6)"
+                    className={UI.input + " w-52 text-xs"}
+                  />
+                ) : null}
+                {msg ? <span role="status" className="text-xs text-indigo-700">{msg}</span> : null}
+              </div>
               <button type="submit" className={UI.primaryButton + " py-2 text-xs"}>Submit</button>
             </div>
           </form>
@@ -164,23 +188,20 @@ export default function ReimbursementsPage() {
                       <td className="px-4 py-2.5"><StatusBadge status={claim.status} /></td>
                       <td className="px-4 py-2.5 text-right">
                         <div className="inline-flex items-center gap-2 text-xs">
-                          {canApprove && claim.status === "pending" ? (
+                          {canApprove && Number(claim.employee_id) !== currentUserId && claim.status === "pending" ? (
                             <>
                               <button type="button" onClick={() => void decide(claim.id, "approved")} className="font-medium text-emerald-700 hover:underline">Approve</button>
                               <button type="button" onClick={() => void decide(claim.id, "rejected")} className="font-medium text-rose-600 hover:underline">Reject</button>
                             </>
                           ) : null}
-                          {canApprove && claim.status === "approved" ? (
+                          {canApprove && Number(claim.employee_id) !== currentUserId && claim.status === "approved" ? (
                             <button type="button" onClick={() => void decide(claim.id, "paid")} className="font-medium text-indigo-700 hover:underline">Mark paid</button>
                           ) : null}
                           {claim.status === "pending" || (canApprove && claim.status === "rejected") ? (
                             <button
                               type="button"
                               aria-label="Delete claim"
-                              onClick={async () => {
-                                await apiFetchJson(`/api/hrms/reimbursements?id=${claim.id}`, { method: "DELETE" });
-                                await mutate();
-                              }}
+                              onClick={() => void removeClaim(claim.id)}
                               className="text-slate-400 hover:text-rose-600"
                             >
                               <Trash2 className="h-3.5 w-3.5" />

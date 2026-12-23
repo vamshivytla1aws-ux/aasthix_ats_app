@@ -273,7 +273,7 @@ export function toCalcInputFromStructure(structure: any): SalaryCalcInput {
     lopDays: Number(structure.lop_days || 0),
     taxRegime: String(structure.tax_regime || "new_regime") as any,
     manualTdsAnnual: structure.manual_tds_annual == null ? null : Number(structure.manual_tds_annual),
-    professionalTaxMonthly: Number(structure.professional_tax_monthly || 200),
+    professionalTaxMonthly: structure.professional_tax_monthly == null ? 200 : Number(structure.professional_tax_monthly),
     pfEnabled: Boolean(structure.pf_enabled),
     employerPfIncludedInCtc: Boolean(structure.employer_pf_included_in_ctc),
     employeePfEnabled: Boolean(structure.employee_pf_enabled),

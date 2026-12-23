@@ -19,12 +19,20 @@ export async function GET(request: Request) {
   const auth = await requirePermission("payroll.run");
   if (!auth.ok)
     return NextResponse.json({ error: auth.error }, { status: auth.status });
+  const canReadSalaries =
+    auth.access.role === "admin" ||
+    auth.access.role === "workspace_owner" ||
+    auth.access.permissions["salary.view"] === true ||
+    auth.access.permissions["payroll.approve"] === true;
   const url = new URL(request.url);
   const employeeId = Number(url.searchParams.get("employeeId") || 0);
   const month = Number(url.searchParams.get("month") || 0);
   const year = Number(url.searchParams.get("year") || 0);
   const view = (url.searchParams.get("view") || "").toLowerCase();
   const format = (url.searchParams.get("format") || "").toLowerCase();
+  if ((view === "variance" || employeeId > 0 || (format === "csv" && month > 0 && year > 0)) && !canReadSalaries) {
+    return NextResponse.json({ error: "Forbidden: salary.view permission is required for payroll salary details." }, { status: 403 });
+  }
   if (view === "variance") {
     if (
       !Number.isInteger(month) ||
@@ -264,6 +272,9 @@ export async function PATCH(request: Request) {
       "PAYROLL_LOCKED",
       "MAKER_CHECKER_BLOCKED",
       "PAYROLL_NOT_APPROVED",
+      "PAYROLL_NOT_GENERATED",
+      "PAYROLL_EMPTY",
+      "PAYROLL_NOT_FOUND",
     ]);
     return NextResponse.json(
       {
