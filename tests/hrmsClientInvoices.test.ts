@@ -94,7 +94,7 @@ describe("HRMS admin-only Client Invoices", () => {
     expect(calc.igstAmountInr).toBe(33349.95);
     expect(calc.totalAmountInr).toBe(218627.47);
     expect(calc.amountInWords).toBe("INR Two Lakh Eighteen Thousand Six Hundred Twenty Seven and Forty Seven Paise Only");
-    expect(calc.taxInWords).toBe("INR Thirty Three Thousand Three Hundred Forty Nine and Ninety Five Paise Only");
+    expect(calc.taxInWords).toBe("INR Thirty Three Thousand Three Hundred Forty Nine and Ninety Five paise Only");
     expect(formatTallyDate("2026-10-15")).toBe("15-Oct-26");
   });
 

@@ -38,14 +38,14 @@ function integerToIndianWords(n: number) {
 }
 
 /** Formats amounts in Tally invoice words: "INR Two Lakh Eighteen Thousand ... and Forty Seven Paise Only" */
-export function formatInrInvoiceWords(amount: number) {
+export function formatInrInvoiceWords(amount: number, lowercasePaise = false) {
   const safe = Number.isFinite(amount) ? Math.max(0, amount) : 0;
   const totalPaise = Math.round(safe * 100);
   const rupees = Math.floor(totalPaise / 100);
   const paise = totalPaise % 100;
   const rWords = integerToIndianWords(rupees);
   if (paise <= 0) return `INR ${rWords} Only`;
-  return `INR ${rWords} and ${twoDigits(paise)} Paise Only`;
+  return `INR ${rWords} and ${twoDigits(paise)} ${lowercasePaise ? "paise" : "Paise"} Only`;
 }
 
 export function daysInBillingMonth(year: number, month: number) {
@@ -163,8 +163,8 @@ export function calculateClientInvoice(input: {
     gstRatePercent,
     igstAmountInr,
     totalAmountInr,
-    amountInWords: formatInrInvoiceWords(totalAmountInr),
-    taxInWords: formatInrInvoiceWords(igstAmountInr),
+    amountInWords: formatInrInvoiceWords(totalAmountInr, false),
+    taxInWords: formatInrInvoiceWords(igstAmountInr, true),
   };
 }
 
