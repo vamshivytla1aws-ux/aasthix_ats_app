@@ -392,7 +392,7 @@ class MainActivity : ComponentActivity() {
         javaScriptEnabled = true
         domStorageEnabled = true
         allowFileAccess = false
-        userAgentString += " AasthixAndroid/1.0.7"
+        userAgentString += " AasthixAndroid/1.0.9"
         mediaPlaybackRequiresUserGesture = false
         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         useWideViewPort = true

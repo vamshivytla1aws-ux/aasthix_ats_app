@@ -72,63 +72,72 @@ export function ReminderAlertBanner({
   onMutate: () => void;
 }) {
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   if (!alerts.length) return null;
 
-  async function act(reminderId: number, body: object, key: string) {
+  async function act(reminderId: number | string, body: object, key: string) {
     setBusyId(key);
+    setErrorMsg(null);
     try {
-      await apiFetchJson(`/api/chat/reminders/${reminderId}`, {
+      await apiFetchJson(`/api/chat/reminders/${Number(reminderId)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
       onMutate();
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : "Could not update reminder. Please retry.");
     } finally {
       setBusyId(null);
     }
   }
 
   return (
-    <div className="space-y-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5" role="alert" aria-live="polite">
+    <div className="shrink-0 max-h-[34vh] space-y-1.5 overflow-y-auto border-b border-amber-500/30 bg-amber-500/10 px-3 py-2" role="alert" aria-live="polite">
+      {errorMsg ? (
+        <div className="rounded-lg border border-red-500/40 bg-red-500/15 px-2.5 py-1 text-[11px] text-red-200">{errorMsg}</div>
+      ) : null}
       {alerts.slice(0, 3).map((alert) => {
+        const reminderId = Number(alert.reminder_id);
+        const deliveryId = Number(alert.delivery_id);
         const isOwner = Number(alert.user_id) === Number(currentUserId);
         return (
-          <div key={alert.delivery_id} className="flex flex-wrap items-center gap-2 text-xs text-[var(--chat-text)]">
+          <div key={deliveryId} className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-[var(--chat-text)]">
             <Bell className="h-4 w-4 shrink-0 text-amber-400" aria-hidden />
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 basis-[180px] leading-snug">
               <span className="font-semibold text-amber-300">{stageText(alert.stage)}</span>
               {" · "}
               <span className="font-medium">{alert.title}</span>
               {" · "}
               <span className="text-[var(--chat-muted)]">{fmtIst(alert.due_at)}</span>
-              {alert.notes ? <span className="ml-1.5 text-[var(--chat-muted)]">({alert.notes})</span> : null}
+              {alert.notes ? <span className="ml-1 text-[var(--chat-muted)]">({alert.notes})</span> : null}
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
                 disabled={busyId !== null}
-                onClick={() => void act(alert.reminder_id, { action: "snooze", deliveryId: alert.delivery_id, minutes: 10 }, `s-${alert.delivery_id}`)}
-                className="rounded-lg border border-[var(--chat-border)] px-2 py-1 text-[11px] hover:border-[var(--chat-primary)] disabled:opacity-50"
+                onClick={() => void act(reminderId, { action: "snooze", deliveryId, minutes: 10 }, `s-${deliveryId}`)}
+                className="min-h-[30px] rounded-lg border border-[var(--chat-border)] px-2 py-1 text-[11px] hover:border-[var(--chat-primary)] disabled:opacity-50"
               >
-                Snooze 10m
+                {busyId === `s-${deliveryId}` ? "…" : "Snooze 10m"}
               </button>
               <button
                 type="button"
                 disabled={busyId !== null}
-                onClick={() => void act(alert.reminder_id, { action: "dismiss_alert", deliveryId: alert.delivery_id }, `d-${alert.delivery_id}`)}
-                className="rounded-lg bg-[var(--chat-primary)] px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-50"
+                onClick={() => void act(reminderId, { action: "dismiss_alert", deliveryId }, `d-${deliveryId}`)}
+                className="min-h-[30px] rounded-lg bg-[var(--chat-primary)] px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-50"
               >
-                Dismiss
+                {busyId === `d-${deliveryId}` ? "…" : "Dismiss"}
               </button>
               {isOwner ? (
                 <button
                   type="button"
                   disabled={busyId !== null}
-                  onClick={() => void act(alert.reminder_id, { action: "dismiss_all" }, `a-${alert.delivery_id}`)}
-                  className="rounded-lg border border-[var(--chat-border)] px-2 py-1 text-[11px] text-[var(--chat-muted)] hover:text-[var(--chat-text)] disabled:opacity-50"
+                  onClick={() => void act(reminderId, { action: "dismiss_all" }, `a-${deliveryId}`)}
+                  className="min-h-[30px] rounded-lg border border-[var(--chat-border)] px-2 py-1 text-[11px] text-[var(--chat-muted)] hover:text-[var(--chat-text)] disabled:opacity-50"
                   title="Stop all remaining reminders for this meeting"
                 >
-                  Dismiss all
+                  {busyId === `a-${deliveryId}` ? "…" : "Dismiss all"}
                 </button>
               ) : null}
             </div>
@@ -211,17 +220,27 @@ export default function RemindersPanel({
   }
 
   async function dismissAll(id: number) {
-    await apiFetchJson(`/api/chat/reminders/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "dismiss_all" }),
-    });
-    onMutate();
+    setErr("");
+    try {
+      await apiFetchJson(`/api/chat/reminders/${Number(id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "dismiss_all" }),
+      });
+      onMutate();
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : "Could not dismiss reminder.");
+    }
   }
 
   async function remove(id: number) {
-    await apiFetchJson(`/api/chat/reminders/${id}`, { method: "DELETE" });
-    onMutate();
+    setErr("");
+    try {
+      await apiFetchJson(`/api/chat/reminders/${Number(id)}`, { method: "DELETE" });
+      onMutate();
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : "Could not delete reminder.");
+    }
   }
 
   return (

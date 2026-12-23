@@ -159,7 +159,9 @@
   transition: background 150ms ease, border-color 150ms ease, transform 150ms ease;
 }
 
-.conversationRow:hover { background: rgb(255 255 255 / 0.68); border-color: rgb(199 208 202 / 0.72); }
+@media (hover: hover) and (pointer: fine) {
+  .conversationRow:hover { background: rgb(255 255 255 / 0.68); border-color: rgb(199 208 202 / 0.72); }
+}
 .conversationRow:active { transform: scale(0.992); }
 .conversationUnread {
   background: rgb(11 110 105 / 0.08);
@@ -212,6 +214,7 @@
 
 .timeline {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   overflow-anchor: auto;
   background:

@@ -18,7 +18,7 @@ const createSchema = z.object({
   title: z.string().trim().min(2).max(160),
   notes: z.string().trim().max(500).optional().nullable(),
   dueAt: z.string().datetime(),
-  conversationId: z.number().int().positive().safe().optional().nullable(),
+  conversationId: z.coerce.number().int().positive().safe().optional().nullable(),
   postToChat: z.boolean().optional().default(false),
   morningHour: z.number().int().min(0).max(23).optional().default(9),
   notifyMorning: z.boolean().optional().default(true),

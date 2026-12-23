@@ -732,7 +732,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
   const activeReminderAlerts = useMemo(() => remindersData?.activeAlerts ?? [], [remindersData?.activeAlerts]);
   const seenReminderDeliveryRef = useRef<Set<number> | null>(null);
   const handleReminderEvent = useCallback(() => { void mutateReminders(); }, [mutateReminders]);
-  const { data: botAvailability } = useSWR<{ available: boolean }>(
+  const { data: botAvailability, mutate: mutateBotAvailability } = useSWR<{ available: boolean }>(
     `${recruitmentEndpoint}?view=availability`,
     url => apiFetchJson(url, { redirectOnUnauthorized: false }),
     { shouldRetryOnError: false, revalidateOnFocus: false },
@@ -759,6 +759,10 @@ function ChatContent({ standalone }: { standalone: boolean }) {
   const [chatTheme, setChatTheme] = useState<"dark" | "light">("dark");
   const [ringVolume, setRingVolume] = useState(0.85);
   const sidebarSearchRef = useRef<HTMLInputElement | null>(null);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const pullStartYRef = useRef<number | null>(null);
+  const [pullDistance, setPullDistance] = useState(0);
+  const [pullRefreshing, setPullRefreshing] = useState(false);
   const workspaceBackRef = useRef<(() => boolean) | null>(null);
   const pushedHistoryConvRef = useRef(false);
   const globalUnreadSnapshotRef = useRef<Map<number, { unread: number; lastMessageId: number }>>(new Map());
@@ -1004,6 +1008,10 @@ function ChatContent({ standalone }: { standalone: boolean }) {
       setShowComposeMenu(false);
       setShowAndroidMenu(false);
       setBotOpen(false);
+      setRemindersOpen(false);
+      if (typeof document !== "undefined" && typeof window !== "undefined" && !window.matchMedia("(min-width: 768px)").matches) {
+        (document.activeElement as HTMLElement | null)?.blur?.();
+      }
       setActiveConvId(convId);
       const target = conversations.find((c) => c.id === convId);
       if ((target?.unread_count ?? 0) > 0) {
@@ -1033,6 +1041,9 @@ function ChatContent({ standalone }: { standalone: boolean }) {
     setRemindersOpen(false);
     setShowAndroidMenu(false);
     setActiveConvId(null);
+    if (typeof document !== "undefined" && typeof window !== "undefined" && !window.matchMedia("(min-width: 768px)").matches) {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    }
     if (pushedHistoryConvRef.current && typeof window !== "undefined") {
       pushedHistoryConvRef.current = false;
       try {
@@ -1252,7 +1263,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
             "flex flex-col",
           ].join(" ")}
         >
-          <div className={CHAT_UI_V2_ENABLED ? styles.sidebarHeader : "border-b border-slate-700 px-4 py-3"}>
+          <div className={[CHAT_UI_V2_ENABLED ? styles.sidebarHeader : "border-b border-slate-700 px-4 py-3", "shrink-0"].join(" ")}>
             <div className="flex items-center gap-2.5">
               <span className="grid h-9 w-9 place-items-center rounded-xl bg-[var(--chat-surface-teal)] text-[var(--chat-primary)]">
                 <MessageSquare className="h-[18px] w-[18px]" />
@@ -1401,7 +1412,70 @@ function ChatContent({ standalone }: { standalone: boolean }) {
               </div>
             ) : null}
           </div>
-          <div className="chat-scrollbar flex-1 overflow-y-auto">
+          <div
+            ref={listScrollRef}
+            className="chat-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-y-contain"
+            onTouchStart={(e) => {
+              if (pullRefreshing) return;
+              const el = listScrollRef.current;
+              if (el && el.scrollTop <= 1) {
+                pullStartYRef.current = e.touches[0]?.clientY ?? null;
+              } else {
+                pullStartYRef.current = null;
+              }
+            }}
+            onTouchMove={(e) => {
+              const startY = pullStartYRef.current;
+              if (startY == null || pullRefreshing) return;
+              const el = listScrollRef.current;
+              if (!el || el.scrollTop > 1) {
+                pullStartYRef.current = null;
+                if (pullDistance !== 0) setPullDistance(0);
+                return;
+              }
+              const dy = (e.touches[0]?.clientY ?? startY) - startY;
+              if (dy > 0) {
+                setPullDistance(Math.min(76, dy * 0.55));
+              } else if (pullDistance !== 0) {
+                setPullDistance(0);
+              }
+            }}
+            onTouchEnd={() => {
+              const shouldRefresh = pullDistance >= 54 && !pullRefreshing;
+              pullStartYRef.current = null;
+              if (!shouldRefresh) {
+                setPullDistance(0);
+                return;
+              }
+              setPullRefreshing(true);
+              setPullDistance(48);
+              void Promise.allSettled([
+                mutateConvs(),
+                mutateReminders(),
+                mutateBotAvailability(),
+              ]).finally(() => {
+                window.setTimeout(() => {
+                  setPullRefreshing(false);
+                  setPullDistance(0);
+                }, 320);
+              });
+            }}
+            onTouchCancel={() => {
+              pullStartYRef.current = null;
+              if (!pullRefreshing) setPullDistance(0);
+            }}
+          >
+            {pullDistance > 0 || pullRefreshing ? (
+              <div
+                role="status"
+                aria-live="polite"
+                style={{ height: pullDistance }}
+                className="flex items-center justify-center gap-2 overflow-hidden text-xs font-medium text-[var(--chat-muted)] transition-[height] duration-150"
+              >
+                <RefreshCw className={`h-4 w-4 text-[var(--chat-primary)] ${pullRefreshing ? "animate-spin" : ""}`} style={pullRefreshing ? undefined : { transform: `rotate(${Math.min(270, pullDistance * 4)}deg)` }} />
+                <span>{pullRefreshing ? "Refreshing…" : pullDistance >= 54 ? "Release to refresh" : "Pull to refresh"}</span>
+              </div>
+            ) : null}
             {threadInbox.length > 0 ? (
               <div className="border-b border-[var(--chat-border)] px-3 py-2">
                 <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--chat-muted)]">Thread inbox</p>
@@ -1548,7 +1622,7 @@ function ChatContent({ standalone }: { standalone: boolean }) {
           className={[
             CHAT_UI_V2_ENABLED ? styles.workspace : "min-w-0 flex-1 bg-[radial-gradient(circle_at_20%_0%,#10193a_0%,#0b1126_35%,#080d1d_100%)]",
             (activeConversation || botOpen || remindersOpen) ? styles.workspaceOpenMobile : "",
-            "flex flex-col",
+            "flex min-h-0 flex-col overflow-hidden",
           ].join(" ")}
         >
           {!remindersOpen && activeReminderAlerts.length > 0 && currentUserId != null ? (
@@ -1719,7 +1793,7 @@ function ConversationRow({
       <button
         type="button"
         onClick={(event) => { event.stopPropagation(); onToggleFavorite(); }}
-        className={`absolute right-2 top-2 grid h-7 w-7 place-items-center rounded-lg transition ${isFavorite ? "text-amber-500" : "text-[var(--chat-soft)] opacity-0 hover:bg-white/10 group-hover/conv:opacity-100 focus:opacity-100"}`}
+        className={`absolute right-2 top-2 grid h-7 w-7 place-items-center rounded-lg transition ${isFavorite ? "text-amber-500" : "text-[var(--chat-soft)] opacity-0 hover:bg-white/10 [@media(hover:hover)_and_(pointer:fine)]:group-hover/conv:opacity-100 focus-visible:opacity-100"}`}
         aria-label={isFavorite ? `Remove ${label} from favorites` : `Add ${label} to favorites`}
         title={isFavorite ? "Remove from favorites" : "Add to favorites"}
       >
@@ -4590,7 +4664,7 @@ function ChatWorkspace({
 
   return (
     <div
-      className="relative flex w-full min-w-0"
+      className="relative flex min-h-0 w-full min-w-0 flex-1 overflow-hidden"
       onDragEnter={(e) => {
         e.preventDefault();
         setDragOver(true);
@@ -4605,7 +4679,7 @@ function ChatWorkspace({
       }}
       onDrop={onDropZone}
     >
-      <section className="flex min-w-0 flex-1 flex-col">
+      <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <header className={CHAT_UI_V2_ENABLED ? styles.workspaceHeader : "border-b border-[#2b3346] bg-[#10172b]/95 px-5 py-3 backdrop-blur"}>
           <div className="flex items-center gap-2">
             <button

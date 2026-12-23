@@ -9,9 +9,9 @@ export const dynamic = "force-dynamic";
 const noCache = { "Cache-Control": "private, no-store" };
 
 const patchSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("dismiss_alert"), deliveryId: z.number().int().positive().safe() }),
+  z.object({ action: z.literal("dismiss_alert"), deliveryId: z.coerce.number().int().positive().safe() }),
   z.object({ action: z.literal("dismiss_all") }),
-  z.object({ action: z.literal("snooze"), deliveryId: z.number().int().positive().safe(), minutes: z.number().int().min(1).max(120).default(10) }),
+  z.object({ action: z.literal("snooze"), deliveryId: z.coerce.number().int().positive().safe(), minutes: z.coerce.number().int().min(1).max(120).default(10) }),
   z.object({
     action: z.literal("update"),
     title: z.string().trim().min(2).max(160).optional(),
