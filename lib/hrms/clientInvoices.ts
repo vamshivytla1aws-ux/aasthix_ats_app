@@ -272,7 +272,7 @@ export async function listInvoiceProfiles(reveal = false) {
 
 export async function suggestNextInvoiceNumber(): Promise<string> {
   const res = await query(`SELECT invoice_number FROM hrms_client_invoices`, []);
-  let maxNum = 3; // Sample attached invoice was B2B/03 -> start auto sequence at B2B/04
+  let maxNum = 6; // Invoices up to B2B/06 have already been sent -> start auto sequence at B2B/07
   for (const row of res.rows as Array<{ invoice_number?: string }>) {
     const m = /^B2B\/(\d+)$/i.exec(String(row.invoice_number || "").trim());
     if (m) {
@@ -357,7 +357,7 @@ export async function generateClientInvoiceRecord(input: {
     let invoiceNumber = String(input.invoiceNumber || "").trim();
     if (!invoiceNumber) {
       const existingNums = await client.query(`SELECT invoice_number FROM hrms_client_invoices`, []);
-      let maxNum = 3;
+      let maxNum = 6;
       for (const row of existingNums.rows as Array<{ invoice_number?: string }>) {
         const m = /^B2B\/(\d+)$/i.exec(String(row.invoice_number || "").trim());
         if (m && Number(m[1]) > maxNum) maxNum = Number(m[1]);

@@ -64,7 +64,7 @@ export async function POST(request: Request) {
        ) VALUES (
          $1, $2, NULLIF($3, '')::date, $4, $5, $6,
          COALESCE($7, 'AASTHIX TALENT PRIVATE LIMITED'),
-         COALESCE($8::jsonb, '["1st Floor, Unit No.114, Manjeera Trinity Corporate, 3rd phase KPHB","Beside lulu hyper market, Kukatpally, Hyderabad, Medchal Malkajgiri,","Telangana, 500072"]'::jsonb),
+         COALESCE($8::jsonb, '["1st Floor, Unit No.114, Manjeera Trinity Corporate, 3rd phase","KPHB, Beside lulu hyper market, Kukatpally, Hyderabad,","Medchal Malkajgiri, Telangana, 500072"]'::jsonb),
          COALESCE($9, '36ABBCA5373P1Z7'), COALESCE($10, 'Telangana'), COALESCE($11, '36'),
          COALESCE($12, 'QUAZYNIX TECH PRIVATE LIMITED'),
          COALESCE($13::jsonb, '["471, 3rd Stage, 3rd Block, Basaveshwara Nagar,","Bengaluru, Karnataka, 560079"]'::jsonb),

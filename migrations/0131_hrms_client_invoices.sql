@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS hrms_invoice_profiles (
   gst_rate_percent NUMERIC(5,2) NOT NULL DEFAULT 18.00 CHECK (gst_rate_percent >= 0 AND gst_rate_percent <= 28),
   -- Seller details (AASTHIX TALENT PRIVATE LIMITED)
   seller_name TEXT NOT NULL DEFAULT 'AASTHIX TALENT PRIVATE LIMITED',
-  seller_address_lines JSONB NOT NULL DEFAULT '["1st Floor, Unit No.114, Manjeera Trinity Corporate, 3rd phase KPHB","Beside lulu hyper market, Kukatpally, Hyderabad, Medchal Malkajgiri,","Telangana, 500072"]'::jsonb,
+  seller_address_lines JSONB NOT NULL DEFAULT '["1st Floor, Unit No.114, Manjeera Trinity Corporate, 3rd phase","KPHB, Beside lulu hyper market, Kukatpally, Hyderabad,","Medchal Malkajgiri, Telangana, 500072"]'::jsonb,
   seller_gstin TEXT NOT NULL DEFAULT '36ABBCA5373P1Z7',
   seller_state_name TEXT NOT NULL DEFAULT 'Telangana',
   seller_state_code TEXT NOT NULL DEFAULT '36',

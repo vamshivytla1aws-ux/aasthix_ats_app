@@ -45,7 +45,7 @@ export async function GET(request: Request) {
   } catch (err: any) {
     if (err?.code === "42P01") {
       return NextResponse.json(
-        { profiles: [], invoices: [], nextInvoiceNumber: "B2B/04", migration_required: true },
+        { profiles: [], invoices: [], nextInvoiceNumber: "B2B/07", migration_required: true },
         { headers: NO_STORE_HEADERS },
       );
     }

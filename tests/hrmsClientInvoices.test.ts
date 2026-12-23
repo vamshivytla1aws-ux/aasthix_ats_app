@@ -130,7 +130,7 @@ describe("HRMS admin-only Client Invoices", () => {
     expect(listRes.status).toBe(200);
     const { profiles, nextInvoiceNumber } = await listRes.json();
     expect(profiles).toHaveLength(3);
-    expect(nextInvoiceNumber).toBe("B2B/04");
+    expect(nextInvoiceNumber).toBe("B2B/07");
 
     // Store private dummy bank/PAN on Manasa's profile and verify it is masked and excluded from PDF
     const manasa = profiles.find((p: any) => p.full_name === "Manasa Mandri");
@@ -165,7 +165,7 @@ describe("HRMS admin-only Client Invoices", () => {
     );
     expect(manasaRes.status).toBe(201);
     const { invoice: manasaInv } = await manasaRes.json();
-    expect(manasaInv.invoice_number).toBe("B2B/04");
+    expect(manasaInv.invoice_number).toBe("B2B/07");
 
     // Download & extract PDF text
     const syamPdf = Buffer.from(

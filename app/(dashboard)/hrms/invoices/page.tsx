@@ -427,7 +427,7 @@ export default function HrmsClientInvoicesPage() {
                 type="text"
                 value={invoiceNumber}
                 onChange={(e) => setInvoiceNumber(e.target.value)}
-                placeholder="B2B/04"
+                placeholder="B2B/07"
                 className={UI.input + " mt-1 text-sm"}
               />
             </label>

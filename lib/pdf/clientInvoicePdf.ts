@@ -234,7 +234,12 @@ export async function buildClientInvoicePdf(data: ClientInvoicePdfData): Promise
     page.drawText(safeAscii(party.name), { x: padX, y: cy, size: 10.8, font: bold, color: INK });
     cy -= 14;
 
-    for (const rawLine of party.addressLines || []) {
+    // Reflow Seller address as a single smooth paragraph so no orphaned words break lines;
+    // keep Consignee/Buyer explicit address line breaks clean.
+    const addressSources = heading
+      ? party.addressLines || []
+      : [(party.addressLines || []).map((l) => l.trim()).filter(Boolean).join(" ")];
+    for (const rawLine of addressSources) {
       for (const wl of wrapText(rawLine, font, 9.3, maxW)) {
         page.drawText(wl, { x: padX, y: cy, size: 9.3, font, color: INK });
         cy -= 12.1;
