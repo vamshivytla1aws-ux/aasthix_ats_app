@@ -144,13 +144,17 @@ describe("HRMS admin-only Client Invoices", () => {
     expect(maskedManasa.account_number_masked).toBe("••••7777");
     expect(maskedManasa.account_number).toBeUndefined();
 
-    // Generate Ghana Syam invoice replicating B2B/03
+    // Generate Ghana Syam invoice using updated monthly billing (1,91,666.66 + 18% IGST = 2,26,166.66)
     const syam = profiles.find((p: any) => p.full_name === "Ghana Syam");
+    expect(syam.monthly_billing_inr).toBe(191666.66);
     const syamRes = await createInvoiceApi(
       reqJson("POST", { profileId: syam.id, month: 9, year: 2026, absentDays: 0, invoiceNumber: "B2B/03", invoiceDate: "2026-10-15" }),
     );
     expect(syamRes.status).toBe(201);
     const { invoice: syamInv } = await syamRes.json();
+    expect(syamInv.taxable_amount_inr).toBe(191666.66);
+    expect(syamInv.igst_amount_inr).toBe(34500);
+    expect(syamInv.total_amount_inr).toBe(226166.66);
 
     // Duplicate period blocked
     expect((await createInvoiceApi(reqJson("POST", { profileId: syam.id, month: 9, year: 2026, absentDays: 0 }))).status).toBe(409);
@@ -176,9 +180,9 @@ describe("HRMS admin-only Client Invoices", () => {
     expect(syamText).toContain("QUAZYNIX TECH PRIVATE LIMITED");
     expect(syamText).toContain("29AABCQ0246N1Z6");
     expect(syamText).toContain("998512");
-    expect(syamText).toContain("1,85,277.52");
-    expect(syamText).toContain("33,349.95");
-    expect(syamText).toContain("2,18,627.47");
+    expect(syamText).toContain("1,91,666.66");
+    expect(syamText).toContain("34,500.00");
+    expect(syamText).toContain("2,26,166.66");
     expect(syamText).toContain("15-Oct-26");
 
     const manasaPdf = Buffer.from(

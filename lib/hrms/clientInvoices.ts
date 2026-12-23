@@ -441,6 +441,17 @@ export async function generateClientInvoiceRecord(input: {
       id: Number(row.id),
       employee_name: profile.full_name,
       invoice_date: toIsoDateOnly(row.invoice_date) || invoiceDate,
+      billing_month: Number(row.billing_month),
+      billing_year: Number(row.billing_year),
+      days_in_month: Number(row.days_in_month),
+      absent_days: Number(row.absent_days),
+      worked_days: Number(row.worked_days),
+      monthly_billing_inr: Number(row.monthly_billing_inr),
+      daily_rate_inr: Number(row.daily_rate_inr),
+      taxable_amount_inr: Number(row.taxable_amount_inr),
+      gst_rate_percent: Number(row.gst_rate_percent),
+      igst_amount_inr: Number(row.igst_amount_inr),
+      total_amount_inr: Number(row.total_amount_inr),
     };
   } catch (err: any) {
     await client.query("ROLLBACK").catch(() => {});

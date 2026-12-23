@@ -73,7 +73,7 @@ CREATE INDEX IF NOT EXISTS idx_hrms_client_invoices_period
 
 INSERT INTO hrms_invoice_profiles (full_name, role_label, date_of_joining, monthly_billing_inr)
 VALUES
-  ('Ghana Syam', 'SDE II', NULL, 185277.52),
+  ('Ghana Syam', 'SDE II', NULL, 191666.66),
   ('Manasa Mandri', 'Data Engineer (Azure & Databricks)', '2026-12-08', 108334.00),
   ('Ganugapenta Sreenu', 'Data Engineer (Azure & Databricks)', '2026-12-08', 166667.00)
 ON CONFLICT (full_name) DO NOTHING;
