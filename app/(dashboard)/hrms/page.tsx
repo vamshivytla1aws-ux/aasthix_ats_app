@@ -42,6 +42,7 @@ type SummaryPayload = {
 export default function HrmsHomePage() {
   const { data: me, error } = useSWR<{ user?: { role?: string }; permissions?: Record<string, boolean> }>("/api/auth/me", dashboardFetcher);
   const permissions = me?.permissions || {};
+  const isStrictAdmin = me?.user?.role === "admin" || me?.user?.role === "workspace_owner";
   const admin = me?.user?.role && !isHrmsSelfOnly(me.user.role)
     && ["employee_directory.manage", "salary.manage", "payroll.run"].some((key) => permissions[key]);
   const summarySwr = useSWR<SummaryPayload>(
@@ -101,6 +102,12 @@ export default function HrmsHomePage() {
         {MAIN.filter((item) => permissions[item.permission]).map((item) => <Link key={item.href} href={item.href} className={UI.card + " p-5 hover:border-teal-500"}>
           <h2 className="font-semibold">{item.title}</h2><p className="mt-2 text-sm text-[var(--ats-text-muted)]">{item.text}</p>
         </Link>)}
+        {isStrictAdmin ? (
+          <Link href="/hrms/invoices" className={UI.card + " p-5 hover:border-teal-500"}>
+            <h2 className="font-semibold">Client Invoices</h2>
+            <p className="mt-2 text-sm text-[var(--ats-text-muted)]">Admin-only monthly Tax Invoices (18% IGST) with absent-day proration and Tally-format PDFs.</p>
+          </Link>
+        ) : null}
       </div>
       <details className={UI.card + " mt-5 p-5"}><summary className="cursor-pointer font-semibold">More HR tools</summary>
         <div className="mt-4 flex flex-wrap gap-3">{MORE.filter((item) => permissions[item.permission]).map((item) => <Link href={item.href} key={item.href} className={UI.secondaryButton}>{item.title}</Link>)}</div>
