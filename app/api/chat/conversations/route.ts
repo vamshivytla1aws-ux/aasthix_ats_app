@@ -1,17 +1,12 @@
 import { NextResponse } from "next/server";
-import { query } from "@/lib/db";
+import { pool, query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { parsePositiveInt } from "@/lib/security";
+import { publishChatEvent } from "@/lib/chat/realtimeBus";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/**
- * GET /api/chat/conversations
- * List conversations the current user is a member of, ordered by last activity.
- * Includes last message preview and unread count.
- *
- * Optional: ?search=term  to filter by conversation name or member name.
- */
 export async function GET(request: Request) {
   try {
     const gate = await requirePermission("chat.view");
@@ -19,9 +14,18 @@ export async function GET(request: Request) {
     const access = gate.access;
 
     const { searchParams } = new URL(request.url);
-    const search = searchParams.get("search")?.trim() || "";
-    const limit = Math.min(200, Math.max(20, Number(searchParams.get("limit") || 100)));
-    const cursor = searchParams.get("cursor");
+    const search = (searchParams.get("search")?.trim() || "").slice(0, 120);
+    const limitRaw = Number(searchParams.get("limit"));
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(200, Math.max(20, Math.trunc(limitRaw))) : 100;
+    const cursorRaw = searchParams.get("cursor");
+    let cursorIso: string | null = null;
+    if (cursorRaw) {
+      const parsed = Date.parse(cursorRaw);
+      if (Number.isNaN(parsed)) {
+        return NextResponse.json({ error: "Invalid cursor" }, { status: 400 });
+      }
+      cursorIso = new Date(parsed).toISOString();
+    }
 
     const res = await query(
       `WITH member_conversations AS (
@@ -53,6 +57,7 @@ export async function GET(request: Request) {
           AND m.created_at > mc.last_read_at
           AND m.sender_id <> $1
           AND m.parent_message_id IS NULL
+          AND m.deleted_at IS NULL
          GROUP BY mc.id
        ),
        pin_counts AS (
@@ -68,7 +73,7 @@ export async function GET(request: Request) {
            m.conversation_id,
            jsonb_build_object(
              'id', m.id,
-             'content', m.content,
+             'content', CASE WHEN m.deleted_at IS NOT NULL THEN '[message deleted]' ELSE m.content END,
              'sender_id', m.sender_id,
              'is_system', m.is_system,
              'created_at', m.created_at,
@@ -77,7 +82,8 @@ export async function GET(request: Request) {
          FROM messages m
          JOIN member_conversations mc ON mc.id = m.conversation_id
          JOIN users u ON u.id = m.sender_id
-         ORDER BY m.conversation_id, m.created_at DESC
+         WHERE m.parent_message_id IS NULL
+         ORDER BY m.conversation_id, m.created_at DESC, m.id DESC
        ),
        member_lists AS (
          SELECT
@@ -116,76 +122,89 @@ export async function GET(request: Request) {
        LEFT JOIN last_messages lm ON lm.conversation_id = mc.id
        LEFT JOIN member_lists ml ON ml.conversation_id = mc.id
        WHERE ($2::timestamptz IS NULL OR mc.updated_at < $2::timestamptz)
-       ORDER BY mc.updated_at DESC
+       ORDER BY mc.updated_at DESC, mc.id DESC
        LIMIT $3`,
-      [access.user_id, cursor || null, search ? 200 : limit]
+      [access.user_id, cursorIso, search ? 200 : limit]
     );
 
-    let conversations: Array<Record<string, unknown>> = (res.rows as Array<Record<string, unknown>>).map((row) => {
-      const members = Array.isArray(row.members) ? row.members : [];
-      if (!Array.isArray(row.members) && Math.random() < 0.05) {
-        console.warn("[chat/conversations] normalized malformed members payload", {
-          conversation_id: row.id,
-          had_members: typeof row.members,
-        });
-      }
-      return {
-        ...row,
-        members,
-      };
-    });
+    let conversations: Array<Record<string, unknown>> = (res.rows as Array<Record<string, unknown>>).map((row) => ({
+      ...row,
+      members: Array.isArray(row.members) ? row.members : [],
+    }));
 
     if (search) {
       const lc = search.toLowerCase();
       conversations = conversations.filter((c) => {
         if (c.name && String(c.name).toLowerCase().includes(lc)) return true;
-        const members = c.members as Array<{ full_name: string }> | null;
-        return members?.some((m) => m.full_name.toLowerCase().includes(lc));
+        const members = c.members as Array<{ full_name?: string }> | null;
+        return members?.some((m) => String(m.full_name || "").toLowerCase().includes(lc));
       });
     }
 
-    const nextCursor = conversations.length >= limit ? String(conversations[conversations.length - 1]?.updated_at || "") || null : null;
-    return NextResponse.json({ conversations, next_cursor: nextCursor });
+    const nextCursor =
+      !search && conversations.length >= limit
+        ? String(conversations[conversations.length - 1]?.updated_at || "") || null
+        : null;
+    return NextResponse.json(
+      { conversations, next_cursor: nextCursor },
+      { headers: { "Cache-Control": "private, no-store" } }
+    );
   } catch (error) {
     console.error("chat/conversations GET", error);
     return NextResponse.json({ error: "Failed to load conversations" }, { status: 500 });
   }
 }
 
-/**
- * POST /api/chat/conversations
- * Create a new conversation.
- * Body: { type: "direct" | "group", member_ids: number[], name?: string }
- *
- * For direct chats, if a 1:1 conversation already exists between the two users,
- * returns the existing one instead of creating a duplicate.
- */
 export async function POST(request: Request) {
   try {
     const gate = await requirePermission("chat.view");
     if (!gate.ok) return NextResponse.json({ error: gate.error }, { status: gate.status });
     const access = gate.access;
 
-    const body = await request.json();
-    const type: string = body.type || "direct";
-    const memberIds: number[] = body.member_ids || [];
-    const name: string | null = body.name?.trim() || null;
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object") {
+      return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+    }
+
+    const type = String(body.type || "direct");
+    const rawMembers = Array.isArray(body.member_ids) ? body.member_ids : null;
+    const rawName = typeof body.name === "string" ? body.name.trim() : "";
+    const name = rawName ? rawName.slice(0, 120) : null;
 
     if (!["direct", "group"].includes(type)) {
       return NextResponse.json({ error: "Invalid type" }, { status: 400 });
     }
-    if (memberIds.length === 0) {
+    if (!rawMembers || rawMembers.length === 0) {
       return NextResponse.json({ error: "member_ids required" }, { status: 400 });
     }
+    const parsedIds = rawMembers.map((id) => parsePositiveInt(id));
+    if (parsedIds.some((id) => id === null)) {
+      return NextResponse.json({ error: "member_ids must be valid positive user ids." }, { status: 400 });
+    }
+    const allMembers = Array.from(new Set([Number(access.user_id), ...(parsedIds as number[])]));
+    if (allMembers.length > 100) {
+      return NextResponse.json({ error: "Maximum 100 members allowed." }, { status: 400 });
+    }
 
-    const allMembers = Array.from(new Set([access.user_id, ...memberIds]));
+    if (type === "direct" && allMembers.length !== 2) {
+      return NextResponse.json({ error: "Direct chat requires exactly 2 distinct members" }, { status: 400 });
+    }
+    if (type === "group" && allMembers.length < 2) {
+      return NextResponse.json({ error: "Group chat needs at least 2 members" }, { status: 400 });
+    }
+
+    // Verify all invited users exist and are active
+    const targetIds = allMembers.filter((id) => id !== Number(access.user_id));
+    const usersRes = await query(
+      `SELECT id, full_name FROM users WHERE id = ANY($1::bigint[]) AND COALESCE(is_active, TRUE) = TRUE`,
+      [allMembers]
+    );
+    const activeIds = new Set((usersRes.rows as Array<{ id: number | string }>).map((r) => Number(r.id)));
+    if (targetIds.some((id) => !activeIds.has(id))) {
+      return NextResponse.json({ error: "One or more selected users are invalid or inactive." }, { status: 400 });
+    }
 
     if (type === "direct") {
-      if (allMembers.length !== 2) {
-        return NextResponse.json({ error: "Direct chat requires exactly 2 members" }, { status: 400 });
-      }
-
-      // Check for existing direct conversation between these two users
       const existingRes = await query(
         `SELECT c.id
          FROM conversations c
@@ -196,58 +215,53 @@ export async function POST(request: Request) {
          LIMIT 1`,
         [allMembers[0], allMembers[1]]
       );
-
       if (existingRes.rowCount && existingRes.rowCount > 0) {
         return NextResponse.json({ conversation_id: existingRes.rows[0].id, existing: true });
       }
     }
 
-    if (type === "group" && allMembers.length < 2) {
-      return NextResponse.json({ error: "Group chat needs at least 2 members" }, { status: 400 });
-    }
-
-    // Create conversation
-    const convRes = await query(
-      `INSERT INTO conversations (name, type, created_by) VALUES ($1, $2, $3) RETURNING id`,
-      [name, type, access.user_id]
-    );
-    const convId = (convRes.rows[0] as { id: number }).id;
-
-    // Add members
-    for (const uid of allMembers) {
-      await query(
-        `INSERT INTO conversation_members (conversation_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-        [convId, uid]
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const convRes = await client.query(
+        `INSERT INTO conversations (name, type, created_by) VALUES ($1, $2, $3) RETURNING id`,
+        [name, type, access.user_id]
       );
+      const convId = Number((convRes.rows[0] as { id: number | string }).id);
+
+      for (const uid of allMembers) {
+        await client.query(
+          `INSERT INTO conversation_members (conversation_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+          [convId, uid]
+        );
+      }
+
+      const creatorRow = (usersRes.rows as Array<{ id: number | string; full_name: string }>).find(
+        (m) => Number(m.id) === Number(access.user_id)
+      );
+      const creatorName = creatorRow?.full_name || "Someone";
+      const systemMsg =
+        type === "group"
+          ? `${creatorName} created the group "${name || "Unnamed group"}"`
+          : `${creatorName} started a conversation`;
+
+      await client.query(
+        `INSERT INTO messages (conversation_id, sender_id, content, is_system) VALUES ($1, $2, $3, TRUE)`,
+        [convId, access.user_id, systemMsg]
+      );
+      await client.query(`UPDATE conversations SET updated_at = NOW() WHERE id = $1`, [convId]);
+      await client.query("COMMIT");
+
+      publishChatEvent("conversation.updated", convId, { action: "created", type, name });
+      return NextResponse.json({ conversation_id: convId, existing: false }, { status: 201 });
+    } catch (txErr) {
+      await client.query("ROLLBACK");
+      throw txErr;
+    } finally {
+      client.release();
     }
-
-    // System message
-    const memberNames = await getMemberNames(allMembers);
-    const creatorName = memberNames.find((m) => m.id === access.user_id)?.full_name ?? "Someone";
-    const systemMsg = type === "group"
-      ? `${creatorName} created the group "${name || "Unnamed group"}"`
-      : `${creatorName} started a conversation`;
-
-    await query(
-      `INSERT INTO messages (conversation_id, sender_id, content, is_system) VALUES ($1, $2, $3, TRUE)`,
-      [convId, access.user_id, systemMsg]
-    );
-
-    await query(`UPDATE conversations SET updated_at = NOW() WHERE id = $1`, [convId]);
-
-    return NextResponse.json({ conversation_id: convId, existing: false }, { status: 201 });
   } catch (error) {
     console.error("chat/conversations POST", error);
     return NextResponse.json({ error: "Failed to create conversation" }, { status: 500 });
   }
-}
-
-async function getMemberNames(ids: number[]) {
-  if (ids.length === 0) return [];
-  const placeholders = ids.map((_, i) => `$${i + 1}`).join(",");
-  const res = await query(
-    `SELECT id, full_name FROM users WHERE id IN (${placeholders})`,
-    ids
-  );
-  return res.rows as Array<{ id: number; full_name: string }>;
 }

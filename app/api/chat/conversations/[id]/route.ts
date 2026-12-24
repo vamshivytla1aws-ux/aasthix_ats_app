@@ -8,9 +8,14 @@ import { parsePositiveInt } from "@/lib/security";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+function isAdminRole(role: string | null | undefined): boolean {
+  const normalized = String(role || "").trim().toLowerCase();
+  return normalized === "admin" || normalized === "workspace_owner" || normalized === "owner";
+}
+
 export async function PATCH(
   request: Request,
-  { params }: { params: { id: string } },
+  { params }: { params: { id: string } }
 ) {
   try {
     const gate = await requirePermission("chat.view");
@@ -22,7 +27,7 @@ export async function PATCH(
 
     const convRes = await query(
       `SELECT id, name, type, created_by FROM conversations WHERE id = $1 LIMIT 1`,
-      [convId],
+      [convId]
     );
     const conv = convRes.rows[0] as
       | { id: number; name: string | null; type: string; created_by: number | null }
@@ -34,10 +39,9 @@ export async function PATCH(
 
     const memberCheck = await query(
       `SELECT 1 FROM conversation_members WHERE conversation_id = $1 AND user_id = $2 LIMIT 1`,
-      [convId, access.user_id],
+      [convId, access.user_id]
     );
-    const role = String(access.role || "").toLowerCase();
-    const isAdmin = role === "admin" || role === "workspace_owner";
+    const isAdmin = isAdminRole(access.role);
     const isCreator = Number(conv.created_by || 0) === Number(access.user_id);
     if (!memberCheck.rowCount && !isAdmin) {
       return NextResponse.json({ error: "Not a member of this conversation" }, { status: 403 });
@@ -47,15 +51,18 @@ export async function PATCH(
     }
 
     const body = await request.json().catch(() => null);
-    const name = String(body?.name ?? "").trim();
+    const name = String((body as { name?: unknown } | null)?.name ?? "").trim();
     if (!name || name.length > 120) {
       return NextResponse.json({ error: "Group name must be between 1 and 120 characters." }, { status: 400 });
     }
 
     const upd = await query(
       `UPDATE conversations SET name = $1, updated_at = NOW() WHERE id = $2 RETURNING id, name, type, updated_at`,
-      [name, convId],
+      [name, convId]
     );
+    if (!upd.rowCount) {
+      return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
+    }
     publishChatEvent("conversation.updated", convId, { name });
     await writeAuditLog({
       actorUserId: access.user_id,
@@ -74,11 +81,6 @@ export async function PATCH(
   }
 }
 
-/**
- * DELETE /api/chat/conversations/[id]
- * Delete a group conversation (creator or admin only).
- * Foreign keys on conversation_members, messages, pins, invites, and calls cascade.
- */
 export async function DELETE(
   _request: Request,
   { params }: { params: { id: string } }
@@ -88,10 +90,8 @@ export async function DELETE(
     if (!gate.ok) return NextResponse.json({ error: gate.error }, { status: gate.status });
     const access = gate.access;
 
-    const convId = Number(params.id);
-    if (!Number.isFinite(convId) || convId <= 0) {
-      return NextResponse.json({ error: "Invalid conversation id" }, { status: 400 });
-    }
+    const convId = parsePositiveInt(params.id);
+    if (!convId) return NextResponse.json({ error: "Invalid conversation id" }, { status: 400 });
 
     const convRes = await query(
       `SELECT id, name, type, created_by FROM conversations WHERE id = $1 LIMIT 1`,
@@ -108,7 +108,7 @@ export async function DELETE(
       `SELECT 1 FROM conversation_members WHERE conversation_id = $1 AND user_id = $2 LIMIT 1`,
       [convId, access.user_id]
     );
-    const isAdmin = String(access.role || "").toLowerCase() === "admin";
+    const isAdmin = isAdminRole(access.role);
     if (!memberCheck.rowCount && !isAdmin) {
       return NextResponse.json({ error: "Not a member of this conversation" }, { status: 403 });
     }
@@ -128,16 +128,16 @@ export async function DELETE(
       );
     }
 
-    await query(`DELETE FROM conversations WHERE id = $1`, [convId]);
+    const del = await query(`DELETE FROM conversations WHERE id = $1 RETURNING id`, [convId]);
+    if (!del.rowCount) {
+      return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
+    }
+    publishChatEvent("conversation.updated", convId, { action: "deleted" });
 
     await writeAuditLog({
       actorUserId: access.user_id,
       action: "chat.conversation.deleted",
-      metadata: {
-        conversation_id: convId,
-        type: conv.type,
-        name: conv.name,
-      },
+      metadata: { conversation_id: convId, type: conv.type, name: conv.name },
     }).catch(() => {});
 
     return NextResponse.json({

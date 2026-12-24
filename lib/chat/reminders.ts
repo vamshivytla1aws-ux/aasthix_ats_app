@@ -40,25 +40,42 @@ export type ComputedStage = { stage: "morning" | "60m" | "30m"; scheduledFor: Da
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 
+function isValidCalendarDay(isoDay: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDay);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
 export function formatIstDateTime(isoOrDate: string | Date): string {
   const date = typeof isoOrDate === "string" ? new Date(isoOrDate) : isoOrDate;
-  return new Intl.DateTimeFormat("en-IN", {
-    timeZone: "Asia/Kolkata",
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-  }).format(date) + " IST";
+  return (
+    new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata",
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    }).format(date) + " IST"
+  );
 }
 
 export function formatStageLabel(stage: ReminderStage): string {
   switch (stage) {
-    case "morning": return "Morning reminder";
-    case "60m": return "1 hour left";
-    case "30m": return "30 min left";
-    case "snooze": return "Snoozed reminder";
+    case "morning":
+      return "Morning reminder";
+    case "60m":
+      return "1 hour left";
+    case "30m":
+      return "30 min left";
+    case "snooze":
+      return "Snoozed reminder";
   }
 }
 
@@ -118,7 +135,6 @@ export function parseNaturalReminder(rawInput: string, now = new Date()): {
   let targetDay: string | null = null;
   let working = cleaned;
 
-  // Date extraction
   if (/\btoday\b/i.test(working)) {
     targetDay = todayIst;
     working = working.replace(/\b(?:on\s+)?today\b/i, " ");
@@ -137,7 +153,7 @@ export function parseNaturalReminder(rawInput: string, now = new Date()): {
     } else if (dMon) {
       const m = MONTHS[dMon[2].toLowerCase()];
       const d = Number(dMon[1]);
-      let y = dMon[3] ? Number(dMon[3]) : currentYear;
+      const y = dMon[3] ? Number(dMon[3]) : currentYear;
       let candidate = `${y}-${pad2(m)}-${pad2(d)}`;
       if (!dMon[3] && candidate < todayIst) candidate = `${y + 1}-${pad2(m)}-${pad2(d)}`;
       targetDay = candidate;
@@ -145,7 +161,7 @@ export function parseNaturalReminder(rawInput: string, now = new Date()): {
     } else if (monD) {
       const m = MONTHS[monD[1].toLowerCase()];
       const d = Number(monD[2]);
-      let y = monD[3] ? Number(monD[3]) : currentYear;
+      const y = monD[3] ? Number(monD[3]) : currentYear;
       let candidate = `${y}-${pad2(m)}-${pad2(d)}`;
       if (!monD[3] && candidate < todayIst) candidate = `${y + 1}-${pad2(m)}-${pad2(d)}`;
       targetDay = candidate;
@@ -160,31 +176,41 @@ export function parseNaturalReminder(rawInput: string, now = new Date()): {
     }
   }
 
-  // Time extraction (e.g. "3:30 PM", "15:30", "11am", "at 5 pm")
-  const timeMatch = /(?:\bat\s+)?\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i.exec(working)
-    ?? /(?:\bat\s+)?\b([01]?\d|2[0-3]):([0-5]\d)\b/.exec(working);
+  if (!targetDay || !isValidCalendarDay(targetDay)) {
+    return { ok: false, error: "Could not find a valid calendar date. Try: Client meeting on 24 Dec at 3:30 PM" };
+  }
 
-  if (!targetDay || !timeMatch) {
+  const timeMatch =
+    /(?:\bat\s+)?\b(\d{1,2})(?::([0-5]\d))?\s*(am|pm)\b/i.exec(working) ??
+    /(?:\bat\s+)?\b([01]?\d|2[0-3]):([0-5]\d)\b/.exec(working);
+
+  if (!timeMatch) {
     return { ok: false, error: "Could not find both a date and time. Try: Client meeting on 24 Dec at 3:30 PM" };
   }
 
   let hour = Number(timeMatch[1]);
   const minute = Number(timeMatch[2] ?? "0");
   const meridiem = timeMatch[3]?.toLowerCase();
-  if (meridiem === "pm" && hour < 12) hour += 12;
-  if (meridiem === "am" && hour === 12) hour = 0;
+  if (meridiem) {
+    if (hour < 1 || hour > 12) {
+      return { ok: false, error: "Enter a valid 12-hour time (e.g. 3:30 PM, not 15:30 PM)." };
+    }
+    if (meridiem === "pm" && hour < 12) hour += 12;
+    if (meridiem === "am" && hour === 12) hour = 0;
+  }
   if (hour > 23 || minute > 59) {
     return { ok: false, error: "Enter a valid time (e.g. 3:30 PM or 15:30)." };
   }
 
   working = working.replace(timeMatch[0], " ");
-  const title = working
-    .replace(/\b(?:on|at|in|for|by)\s*$/i, "")
-    .replace(/^\s*(?:on|at|for)\s+/i, "")
-    .replace(/\s+/g, " ")
-    .replace(/^[,.\-:\s]+|[,.\-:\s]+$/g, "")
-    .trim()
-    .slice(0, 160) || "Client meeting";
+  const title =
+    working
+      .replace(/\b(?:on|at|in|for|by)\s*$/i, "")
+      .replace(/^\s*(?:on|at|for)\s+/i, "")
+      .replace(/\s+/g, " ")
+      .replace(/^[,.\-:\s]+|[,.\-:\s]+$/g, "")
+      .trim()
+      .slice(0, 160) || "Client meeting";
 
   const dueDate = new Date(`${targetDay}T${pad2(hour)}:${pad2(minute)}:00+05:30`);
   if (!Number.isFinite(dueDate.getTime())) {
@@ -216,7 +242,6 @@ export async function runDueChatReminders(now = new Date()): Promise<{ fired: nu
   let completed = 0;
 
   try {
-    // 1. Auto-complete reminders > 1 hour past due_at
     const done = await query(
       `UPDATE chat_reminders SET status = 'completed', updated_at = NOW()
        WHERE status = 'active' AND due_at < $1::timestamptz - INTERVAL '1 hour'`,
@@ -224,7 +249,6 @@ export async function runDueChatReminders(now = new Date()): Promise<{ fired: nu
     );
     completed = Number(done.rowCount ?? 0);
 
-    // 2. Find active reminders within the next 24h or recently past due (< 1h)
     const activeRes = await query(
       `SELECT * FROM chat_reminders
        WHERE status = 'active'
@@ -244,79 +268,85 @@ export async function runDueChatReminders(now = new Date()): Promise<{ fired: nu
 
       let recipients: number[] = [Number(reminder.user_id)];
       if (reminder.post_to_chat && reminder.conversation_id) {
-        const mem = await query("SELECT user_id FROM conversation_members WHERE conversation_id = $1", [Number(reminder.conversation_id)]);
+        const mem = await query("SELECT user_id FROM conversation_members WHERE conversation_id = $1", [
+          Number(reminder.conversation_id),
+        ]);
         const ids = mem.rows.map((r) => Number(r.user_id)).filter(Number.isFinite);
         if (ids.length) recipients = [...new Set(ids)];
       }
 
       for (const stage of dueStages) {
-        let postedMessageId: number | null = null;
-        if (reminder.post_to_chat && reminder.conversation_id) {
-          const checkAny = await query(
-            "SELECT 1 FROM chat_reminder_deliveries WHERE reminder_id = $1 AND stage = $2 LIMIT 1",
-            [reminder.id, stage.stage]
+        // Atomically claim deliveries FIRST so concurrent worker ticks never post duplicate chat messages.
+        const claimedDeliveries: Array<{ id: number; recipientId: number }> = [];
+        for (const recipientId of recipients) {
+          const claimed = await query(
+            `INSERT INTO chat_reminder_deliveries(reminder_id, recipient_user_id, stage, scheduled_for, delivered_at)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (reminder_id, recipient_user_id, stage) DO NOTHING
+             RETURNING id`,
+            [reminder.id, recipientId, stage.stage, stage.scheduledFor.toISOString(), now.toISOString()]
           );
-          if (!checkAny.rowCount) {
-            const label = formatStageLabel(stage.stage);
-            const text = `Aasthix AI · Reminder (${label})\n${reminder.title} · ${formatIstDateTime(reminder.due_at)}${reminder.notes ? `\n${reminder.notes}` : ""}`;
-            const insMsg = await query(
-              `INSERT INTO messages(conversation_id, sender_id, content, is_system)
-               SELECT $1, id, $2, TRUE FROM users WHERE email = $3 AND is_active = FALSE AND password_hash IS NULL
-               RETURNING id, conversation_id, sender_id, content, is_system, created_at`,
-              [Number(reminder.conversation_id), text, BOT_EMAIL]
-            );
-            if (insMsg.rows[0]) {
-              postedMessageId = Number(insMsg.rows[0].id);
-              await query("UPDATE conversations SET updated_at = NOW() WHERE id = $1", [Number(reminder.conversation_id)]);
-              publishChatEvent("message.created", Number(reminder.conversation_id), {
-                ...insMsg.rows[0],
-                sender_name: "Aasthix AI",
-                sender_email: BOT_EMAIL,
-              });
-            }
+          if (claimed.rowCount) {
+            claimedDeliveries.push({ id: Number(claimed.rows[0].id), recipientId });
           }
         }
 
-        for (const recipientId of recipients) {
-          const claimed = await query(
-            `INSERT INTO chat_reminder_deliveries(reminder_id, recipient_user_id, stage, scheduled_for, delivered_at, message_id)
-             VALUES ($1, $2, $3, $4, $5, $6)
-             ON CONFLICT (reminder_id, recipient_user_id, stage) DO NOTHING
-             RETURNING id`,
-            [reminder.id, recipientId, stage.stage, stage.scheduledFor.toISOString(), now.toISOString(), postedMessageId]
+        if (!claimedDeliveries.length) continue;
+
+        let postedMessageId: number | null = null;
+        if (reminder.post_to_chat && reminder.conversation_id) {
+          const label = formatStageLabel(stage.stage);
+          const text = `Aasthix AI · Reminder (${label})\n${reminder.title} · ${formatIstDateTime(reminder.due_at)}${reminder.notes ? `\n${reminder.notes}` : ""}`;
+          const insMsg = await query(
+            `INSERT INTO messages(conversation_id, sender_id, content, is_system)
+             SELECT $1, id, $2, TRUE FROM users WHERE email = $3 AND is_active = FALSE AND password_hash IS NULL
+             RETURNING id, conversation_id, sender_id, content, is_system, created_at`,
+            [Number(reminder.conversation_id), text, BOT_EMAIL]
           );
-          if (claimed.rowCount) {
-            fired++;
-            publishChatEvent("reminder.fired", Number(reminder.conversation_id ?? 0), {
-              delivery_id: Number(claimed.rows[0].id),
-              reminder_id: Number(reminder.id),
-              recipient_user_id: recipientId,
-              stage: stage.stage,
-              stage_label: formatStageLabel(stage.stage),
-              title: reminder.title,
-              notes: reminder.notes,
-              due_at: reminder.due_at,
+          if (insMsg.rows[0]) {
+            postedMessageId = Number(insMsg.rows[0].id);
+            await query("UPDATE conversations SET updated_at = NOW() WHERE id = $1", [Number(reminder.conversation_id)]);
+            await query(
+              `UPDATE chat_reminder_deliveries SET message_id = $1 WHERE id = ANY($2::bigint[])`,
+              [postedMessageId, claimedDeliveries.map((d) => d.id)]
+            );
+            publishChatEvent("message.created", Number(reminder.conversation_id), {
+              ...insMsg.rows[0],
+              sender_name: "Aasthix AI",
+              sender_email: BOT_EMAIL,
             });
           }
+        }
+
+        for (const d of claimedDeliveries) {
+          fired++;
+          publishChatEvent("reminder.fired", Number(reminder.conversation_id ?? 0), {
+            delivery_id: d.id,
+            reminder_id: Number(reminder.id),
+            recipient_user_id: d.recipientId,
+            stage: stage.stage,
+            stage_label: formatStageLabel(stage.stage),
+            title: reminder.title,
+            notes: reminder.notes,
+            due_at: reminder.due_at,
+          });
         }
       }
     }
 
-    // 3. Re-fire due snoozed deliveries once
-    const snoozeRes = await query(
-      `SELECT d.id, d.reminder_id, d.recipient_user_id, r.title, r.notes, r.due_at, r.conversation_id
-       FROM chat_reminder_deliveries d
-       JOIN chat_reminders r ON r.id = d.reminder_id
-       WHERE r.status = 'active'
+    // Atomic claim for snoozed deliveries so concurrent ticks cannot double-fire.
+    const claimedSnoozes = await query(
+      `UPDATE chat_reminder_deliveries d
+       SET snooze_until = NULL, dismissed_at = NULL, delivered_at = $1::timestamptz
+       FROM chat_reminders r
+       WHERE r.id = d.reminder_id
+         AND r.status = 'active'
          AND d.snooze_until IS NOT NULL
-         AND d.snooze_until <= $1::timestamptz`,
-      [now]
+         AND d.snooze_until <= $1::timestamptz
+       RETURNING d.id, d.reminder_id, d.recipient_user_id, r.title, r.notes, r.due_at, r.conversation_id`,
+      [now.toISOString()]
     );
-    for (const s of snoozeRes.rows) {
-      await query(
-        "UPDATE chat_reminder_deliveries SET snooze_until = NULL, dismissed_at = NULL, delivered_at = $2 WHERE id = $1",
-        [Number(s.id), now.toISOString()]
-      );
+    for (const s of claimedSnoozes.rows) {
       snoozed++;
       publishChatEvent("reminder.fired", Number(s.conversation_id ?? 0), {
         delivery_id: Number(s.id),
@@ -340,6 +370,7 @@ export async function runDueChatReminders(now = new Date()): Promise<{ fired: nu
 
 export async function listUserReminders(userId: number) {
   const [alertsRes, upcomingRes, pastRes] = await Promise.all([
+    // Re-check conversation_members so removed members no longer see shared reminder alerts.
     query(
       `SELECT d.id AS delivery_id, d.reminder_id, d.stage, d.delivered_at, d.scheduled_for,
               r.title, r.notes, r.due_at, r.conversation_id, r.post_to_chat, r.user_id
@@ -349,6 +380,12 @@ export async function listUserReminders(userId: number) {
          AND d.dismissed_at IS NULL
          AND d.snooze_until IS NULL
          AND r.status = 'active'
+         AND (
+           r.user_id = $1
+           OR (r.post_to_chat = TRUE AND r.conversation_id IS NOT NULL AND EXISTS (
+             SELECT 1 FROM conversation_members cm WHERE cm.conversation_id = r.conversation_id AND cm.user_id = $1
+           ))
+         )
        ORDER BY d.delivered_at DESC LIMIT 30`,
       [userId]
     ),

@@ -4,12 +4,18 @@ import { writeFile, mkdir } from "fs/promises";
 import path from "path";
 import crypto from "crypto";
 import { query } from "@/lib/db";
-import { detectImageMimeFromMagicBytes } from "@/lib/security";
+import { checkSlidingRateLimit } from "@/lib/chat/rateLimit";
+import {
+  PRIVATE_CHAT_UPLOAD_DIR,
+  mimeCategory,
+  sanitizeOriginalFilename,
+  verifyChatUploadMagicBytes,
+  writeUploadMeta,
+} from "@/lib/chat/uploadStorage";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const UPLOAD_DIR = path.join(process.cwd(), "public", "uploads", "chat");
 const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
 const ALLOWED_DOC_TYPES = [
   "application/pdf",
@@ -41,56 +47,90 @@ const MIME_TO_ALLOWED_EXT: Record<string, string[]> = {
   "application/zip": [".zip"],
   "application/x-rar-compressed": [".rar"],
 };
-const ALL_ALLOWED = [...ALLOWED_IMAGE_TYPES, ...ALLOWED_DOC_TYPES];
+const ALL_ALLOWED = new Set([...ALLOWED_IMAGE_TYPES, ...ALLOWED_DOC_TYPES]);
 
 export async function POST(request: Request) {
   try {
     const gate = await requirePermission("chat.view");
     if (!gate.ok) return NextResponse.json({ error: gate.error }, { status: gate.status });
 
+    const rate = checkSlidingRateLimit(`chat-upload:${gate.access.user_id}`, 30, 60_000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { error: "Too many uploads. Please wait a moment." },
+        { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } }
+      );
+    }
+
+    const policyRes = await query(
+      `SELECT max_file_size_mb, allowed_mime_categories FROM chat_policies ORDER BY id DESC LIMIT 1`
+    ).catch(() => ({
+      rows: [] as Array<{ max_file_size_mb?: number; allowed_mime_categories?: string[] | null }>,
+    }));
+    const policy = policyRes.rows?.[0] as
+      | { max_file_size_mb?: number; allowed_mime_categories?: string[] | null }
+      | undefined;
+    const maxMb = Math.min(50, Math.max(1, Number(policy?.max_file_size_mb ?? 10) || 10));
+    const maxBytes = maxMb * 1024 * 1024;
+
+    const declaredLen = Number(request.headers.get("content-length") || 0);
+    if (Number.isFinite(declaredLen) && declaredLen > maxBytes + 1024 * 1024) {
+      return NextResponse.json({ error: `File too large (max ${maxMb} MB)` }, { status: 413 });
+    }
+
     const formData = await request.formData();
     const file = formData.get("file") as File | null;
     if (!file) return NextResponse.json({ error: "No file provided" }, { status: 400 });
-
-    const policyRes = await query(
-      `SELECT max_file_size_mb FROM chat_policies ORDER BY id DESC LIMIT 1`
-    ).catch(() => ({ rows: [] as Array<{ max_file_size_mb?: number }> }));
-    const maxMb = Number((policyRes.rows?.[0] as { max_file_size_mb?: number } | undefined)?.max_file_size_mb ?? 10);
-    const maxBytes = Math.max(1, maxMb) * 1024 * 1024;
-
+    if (file.size <= 0) return NextResponse.json({ error: "Empty files are not allowed." }, { status: 400 });
     if (file.size > maxBytes) {
       return NextResponse.json({ error: `File too large (max ${maxMb} MB)` }, { status: 400 });
     }
 
-    if (!ALL_ALLOWED.includes(file.type)) {
-      return NextResponse.json({ error: `File type not allowed: ${file.type}` }, { status: 400 });
+    const mime = String(file.type || "").toLowerCase().trim();
+    if (!ALL_ALLOWED.has(mime)) {
+      return NextResponse.json({ error: "File type not allowed." }, { status: 400 });
+    }
+
+    const allowedCats = Array.isArray(policy?.allowed_mime_categories)
+      ? policy!.allowed_mime_categories.map((c) => String(c || "").toLowerCase())
+      : null;
+    const cat = mimeCategory(mime);
+    if (allowedCats && allowedCats.length > 0 && cat && !allowedCats.includes(cat)) {
+      return NextResponse.json({ error: "This file category is disabled by workspace policy." }, { status: 403 });
     }
 
     const buffer = Buffer.from(await file.arrayBuffer());
-    const isImage = ALLOWED_IMAGE_TYPES.includes(file.type);
-    if (isImage) {
-      const detectedMime = detectImageMimeFromMagicBytes(buffer);
-      if (!detectedMime || detectedMime !== file.type) {
-        return NextResponse.json({ error: "Image file content does not match declared type." }, { status: 400 });
-      }
+    if (!verifyChatUploadMagicBytes(buffer, mime)) {
+      return NextResponse.json({ error: "File content does not match the declared file type." }, { status: 400 });
     }
 
-    const allowedExts = MIME_TO_ALLOWED_EXT[file.type] || [];
+    const allowedExts = MIME_TO_ALLOWED_EXT[mime] || [];
     const requestedExt = path.extname(file.name || "").toLowerCase();
     const safeExt = allowedExts.includes(requestedExt) ? requestedExt : allowedExts[0] || ".bin";
+    const safeDisplayName = sanitizeOriginalFilename(file.name || `attachment${safeExt}`, safeExt);
+    const isImage = ALLOWED_IMAGE_TYPES.includes(mime);
 
-    await mkdir(UPLOAD_DIR, { recursive: true });
-    const uniqueName = `${Date.now()}-${crypto.randomBytes(8).toString("hex")}${safeExt}`;
-    const filePath = path.join(UPLOAD_DIR, uniqueName);
+    await mkdir(PRIVATE_CHAT_UPLOAD_DIR, { recursive: true });
+    const uniqueName = `${Date.now()}-${crypto.randomBytes(12).toString("hex")}${safeExt}`;
+    const normDir = path.resolve(PRIVATE_CHAT_UPLOAD_DIR);
+    const filePath = path.resolve(path.join(normDir, uniqueName));
+    if (!filePath.startsWith(normDir + path.sep)) {
+      return NextResponse.json({ error: "Invalid upload destination." }, { status: 400 });
+    }
     await writeFile(filePath, buffer);
-
-    const url = `/uploads/chat/${uniqueName}`;
+    await writeUploadMeta(uniqueName, {
+      uploader_id: gate.access.user_id,
+      original_name: safeDisplayName,
+      mime,
+      size: buffer.byteLength,
+      created_at: new Date().toISOString(),
+    });
 
     return NextResponse.json({
-      url,
-      name: file.name,
-      size: file.size,
-      mime: file.type,
+      url: `/uploads/chat/${uniqueName}`,
+      name: safeDisplayName,
+      size: buffer.byteLength,
+      mime,
       type: isImage ? "image" : "file",
     });
   } catch (error) {

@@ -39,7 +39,11 @@ export type AuditAction =
   | "client.renewal_alerts.run"
   | "sticky_note.created"
   | "sticky_note.deleted"
-  | "candidate_note.created";
+  | "candidate_note.created"
+  | "chat.external_invite.created"
+  | "chat.external_invite.revoked"
+  | "chat.members.added"
+  | "chat.member.removed";
 
 export async function writeAuditLog(params: {
   actorUserId: number | null;

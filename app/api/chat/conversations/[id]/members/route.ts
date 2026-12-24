@@ -1,17 +1,13 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { writeAuditLog } from "@/lib/auditLog";
 import { parsePositiveInt } from "@/lib/security";
 import { publishChatEvent } from "@/lib/chat/realtimeBus";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/**
- * POST /api/chat/conversations/[id]/members
- * Add members to a group conversation.
- * Body: { user_ids: number[] }
- */
 export async function POST(
   request: Request,
   { params }: { params: { id: string } }
@@ -24,14 +20,12 @@ export async function POST(
     const convId = parsePositiveInt(params.id);
     if (!convId) return NextResponse.json({ error: "Invalid id" }, { status: 400 });
 
-    // Verify caller is member
     const memberCheck = await query(
       `SELECT 1 FROM conversation_members WHERE conversation_id = $1 AND user_id = $2`,
       [convId, access.user_id]
     );
     if (!memberCheck.rowCount) return NextResponse.json({ error: "Not a member" }, { status: 403 });
 
-    // Verify it's a group
     const convCheck = await query(`SELECT type FROM conversations WHERE id = $1`, [convId]);
     if (!convCheck.rowCount) return NextResponse.json({ error: "Not found" }, { status: 404 });
     if ((convCheck.rows[0] as { type: string }).type !== "group") {
@@ -40,12 +34,23 @@ export async function POST(
 
     const body = await request.json().catch(() => ({}));
     const rawUserIds = Array.isArray((body as { user_ids?: unknown }).user_ids)
-      ? ((body as { user_ids: unknown[] }).user_ids)
+      ? (body as { user_ids: unknown[] }).user_ids
       : [];
     const userIds = Array.from(
       new Set(rawUserIds.map((u) => parsePositiveInt(u)).filter((u): u is number => u !== null))
     ).slice(0, 100);
     if (userIds.length === 0) return NextResponse.json({ error: "user_ids required" }, { status: 400 });
+
+    // Validate all users exist and are active
+    const validRes = await query(
+      `SELECT id, full_name FROM users WHERE id = ANY($1::bigint[]) AND COALESCE(is_active, TRUE) = TRUE`,
+      [userIds]
+    );
+    const validRows = validRes.rows as Array<{ id: number | string; full_name: string }>;
+    const validIds = new Set(validRows.map((r) => Number(r.id)));
+    if (userIds.some((id) => !validIds.has(id))) {
+      return NextResponse.json({ error: "One or more selected users are invalid or inactive." }, { status: 400 });
+    }
 
     const added: number[] = [];
     for (const uid of userIds) {
@@ -57,16 +62,22 @@ export async function POST(
     }
 
     if (added.length > 0) {
-      const namesRes = await query(
-        `SELECT full_name FROM users WHERE id = ANY($1)`,
-        [added]
-      );
-      const names = (namesRes.rows as Array<{ full_name: string }>).map((r) => r.full_name).join(", ");
+      const actorRes = await query(`SELECT full_name FROM users WHERE id = $1`, [access.user_id]);
+      const actorName = (actorRes.rows[0] as { full_name?: string } | undefined)?.full_name || "Someone";
+      const addedNames = validRows
+        .filter((r) => added.includes(Number(r.id)))
+        .map((r) => r.full_name)
+        .join(", ");
       await query(
         `INSERT INTO messages (conversation_id, sender_id, content, is_system) VALUES ($1, $2, $3, TRUE)`,
-        [convId, access.user_id, `Added ${names} to the group`]
+        [convId, access.user_id, `${actorName} added ${addedNames} to the group`]
       );
       await query(`UPDATE conversations SET updated_at = NOW() WHERE id = $1`, [convId]);
+      await writeAuditLog({
+        actorUserId: access.user_id,
+        action: "chat.members.added",
+        metadata: { conversation_id: convId, added },
+      }).catch(() => {});
       publishChatEvent("member.changed", convId, { added });
     }
 
@@ -77,11 +88,6 @@ export async function POST(
   }
 }
 
-/**
- * DELETE /api/chat/conversations/[id]/members
- * Leave a group conversation. Body: { user_id?: number }
- * If user_id is omitted, the current user leaves.
- */
 export async function DELETE(
   request: Request,
   { params }: { params: { id: string } }
@@ -117,9 +123,12 @@ export async function DELETE(
     const isSelf = targetUserId === access.user_id;
     const isCreator = Number(conv.created_by || 0) === Number(access.user_id);
     const role = String(access.role || "").toLowerCase();
-    const isElevated = role === "admin" || role === "workspace_owner";
+    const isElevated = role === "admin" || role === "workspace_owner" || role === "owner";
     if (!isSelf && !isCreator && !isElevated) {
-      return NextResponse.json({ error: "Only the group creator or an admin can remove other members" }, { status: 403 });
+      return NextResponse.json(
+        { error: "Only the group creator or an admin can remove other members" },
+        { status: 403 }
+      );
     }
 
     const delRes = await query(
@@ -139,6 +148,11 @@ export async function DELETE(
       [convId, access.user_id, systemText]
     );
     await query(`UPDATE conversations SET updated_at = NOW() WHERE id = $1`, [convId]);
+    await writeAuditLog({
+      actorUserId: access.user_id,
+      action: "chat.member.removed",
+      metadata: { conversation_id: convId, target_user_id: targetUserId, self: isSelf },
+    }).catch(() => {});
     publishChatEvent("member.changed", convId, { removed: targetUserId });
 
     return NextResponse.json({ ok: true });

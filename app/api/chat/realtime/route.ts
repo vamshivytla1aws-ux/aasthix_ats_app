@@ -2,14 +2,16 @@ import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { isChatRedisPubSubConfigured, subscribeChatEvents } from "@/lib/chat/realtimeBus";
+import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-type FeedEvent = {
-  event: string;
-  payload: unknown;
-};
+type FeedEvent = { event: string; payload: unknown };
+
+const MAX_CONNS_PER_USER = 6;
+const MAX_STREAM_LIFETIME_MS = 30 * 60_000;
+const activeConnsByUser = new Map<number, number>();
 
 function sseEvent(event: FeedEvent) {
   return `event: ${event.event}\ndata: ${JSON.stringify(event.payload)}\n\n`;
@@ -22,26 +24,102 @@ export async function GET(request: Request) {
 
   const { searchParams } = new URL(request.url);
   const conversationIdParam = searchParams.get("conversation_id");
-  const conversationId = conversationIdParam ? Number(conversationIdParam) : null;
-  if (conversationIdParam && !Number.isFinite(conversationId)) {
+  const conversationId = conversationIdParam ? parsePositiveInt(conversationIdParam) : null;
+  if (conversationIdParam && !conversationId) {
     return NextResponse.json({ error: "Invalid conversation_id" }, { status: 400 });
   }
 
+  // Verify membership before opening a persistent SSE stream
+  if (conversationId) {
+    const memberRes = await query(
+      `SELECT 1 FROM conversation_members WHERE conversation_id = $1 AND user_id = $2 LIMIT 1`,
+      [conversationId, access.user_id]
+    );
+    if (!memberRes.rowCount) {
+      return NextResponse.json({ error: "Not a member of this conversation." }, { status: 403 });
+    }
+  }
+
+  const currentConns = activeConnsByUser.get(access.user_id) || 0;
+  if (currentConns >= MAX_CONNS_PER_USER) {
+    return NextResponse.json({ error: "Too many concurrent realtime connections." }, { status: 429 });
+  }
+  activeConnsByUser.set(access.user_id, currentConns + 1);
+
+  let released = false;
+  const releaseConn = () => {
+    if (released) return;
+    released = true;
+    const next = (activeConnsByUser.get(access.user_id) || 1) - 1;
+    if (next <= 0) activeConnsByUser.delete(access.user_id);
+    else activeConnsByUser.set(access.user_id, next);
+  };
+
   let active = true;
   let unsubscribeBus: (() => void) | null = null;
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  let sleepTimer: ReturnType<typeof setTimeout> | null = null;
+  let resolveSleep: (() => void) | null = null;
+
+  const stopStream = () => {
+    active = false;
+    unsubscribeBus?.();
+    unsubscribeBus = null;
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+    if (sleepTimer) {
+      clearTimeout(sleepTimer);
+      sleepTimer = null;
+    }
+    resolveSleep?.();
+    resolveSleep = null;
+    releaseConn();
+  };
+
+  request.signal.addEventListener("abort", stopStream, { once: true });
+
   const stream = new ReadableStream({
     async start(controller) {
       const encoder = new TextEncoder();
+      const startedAt = Date.now();
       let lastCursor = 0;
       let lastCallCursor = 0;
       let cursorsInitialized = false;
       const memberConvIds = new Set<number>();
       let memberRefreshAt = 0;
+      let authRefreshAt = Date.now();
+
+      const safeEnqueue = (chunk: string) => {
+        if (!active) return false;
+        try {
+          controller.enqueue(encoder.encode(chunk));
+          return true;
+        } catch {
+          stopStream();
+          return false;
+        }
+      };
+
+      const sleep = (ms: number) =>
+        new Promise<void>((resolve) => {
+          if (!active) {
+            resolve();
+            return;
+          }
+          resolveSleep = resolve;
+          sleepTimer = setTimeout(() => {
+            sleepTimer = null;
+            resolveSleep = null;
+            resolve();
+          }, ms);
+        });
 
       async function refreshMemberConvIds() {
         const memberRes = await query(
           `SELECT conversation_id FROM conversation_members WHERE user_id = $1`,
-          [access.user_id],
+          [access.user_id]
         );
         memberConvIds.clear();
         for (const r of memberRes.rows as Array<{ conversation_id: number }>) {
@@ -51,13 +129,15 @@ export async function GET(request: Request) {
       }
 
       const redisActive = isChatRedisPubSubConfigured();
-      controller.enqueue(
-        encoder.encode(
-          sseEvent({
-            event: "ready",
-            payload: { user_id: access.user_id, mode: redisActive ? "redis-pubsub+sse" : "sse-realtime", fallback: "polling" },
-          })
-        )
+      safeEnqueue(
+        sseEvent({
+          event: "ready",
+          payload: {
+            user_id: access.user_id,
+            mode: redisActive ? "redis-pubsub+sse" : "sse-realtime",
+            fallback: "polling",
+          },
+        })
       );
 
       await refreshMemberConvIds().catch(() => {});
@@ -70,24 +150,21 @@ export async function GET(request: Request) {
           if (conversationId && evt.conversation_id !== conversationId) return;
           if (!memberConvIds.has(evt.conversation_id)) return;
         }
-        try {
-          controller.enqueue(encoder.encode(sseEvent({ event: evt.event, payload: evt.payload })));
-        } catch {
-          active = false;
-          unsubscribeBus?.();
-        }
+        safeEnqueue(sseEvent({ event: evt.event, payload: evt.payload }));
       });
 
-      const heartbeat = setInterval(() => {
+      heartbeatTimer = setInterval(() => {
         if (!active) return;
-        try {
-          controller.enqueue(encoder.encode(`event: heartbeat\ndata: {"ts":"${new Date().toISOString()}"}\n\n`));
-        } catch {
-          clearInterval(heartbeat);
-        }
+        safeEnqueue(`event: heartbeat\ndata: {"ts":"${new Date().toISOString()}"}\n\n`);
       }, 15_000);
 
+      const pollIntervalMs = redisActive ? 10_000 : 2_500;
+
       while (active) {
+        if (Date.now() - startedAt > MAX_STREAM_LIFETIME_MS) {
+          stopStream();
+          break;
+        }
         try {
           if (!cursorsInitialized) {
             const initParams: Array<number> = [access.user_id];
@@ -112,8 +189,7 @@ export async function GET(request: Request) {
               query(
                 `SELECT COALESCE(MAX(e.id), 0)::bigint AS max_id
                  FROM chat_call_events e
-                 JOIN chat_call_rooms r
-                   ON r.id = e.room_id
+                 JOIN chat_call_rooms r ON r.id = e.room_id
                  JOIN conversation_members cm
                    ON cm.conversation_id = r.conversation_id
                   AND cm.user_id = $1
@@ -125,12 +201,29 @@ export async function GET(request: Request) {
             lastCursor = Number((maxMsgRes.rows[0] as { max_id?: string | number } | undefined)?.max_id ?? 0);
             lastCallCursor = Number((maxCallRes.rows[0] as { max_id?: string | number } | undefined)?.max_id ?? 0);
             cursorsInitialized = true;
-            await new Promise((resolve) => setTimeout(resolve, redisActive ? 10_000 : 2500));
+            await sleep(pollIntervalMs);
             continue;
+          }
+
+          if (Date.now() - authRefreshAt > 60_000) {
+            const userActiveRes = await query(
+              `SELECT COALESCE(is_active, TRUE) AS is_active FROM users WHERE id = $1 LIMIT 1`,
+              [access.user_id]
+            );
+            const isActive = Boolean((userActiveRes.rows[0] as { is_active?: boolean } | undefined)?.is_active);
+            if (!isActive) {
+              stopStream();
+              break;
+            }
+            authRefreshAt = Date.now();
           }
 
           if (Date.now() - memberRefreshAt > 15_000) {
             await refreshMemberConvIds().catch(() => {});
+            if (conversationId && !memberConvIds.has(conversationId)) {
+              stopStream();
+              break;
+            }
           }
 
           const params: Array<number> = [access.user_id, lastCursor];
@@ -145,14 +238,14 @@ export async function GET(request: Request) {
                m.id,
                m.conversation_id,
                m.sender_id,
-               m.content,
+               CASE WHEN m.deleted_at IS NOT NULL THEN '[message deleted]' ELSE m.content END AS content,
                m.created_at,
                m.parent_message_id,
                m.is_system,
-               m.attachment_type,
-               m.attachment_url,
-               m.attachment_name,
-               m.attachment_size,
+               CASE WHEN m.deleted_at IS NOT NULL THEN NULL ELSE m.attachment_type END AS attachment_type,
+               CASE WHEN m.deleted_at IS NOT NULL THEN NULL ELSE m.attachment_url END AS attachment_url,
+               CASE WHEN m.deleted_at IS NOT NULL THEN NULL ELSE m.attachment_name END AS attachment_name,
+               CASE WHEN m.deleted_at IS NOT NULL THEN NULL ELSE m.attachment_size END AS attachment_size,
                m.delivery_state,
                m.edited_at,
                m.deleted_at,
@@ -181,7 +274,7 @@ export async function GET(request: Request) {
                   : row.parent_message_id != null
                     ? "thread.reply"
                     : "message.created";
-            controller.enqueue(encoder.encode(sseEvent({ event: eventName, payload: row })));
+            if (!safeEnqueue(sseEvent({ event: eventName, payload: row }))) break;
           }
 
           const callParams: Array<number> = [access.user_id, lastCallCursor];
@@ -192,16 +285,9 @@ export async function GET(request: Request) {
           }
           const callRes = await query(
             `SELECT
-               e.id,
-               e.room_id,
-               e.user_id,
-               e.event_type,
-               e.metadata,
-               e.created_at,
-               r.conversation_id
+               e.id, e.room_id, e.user_id, e.event_type, e.metadata, e.created_at, r.conversation_id
              FROM chat_call_events e
-             JOIN chat_call_rooms r
-               ON r.id = e.room_id
+             JOIN chat_call_rooms r ON r.id = e.room_id
              JOIN conversation_members cm
                ON cm.conversation_id = r.conversation_id
               AND cm.user_id = $1
@@ -218,35 +304,30 @@ export async function GET(request: Request) {
             const rawType = String(row.event_type || "update")
               .toLowerCase()
               .replace(/[^a-z0-9_]+/g, "_");
-            controller.enqueue(
-              encoder.encode(
-                sseEvent({
-                  event: `call.${rawType}`,
-                  payload: row,
-                })
-              )
-            );
-            controller.enqueue(encoder.encode(sseEvent({ event: "call.state", payload: row })));
+            if (!safeEnqueue(sseEvent({ event: `call.${rawType}`, payload: row }))) break;
+            if (!safeEnqueue(sseEvent({ event: "call.state", payload: row }))) break;
           }
         } catch (error) {
-          controller.enqueue(
-            encoder.encode(
-              sseEvent({
-                event: "error",
-                payload: { message: error instanceof Error ? error.message : "Realtime stream error" },
-              })
-            )
+          console.error("chat/realtime poll error", error);
+          safeEnqueue(
+            sseEvent({
+              event: "error",
+              payload: { message: "Realtime stream error" },
+            })
           );
         }
-        await new Promise((resolve) => setTimeout(resolve, 2500));
+        await sleep(pollIntervalMs);
       }
 
-      clearInterval(heartbeat);
-      controller.close();
+      stopStream();
+      try {
+        controller.close();
+      } catch {
+        /* stream already closed */
+      }
     },
     cancel() {
-      active = false;
-      unsubscribeBus?.();
+      stopStream();
     },
   });
 

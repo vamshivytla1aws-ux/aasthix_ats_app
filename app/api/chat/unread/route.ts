@@ -5,10 +5,6 @@ import { requirePermission } from "@/lib/rbac";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/**
- * GET /api/chat/unread
- * Returns total unread message count across all conversations for the current user.
- */
 export async function GET() {
   try {
     const gate = await requirePermission("chat.view");
@@ -16,23 +12,25 @@ export async function GET() {
     const access = gate.access;
 
     const res = await query(
-      `SELECT COALESCE(SUM(cnt), 0)::int AS total_unread
-       FROM (
-         SELECT (
-           SELECT COUNT(*) FROM messages m
-           WHERE m.conversation_id = cm.conversation_id AND m.created_at > cm.last_read_at
-         ) AS cnt
-         FROM conversation_members cm
-         WHERE cm.user_id = $1
-       ) sub`,
+      `SELECT COALESCE(COUNT(m.id), 0)::int AS total_unread
+       FROM conversation_members cm
+       JOIN messages m
+         ON m.conversation_id = cm.conversation_id
+        AND m.created_at > cm.last_read_at
+        AND m.sender_id <> $1
+        AND m.parent_message_id IS NULL
+        AND m.deleted_at IS NULL
+       WHERE cm.user_id = $1`,
       [access.user_id]
     );
 
-    const total = (res.rows[0] as { total_unread: number }).total_unread;
-
-    return NextResponse.json({ total_unread: total });
+    const total = Number((res.rows[0] as { total_unread?: number } | undefined)?.total_unread || 0);
+    return NextResponse.json(
+      { total_unread: total },
+      { headers: { "Cache-Control": "private, no-store" } }
+    );
   } catch (error) {
     console.error("chat/unread GET", error);
-    return NextResponse.json({ total_unread: 0 });
+    return NextResponse.json({ error: "Failed to load unread count" }, { status: 500 });
   }
 }

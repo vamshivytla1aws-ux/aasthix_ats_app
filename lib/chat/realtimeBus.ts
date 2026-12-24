@@ -26,7 +26,8 @@ localEmitter.setMaxListeners(500);
 
 let pubClient: Redis | null | undefined;
 let subClient: Redis | null | undefined;
-let subAttached = false;
+let subReady = false;
+let subPromise: Promise<void> | null = null;
 
 function redisUrl(): string | null {
   const raw = process.env.REDIS_URL?.trim();
@@ -45,7 +46,7 @@ function getPubClient(): Redis | null {
       maxRetriesPerRequest: 1,
       enableReadyCheck: false,
       lazyConnect: true,
-      retryStrategy: (times) => (times > 5 ? null : Math.min(times * 500, 3000)),
+      retryStrategy: (times) => Math.min(times * 500, 10_000),
     });
     client.on("error", () => {});
     pubClient = client;
@@ -56,18 +57,25 @@ function getPubClient(): Redis | null {
 }
 
 function ensureSubClient(): void {
-  if (subAttached) return;
+  if (subReady || subPromise) return;
   const url = redisUrl();
   if (!url) return;
-  subAttached = true;
   try {
     const client = new Redis(url, {
       maxRetriesPerRequest: null,
       enableReadyCheck: false,
       lazyConnect: true,
-      retryStrategy: (times) => (times > 5 ? null : Math.min(times * 500, 3000)),
+      retryStrategy: (times) => Math.min(times * 500, 10_000),
     });
-    client.on("error", () => {});
+    client.on("error", () => {
+      subReady = false;
+    });
+    client.on("ready", () => {
+      if (subClient === client) subReady = true;
+    });
+    client.on("close", () => {
+      subReady = false;
+    });
     client.on("message", (_channel, raw) => {
       try {
         const parsed = JSON.parse(raw) as ChatRealtimeEvent;
@@ -78,10 +86,21 @@ function ensureSubClient(): void {
         /* ignore malformed pub/sub message */
       }
     });
-    void client.subscribe(CHANNEL).catch(() => {});
     subClient = client;
+    subPromise = client
+      .subscribe(CHANNEL)
+      .then(() => {
+        subReady = true;
+      })
+      .catch(() => {
+        subReady = false;
+      })
+      .finally(() => {
+        subPromise = null;
+      });
   } catch {
     subClient = null;
+    subReady = false;
   }
 }
 
@@ -92,7 +111,7 @@ export function isChatRedisPubSubConfigured(): boolean {
 export function publishChatEvent(
   event: ChatRealtimeEventName,
   conversationId: number,
-  payload: Record<string, unknown> = {},
+  payload: Record<string, unknown> = {}
 ): void {
   const message: ChatRealtimeEvent = {
     event,
@@ -101,13 +120,13 @@ export function publishChatEvent(
     ts: new Date().toISOString(),
   };
 
-  // Emit locally for single-node setups when Redis subscriber is not connected.
   const pub = getPubClient();
   if (pub) {
     void pub.publish(CHANNEL, JSON.stringify(message)).catch(() => {
       localEmitter.emit("event", message);
     });
-    if (!subClient) {
+    // Only emit locally when the Redis subscriber is not yet confirmed subscribed.
+    if (!subReady) {
       localEmitter.emit("event", message);
     }
     return;

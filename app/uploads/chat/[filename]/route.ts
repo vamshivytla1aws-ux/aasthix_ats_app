@@ -1,13 +1,18 @@
 import { NextResponse } from "next/server";
-import { readFile } from "fs/promises";
+import { createReadStream } from "fs";
+import { stat } from "fs/promises";
+import { Readable } from "stream";
 import path from "path";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import {
+  isSafeChatFilename,
+  resolveExistingChatUploadPath,
+  sanitizeOriginalFilename,
+} from "@/lib/chat/uploadStorage";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-const CHAT_UPLOAD_DIR = path.join(process.cwd(), "public", "uploads", "chat");
 
 const MIME_BY_EXT: Record<string, string> = {
   ".pdf": "application/pdf",
@@ -28,21 +33,8 @@ const MIME_BY_EXT: Record<string, string> = {
   ".webp": "image/webp",
 };
 
-const INLINE_SAFE_EXTS = new Set([".jpg", ".jpeg", ".png", ".gif", ".webp", ".pdf"]);
-
-function isSafeFilename(value: string): boolean {
-  return /^[A-Za-z0-9._-]+$/.test(value);
-}
-
-function sanitizeDisplayFilename(raw: string, ext: string): string {
-  const base = path.basename(raw).replace(/[\u0000-\u001f\u007f<>:"/\\|?*]/g, "_").trim();
-  const cleaned = base.replace(/\s+/g, " ").slice(0, 180);
-  if (!cleaned || cleaned === "." || cleaned === "..") return `attachment${ext}`;
-  if (ext && !cleaned.toLowerCase().endsWith(ext.toLowerCase())) {
-    return `${cleaned}${ext}`;
-  }
-  return cleaned;
-}
+// Only static raster images are served inline; PDFs/Office/archives download as attachments.
+const INLINE_SAFE_EXTS = new Set([".jpg", ".jpeg", ".png", ".gif", ".webp"]);
 
 function buildContentDisposition(disposition: "inline" | "attachment", displayName: string): string {
   const asciiFallback = displayName
@@ -63,15 +55,8 @@ export async function GET(
     }
 
     const filename = String(params.filename || "");
-    if (!filename || !isSafeFilename(filename)) {
+    if (!filename || !isSafeChatFilename(filename)) {
       return NextResponse.json({ error: "Invalid file name" }, { status: 400 });
-    }
-
-    const filePath = path.join(CHAT_UPLOAD_DIR, filename);
-    const normalizedDir = path.resolve(CHAT_UPLOAD_DIR);
-    const normalizedPath = path.resolve(filePath);
-    if (!normalizedPath.startsWith(normalizedDir + path.sep)) {
-      return NextResponse.json({ error: "Invalid file path" }, { status: 400 });
     }
 
     const dbRes = await query(
@@ -92,26 +77,30 @@ export async function GET(
       (dbRes.rows?.[0] as { attachment_name?: string } | undefined)?.attachment_name || ""
     ).trim();
 
-    const fileBuffer = await readFile(normalizedPath);
+    const resolvedPath = await resolveExistingChatUploadPath(filename);
+    if (!resolvedPath) {
+      return NextResponse.json({ error: "File not found" }, { status: 404 });
+    }
+    const fileStat = await stat(resolvedPath);
     const ext = path.extname(filename).toLowerCase();
     const contentType = MIME_BY_EXT[ext] || "application/octet-stream";
 
     const urlObj = new URL(request.url);
     const wantsDownload = urlObj.searchParams.get("download") === "1";
-    const queryName = urlObj.searchParams.get("name")?.trim() || "";
 
-    const displayName = sanitizeDisplayFilename(originalName || queryName || filename, ext);
+    const displayName = sanitizeOriginalFilename(originalName || filename, ext);
     const disposition = wantsDownload || !INLINE_SAFE_EXTS.has(ext) ? "attachment" : "inline";
 
-    return new NextResponse(fileBuffer, {
+    const stream = Readable.toWeb(createReadStream(resolvedPath)) as ReadableStream;
+    return new NextResponse(stream, {
       status: 200,
       headers: {
         "Content-Type": contentType,
-        "Content-Length": String(fileBuffer.byteLength),
+        "Content-Length": String(fileStat.size),
         "Content-Disposition": buildContentDisposition(disposition, displayName),
         "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "sandbox; default-src 'none'",
-        "Cache-Control": "private, max-age=3600",
+        "Cache-Control": "private, no-store",
       },
     });
   } catch (error: unknown) {
