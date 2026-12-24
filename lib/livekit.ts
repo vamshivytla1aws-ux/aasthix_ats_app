@@ -1,18 +1,32 @@
-import { AccessToken } from "livekit-server-sdk";
+import { AccessToken, RoomServiceClient } from "livekit-server-sdk";
 
-export function isLiveKitConfigured() {
+export function isLiveKitConfigured(): boolean {
   return Boolean(
     process.env.LIVEKIT_URL &&
       process.env.LIVEKIT_API_KEY &&
-      process.env.LIVEKIT_API_SECRET,
+      process.env.LIVEKIT_API_SECRET
   );
 }
 
-export function liveKitUrl() {
+export function liveKitUrl(): string {
   return String(process.env.LIVEKIT_URL || "").trim();
 }
 
-export function buildLiveKitRoomName(conversationId: number, roomId: number) {
+function getRoomServiceClient(): RoomServiceClient | null {
+  if (!isLiveKitConfigured()) return null;
+  const httpUrl = liveKitUrl().replace(/^wss:/i, "https:").replace(/^ws:/i, "http:");
+  try {
+    return new RoomServiceClient(
+      httpUrl,
+      String(process.env.LIVEKIT_API_KEY || ""),
+      String(process.env.LIVEKIT_API_SECRET || "")
+    );
+  } catch {
+    return null;
+  }
+}
+
+export function buildLiveKitRoomName(conversationId: number, roomId: number): string {
   return `chat-conv-${conversationId}-room-${roomId}`;
 }
 
@@ -20,7 +34,7 @@ export function buildLiveKitIdentity(input: {
   userId: number;
   roomId: number;
   sessionId: string;
-}) {
+}): string {
   return `u-${Math.trunc(input.userId)}-r-${Math.trunc(input.roomId)}-s-${input.sessionId}`;
 }
 
@@ -36,9 +50,7 @@ export function parseRtcIceServers(raw: string) {
     const servers = parsed
       .map((entry: any) => {
         const urls: unknown[] = Array.isArray(entry?.urls) ? entry.urls : [entry?.urls];
-        const normalized = urls
-          .map((u: unknown) => String(u || "").trim())
-          .filter(Boolean);
+        const normalized = urls.map((u: unknown) => String(u || "").trim()).filter(Boolean);
         if (!normalized.length) return null;
         return {
           urls: normalized,
@@ -72,10 +84,18 @@ export async function probeLiveKitEndpoint(timeoutMs = 4000) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(configuredUrl.replace(/^wss:/i, "https:"), { method: "HEAD", cache: "no-store", signal: controller.signal });
+    const response = await fetch(configuredUrl.replace(/^wss:/i, "https:"), {
+      method: "HEAD",
+      cache: "no-store",
+      signal: controller.signal,
+    });
     return { reachable: true, tls_ready: true, http_status: response.status, error: null };
   } catch (error) {
-    return { reachable: false, tls_ready: false, error: error instanceof Error && error.name === "AbortError" ? "probe_timeout" : "dns_or_tls_failure" };
+    return {
+      reachable: false,
+      tls_ready: false,
+      error: error instanceof Error && error.name === "AbortError" ? "probe_timeout" : "dns_or_tls_failure",
+    };
   } finally {
     clearTimeout(timeout);
   }
@@ -88,7 +108,7 @@ export async function createLiveKitToken(input: {
   canPublish?: boolean;
   canSubscribe?: boolean;
   canPublishData?: boolean;
-}) {
+}): Promise<string> {
   const apiKey = String(process.env.LIVEKIT_API_KEY || "");
   const apiSecret = String(process.env.LIVEKIT_API_SECRET || "");
   if (!apiKey || !apiSecret) {
@@ -107,4 +127,42 @@ export async function createLiveKitToken(input: {
     canPublishData: input.canPublishData !== false,
   });
   return token.toJwt();
+}
+
+export async function removeLiveKitParticipantBestEffort(roomName: string, identity: string): Promise<void> {
+  const client = getRoomServiceClient();
+  if (!client || !identity) return;
+  try {
+    await client.removeParticipant(roomName, identity);
+  } catch {
+    // Graceful no-op when participant already disconnected or LiveKit is unreachable.
+  }
+}
+
+export async function setLiveKitParticipantPublishBestEffort(
+  roomName: string,
+  identity: string,
+  canPublish: boolean
+): Promise<void> {
+  const client = getRoomServiceClient();
+  if (!client || !identity) return;
+  try {
+    await client.updateParticipant(roomName, identity, undefined, {
+      canPublish,
+      canSubscribe: true,
+      canPublishData: true,
+    });
+  } catch {
+    // Graceful no-op when participant already disconnected or LiveKit is unreachable.
+  }
+}
+
+export async function deleteLiveKitRoomBestEffort(roomName: string): Promise<void> {
+  const client = getRoomServiceClient();
+  if (!client) return;
+  try {
+    await client.deleteRoom(roomName);
+  } catch {
+    // Graceful no-op when room already closed or LiveKit is unreachable.
+  }
 }

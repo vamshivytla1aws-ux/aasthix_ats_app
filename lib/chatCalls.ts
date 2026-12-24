@@ -153,6 +153,7 @@ export async function closeChatCallRoomTransactional(input: {
           ended_at = NOW(),
           updated_at = NOW()
       WHERE id = $1
+        AND conversation_id = $2
         AND status IN ('active', 'scheduled')
       RETURNING id
     ),

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
@@ -8,8 +9,13 @@ import {
   expireStaleChatCallSessions,
   getChatCallSignalSchemaHealth,
 } from "@/lib/chatCalls";
-import { canStartCallByPolicy, getChatCallPolicy, logCallEvent } from "@/lib/chatCallGovernance";
+import {
+  canStartCallByPolicy,
+  getChatCallPolicy,
+  logCallEvent,
+} from "@/lib/chatCallGovernance";
 import { resolveCallCorrelationId } from "@/lib/chat/callCorrelation";
+import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,8 +23,7 @@ export const dynamic = "force-dynamic";
 type CallMode = "call" | "screenshare";
 
 function normalizeMode(value: unknown): CallMode {
-  const mode = String(value || "").trim().toLowerCase();
-  return mode === "screenshare" ? "screenshare" : "call";
+  return String(value || "").trim().toLowerCase() === "screenshare" ? "screenshare" : "call";
 }
 
 export async function POST(request: Request, { params }: { params: { id: string } }) {
@@ -27,18 +32,21 @@ export async function POST(request: Request, { params }: { params: { id: string 
     if (!gate.ok) return NextResponse.json({ error: gate.error }, { status: gate.status });
     const access = gate.access;
 
-    const conversationId = Number(params.id);
-    if (!Number.isFinite(conversationId)) return NextResponse.json({ error: "Invalid conversation id." }, { status: 400 });
+    const conversationId = parsePositiveInt(params.id);
+    if (!conversationId) return NextResponse.json({ error: "Invalid conversation id." }, { status: 400 });
 
     const memberCheck = await query(
       `SELECT 1 FROM conversation_members WHERE conversation_id = $1 AND user_id = $2`,
-      [conversationId, access.user_id],
+      [conversationId, access.user_id]
     );
-    if (!memberCheck.rowCount) return NextResponse.json({ error: "Not a member of this conversation." }, { status: 403 });
+    if (!memberCheck.rowCount) {
+      return NextResponse.json({ error: "Not a member of this conversation." }, { status: 403 });
+    }
 
     const convRes = await query(`SELECT id, name FROM conversations WHERE id = $1 LIMIT 1`, [conversationId]);
     const conv = convRes.rows[0] as { id: number; name: string | null } | undefined;
     if (!conv) return NextResponse.json({ error: "Conversation not found." }, { status: 404 });
+
     const policy = await getChatCallPolicy();
     if (!canStartCallByPolicy(access, policy)) {
       return NextResponse.json(
@@ -47,7 +55,7 @@ export async function POST(request: Request, { params }: { params: { id: string 
           user_message: "Call start is restricted by policy.",
           hint: "Ask admin to update chat call policy.",
         },
-        { status: 403 },
+        { status: 403 }
       );
     }
     const schemaHealth = await getChatCallSignalSchemaHealth();
@@ -60,18 +68,18 @@ export async function POST(request: Request, { params }: { params: { id: string 
           schema_ready: false,
           missing_types: schemaHealth.missing_types,
         },
-        { status: 409 },
+        { status: 409 }
       );
     }
 
     const body = await request.json().catch(() => ({}));
-    const requestKey = request.headers.get("x-idempotency-key")?.trim() || "";
+    const requestKey = request.headers.get("x-idempotency-key")?.trim().slice(0, 120) || "";
     const correlationId = resolveCallCorrelationId({
       correlationHeader: request.headers.get("x-call-correlation-id"),
       idempotencyHeader: requestKey,
     });
-    const mode = normalizeMode(body?.mode);
-    const durationMinutesRaw = Number(body?.duration_minutes);
+    const mode = normalizeMode((body as { mode?: unknown })?.mode);
+    const durationMinutesRaw = Number((body as { duration_minutes?: unknown })?.duration_minutes);
     const durationMinutes =
       Number.isFinite(durationMinutesRaw) && durationMinutesRaw >= 10 && durationMinutesRaw <= 180
         ? Math.trunc(durationMinutesRaw)
@@ -80,8 +88,6 @@ export async function POST(request: Request, { params }: { params: { id: string 
     const endAt = new Date(Date.now() + durationMinutes * 60_000).toISOString();
     const modeLabel = mode === "screenshare" ? "Screen Share" : "Call";
     const title = `${modeLabel} - ${conv.name || "Chat conversation"}`;
-
-    await expireStaleChatCallSessions();
 
     const existingRooms = await query(
       `
@@ -99,11 +105,12 @@ export async function POST(request: Request, { params }: { params: { id: string 
       ORDER BY r.id DESC
       LIMIT 5
       `,
-      [conversationId],
+      [conversationId]
     );
     for (const existing of existingRooms.rows as Array<any>) {
+      await expireStaleChatCallSessions({ roomId: Number(existing.id) });
       const roomAgeMs = Math.max(0, Date.now() - new Date(existing.start_at).getTime());
-      if (Number(existing.active_session_count || 0) > 0 || roomAgeMs < 30_000) {
+      if (Number(existing.active_session_count || 0) > 0 || roomAgeMs < 60_000) {
         return NextResponse.json({
           operation_status: "success",
           user_message: "Existing call is active.",
@@ -157,14 +164,10 @@ export async function POST(request: Request, { params }: { params: { id: string 
     if (eventAccepted) {
       await query(
         `INSERT INTO messages (conversation_id, sender_id, content, is_system) VALUES ($1, $2, $3, TRUE)`,
-        [conversationId, access.user_id, systemMessage],
+        [conversationId, access.user_id, systemMessage]
       );
     }
-    try {
-      await query(`UPDATE conversations SET updated_at = NOW() WHERE id = $1`, [conversationId]);
-    } catch (error) {
-      console.warn("[chat-calls] failed to touch conversation timestamp", error);
-    }
+    await query(`UPDATE conversations SET updated_at = NOW() WHERE id = $1`, [conversationId]).catch(() => {});
 
     return NextResponse.json({
       operation_status: "success",
@@ -183,106 +186,11 @@ export async function POST(request: Request, { params }: { params: { id: string 
       idempotent_replay: !eventAccepted,
     });
   } catch (error) {
-    const requestId = crypto.randomUUID();
-    console.error("[chat-call] calls_start_route_error", { request_id: requestId, error: error instanceof Error ? error.message : String(error) });
+    const requestId = randomUUID();
+    console.error("[chat-call] calls_start_route_error", { request_id: requestId, error });
     return NextResponse.json(
-      {
-        operation_status: "error",
-        user_message: "Unable to start call.",
-        error: error instanceof Error ? error.message : "Failed to start call.",
-        request_id: requestId,
-      },
-      { status: 500 },
-    );
-  }
-}
-
-export async function DELETE(request: Request, { params }: { params: { id: string } }) {
-  try {
-    const gate = await requirePermission("chat.view");
-    if (!gate.ok) return NextResponse.json({ error: gate.error }, { status: gate.status });
-    const access = gate.access;
-
-    const conversationId = Number(params.id);
-    if (!Number.isFinite(conversationId)) return NextResponse.json({ error: "Invalid conversation id." }, { status: 400 });
-
-    const memberCheck = await query(
-      `SELECT 1 FROM conversation_members WHERE conversation_id = $1 AND user_id = $2`,
-      [conversationId, access.user_id],
-    );
-    if (!memberCheck.rowCount) return NextResponse.json({ error: "Not a member of this conversation." }, { status: 403 });
-
-    const url = new URL(request.url);
-    const requestKey = request.headers.get("x-idempotency-key")?.trim() || "";
-    const correlationId = resolveCallCorrelationId({
-      correlationHeader: request.headers.get("x-call-correlation-id"),
-      idempotencyHeader: requestKey,
-    });
-    const eventId = Number(url.searchParams.get("event_id"));
-    if (!Number.isFinite(eventId)) return NextResponse.json({ error: "event_id is required." }, { status: 400 });
-
-    const eventRes = await query(
-      `SELECT id, title, conversation_id, provider FROM chat_call_rooms WHERE id = $1 LIMIT 1`,
-      [eventId],
-    );
-    const event = eventRes.rows[0] as { id: number; title: string; conversation_id: number; provider: string } | undefined;
-    if (!event) return NextResponse.json({ error: "Call room not found." }, { status: 404 });
-    if (event.provider !== "ats_native") {
-      return NextResponse.json({ error: "This endpoint can end native chat calls only." }, { status: 400 });
-    }
-    if (Number(event.conversation_id) !== conversationId) {
-      return NextResponse.json({ error: "Call room does not belong to this conversation." }, { status: 403 });
-    }
-
-    const closed = await closeChatCallRoomTransactional({
-      roomId: Number(event.id),
-      conversationId,
-      endedByUserId: access.user_id,
-      reason: "ended",
-      systemMessage: "Call ended.",
-      messageSenderId: access.user_id,
-      eventUserId: access.user_id,
-      eventKey: requestKey || `call_end:${event.id}:${access.user_id}`,
-      correlationId,
-    });
-    if (!closed.closed) {
-      return NextResponse.json({
-        operation_status: "success",
-        user_message: "Call already ended.",
-        room_closed_reason: "ended",
-        room_status: "ended",
-        terminal_confirmed: true,
-        correlation_id: correlationId,
-        idempotent_replay: true,
-      });
-    }
-    try {
-      await query(`UPDATE conversations SET updated_at = NOW() WHERE id = $1`, [conversationId]);
-    } catch (error) {
-      console.warn("[chat-calls] failed to touch conversation timestamp on call end", error);
-    }
-
-    return NextResponse.json({
-      operation_status: "success",
-      user_message: "Call ended successfully.",
-      room_closed_reason: "ended",
-      room_status: "ended",
-      terminal_confirmed: true,
-      correlation_id: correlationId,
-      event_accepted: closed.event_accepted,
-      idempotent_replay: !closed.event_accepted,
-    });
-  } catch (error) {
-    const requestId = crypto.randomUUID();
-    console.error("[chat-call] calls_end_route_error", { request_id: requestId, error: error instanceof Error ? error.message : String(error) });
-    return NextResponse.json(
-      {
-        operation_status: "error",
-        user_message: "Unable to end call.",
-        error: error instanceof Error ? error.message : "Failed to end call.",
-        request_id: requestId,
-      },
-      { status: 500 },
+      { operation_status: "error", user_message: "Unable to start call.", error: "Failed to start call.", request_id: requestId },
+      { status: 500 }
     );
   }
 }
