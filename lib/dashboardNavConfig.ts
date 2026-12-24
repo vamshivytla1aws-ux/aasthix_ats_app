@@ -1,6 +1,6 @@
 ﻿/**
- * Single source of truth for dashboard primary / â€œmoreâ€ navigation.
- * Used by MegaMenuNavbar; SidebarNav maps the same hrefs where applicable.
+ * Single source of truth for dashboard primary / "more" navigation.
+ * Used by MegaMenuNavbar.
  */
 
 export type DashboardNavItem = {
@@ -94,9 +94,6 @@ const WORKFORCE_ADMIN_ITEMS: DashboardNavItem[] = [
   { id: "salary", label: "Salary", href: "/salary", permissionKey: "salary.view" },
   { id: "attendance", label: "Attendance", href: "/attendance", permissionKey: "attendance.view_self" },
   { id: "timesheet", label: "Timesheet", href: "/timesheet", permissionKey: "timesheet.view_self" },
-  { id: "org-chart", label: "Org Chart", href: "/hrms/org-chart", permissionKey: "employee_directory.view_self" },
-  { id: "assets", label: "Assets", href: "/hrms/assets", permissionKey: "employee_directory.view_self" },
-  { id: "reimbursements", label: "Claims & Loans", href: "/hrms/reimbursements", permissionKey: "leave.view_self" },
 ];
 
 export const DASHBOARD_DOMAIN_ITEMS: Record<DashboardDomain, DashboardNavItem[]> = {

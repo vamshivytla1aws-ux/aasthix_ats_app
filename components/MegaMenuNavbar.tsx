@@ -13,8 +13,7 @@ import { APP_CONFIG } from "@/lib/config";
 import { UI } from "@/lib/ui";
 import AlertBell from "@/components/AlertBell";
 import ChatBadge from "@/components/ChatBadge";
-import DashboardThemeToggle from "@/components/DashboardThemeToggle";
-import GlobalHeaderSearch from "@/components/GlobalHeaderSearch";
+import GlobalHeaderSearch, { clearGlobalSearchRecent } from "@/components/GlobalHeaderSearch";
 import AIUsageQuickPanel from "@/components/usage/AIUsageQuickPanel";
 import {
   DASHBOARD_DOMAIN_NAV,
@@ -48,6 +47,7 @@ export default function MegaMenuNavbar() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [mobileLoggingOut, setMobileLoggingOut] = useState(false);
   const { data: sessionData, isLoading: sessionLoading } = useAuthSession();
   const userName = sessionData?.user?.full_name || null;
   const userEmail = sessionData?.user?.email || null;
@@ -121,6 +121,7 @@ export default function MegaMenuNavbar() {
     }
     function onGoKey(event: KeyboardEvent) {
       if (event.metaKey || event.ctrlKey || event.altKey || isEditable(event.target)) return;
+      if (shortcutsOpen || paletteOpen) return;
       const key = event.key.toLowerCase();
       if (awaitingGo) {
         awaitingGo = false;
@@ -143,7 +144,16 @@ export default function MegaMenuNavbar() {
       document.removeEventListener("keydown", onGoKey);
       if (timer) clearTimeout(timer);
     };
-  }, [router]);
+  }, [router, shortcutsOpen, paletteOpen]);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [mobileOpen]);
 
   useEffect(() => {
     setMobileOpen(false);
@@ -165,6 +175,7 @@ export default function MegaMenuNavbar() {
 
   async function logout() {
     setLoading(true);
+    clearGlobalSearchRecent();
     try {
       await apiFetchJson("/api/auth/logout", { method: "POST" });
     } catch {
@@ -187,7 +198,23 @@ export default function MegaMenuNavbar() {
     [permissions]
   );
   const canAdministerWorkspace = permissions["access_control.manage"] === true;
-  const canViewUsage = role === "admin" || role === "workspace_owner";
+  const canViewUsage = role === "admin" || role === "workspace_owner" || role === "owner";
+  const canManageDisposition = canAdministerWorkspace || (canViewUsage && permissions["jobs.view"] === true);
+  const canViewAnalytics = permissions["analytics.view"] === true;
+  const canViewAlerts = permissions["alerts.view"] === true;
+  const canViewSettings = permissions["settings.view"] === true;
+  const quickCreateItems = useMemo(
+    () =>
+      [
+        permissions["jobs.manage"] === true && { href: "/jobs?new=1", label: "New job", hint: "Create a fresh job record" },
+        permissions["candidates.manage"] === true && { href: "/candidates", label: "New candidate", hint: "Add or import talent" },
+        permissions["pipeline.view"] === true && { href: "/pipeline", label: "Move pipeline", hint: "Update stage and ownership" },
+        permissions["interviews.view"] === true && { href: "/interviews", label: "Schedule interview", hint: "Open interview desk" },
+        permissions["pipeline.view"] === true && { href: "/notes", label: "Open notes", hint: "Capture blockers and follow-ups" },
+        permissions["chat.view"] === true && { href: "/chat", label: "Open chat", hint: "Collaborate with the team" },
+      ].filter(Boolean) as Array<{ href: string; label: string; hint: string }>,
+    [permissions],
+  );
   const domainMoreVisible = useMemo(() => {
     const activeDomain = getDomainForPath(pathname);
     return getDashboardDomainItemsForRole(activeDomain, role, permissions);
@@ -223,12 +250,12 @@ export default function MegaMenuNavbar() {
   }, [primaryVisible, moreVisible, role, permissions]);
 
   if (!sessionLoaded) return <header className="border-b p-4 text-sm text-[var(--ats-text-muted)]">Loading workspace…</header>;
-  if (!userName) return <header className="border-b p-4 text-sm"><Link href="/employee/login">Sign in</Link></header>;
+  if (!userName) return <header className="border-b p-4 text-sm"><Link href="/login" className="font-semibold text-[var(--ats-primary)] hover:underline">Sign in</Link></header>;
   if (role === "employee") return <EmployeeNavbar name={userName} permissions={permissions} />;
 
   return (
     <header className="sticky top-0 z-50">
-      {/* Top shell â€” dark gradient */}
+      {/* Top shell — dark teal gradient */}
       <div className={`${UI.enterprise.shellGradient} border-b border-white/10 shadow-md shadow-slate-900/20`}>
         <div className="ats-page-inner flex flex-wrap items-center gap-3 px-4 py-2.5 sm:px-6">
           <Link
@@ -251,29 +278,30 @@ export default function MegaMenuNavbar() {
           <GlobalHeaderSearch />
 
           <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {quickCreateItems.length > 0 ? (
             <div className="relative hidden md:block" ref={quickRef}>
               <button
                 type="button"
                 onClick={() => setQuickOpen((v) => !v)}
                 className={UI.enterprise.shellGhostButton}
                 aria-expanded={quickOpen}
+                aria-haspopup="menu"
+                aria-controls="quick-create-menu"
               >
-                <PlusSquare className="h-4 w-4" />
+                <PlusSquare className="h-4 w-4" aria-hidden />
                 Quick create
               </button>
               {quickOpen ? (
-                <div className="absolute right-0 top-full z-50 mt-2 min-w-[220px] rounded-2xl border border-[var(--ats-border)] bg-[var(--ats-bg-elevated)] p-2 shadow-[var(--ats-shadow-md)]">
-                  {[
-                    { href: "/jobs?new=1", label: "New job", hint: "Create a fresh job record" },
-                    { href: "/candidates", label: "New candidate", hint: "Add or import talent" },
-                    { href: "/pipeline", label: "Move pipeline", hint: "Update stage and ownership" },
-                    { href: "/interviews", label: "Schedule interview", hint: "Open interview desk" },
-                    { href: "/notes", label: "Open notes", hint: "Capture blockers and follow-ups" },
-                    { href: "/chat", label: "Open chat", hint: "Collaborate with the team" },
-                  ].map((item) => (
+                <div
+                  id="quick-create-menu"
+                  role="menu"
+                  className="absolute right-0 top-full z-50 mt-2 min-w-[220px] rounded-2xl border border-[var(--ats-border)] bg-[var(--ats-bg-elevated)] p-2 shadow-[var(--ats-shadow-md)]"
+                >
+                  {quickCreateItems.map((item) => (
                     <Link
                       key={item.href}
                       href={item.href}
+                      role="menuitem"
                       className="block rounded-xl px-3 py-2.5 transition hover:bg-[var(--ats-bg-panel-strong)]"
                       onClick={() => setQuickOpen(false)}
                     >
@@ -284,7 +312,7 @@ export default function MegaMenuNavbar() {
                 </div>
               ) : null}
             </div>
-            <DashboardThemeToggle variant="shell" />
+            ) : null}
             {userName ? (
               <>
                 {canViewChat ? <ChatBadge variant="shell" /> : null}
@@ -323,20 +351,21 @@ export default function MegaMenuNavbar() {
                       {/* User info header */}
                       <div className="border-b border-slate-100 px-4 py-3 dark:border-slate-700">
                         <div className="flex items-center gap-3">
-                          <div className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-indigo-600 text-sm font-bold text-white">
+                          <div className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[var(--ats-primary)] text-sm font-bold text-white">
                             {userName.split(" ").filter(Boolean).slice(0, 2).map((p) => p[0]?.toUpperCase()).join("")}
                           </div>
                           <div className="min-w-0">
                             <div className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">{userName}</div>
                             {userEmail && <div className="truncate text-xs text-slate-500">{userEmail}</div>}
-                            <span className="mt-0.5 inline-block rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
-                              {role === "workspace_owner" ? "Workspace Owner" : role === "admin" ? "Administrator" : "Team Member"}
+                            <span className="mt-0.5 inline-block rounded-full bg-[var(--ats-selection)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ats-primary)]">
+                              {role === "workspace_owner" || role === "owner" ? "Workspace Owner" : role === "admin" ? "Administrator" : "Team Member"}
                             </span>
                           </div>
                         </div>
                       </div>
 
-                      {/* Settings â€” always visible, top of menu */}
+                      {/* Settings — always visible when permitted */}
+                      {canViewSettings ? (
                       <div className="border-b border-slate-100 py-1 dark:border-slate-700">
                         <ProfileMenuItem
                           icon={<Settings className="h-4 w-4" />}
@@ -351,15 +380,19 @@ export default function MegaMenuNavbar() {
                           onClick={() => setProfileOpen(false)}
                         />
                       </div>
+                      ) : null}
 
                       {/* Navigation shortcuts */}
+                      {(canViewAnalytics || canViewChat || canViewNotes || canViewAlerts) ? (
                       <div className="border-b border-slate-100 py-1 dark:border-slate-700">
+                        {canViewAnalytics ? (
                         <ProfileMenuItem
                           icon={<BarChart3 className="h-4 w-4" />}
                           label="Analytics"
                           href="/analytics"
                           onClick={() => setProfileOpen(false)}
                         />
+                        ) : null}
                         {canViewChat ? (
                           <ProfileMenuItem
                             icon={<MessageSquare className="h-4 w-4" />}
@@ -376,13 +409,16 @@ export default function MegaMenuNavbar() {
                             onClick={() => setProfileOpen(false)}
                           />
                         ) : null}
+                        {canViewAlerts ? (
                         <ProfileMenuItem
                           icon={<Bell className="h-4 w-4" />}
                           label="Alerts"
                           href="/alerts"
                           onClick={() => setProfileOpen(false)}
                         />
+                        ) : null}
                       </div>
+                      ) : null}
 
                       {/* Admin section */}
                       {canAdministerWorkspace && (
@@ -439,7 +475,8 @@ export default function MegaMenuNavbar() {
               type="button"
               className={`${UI.enterprise.shellIconButton} lg:hidden`}
               aria-expanded={mobileOpen}
-              aria-label="Open menu"
+              aria-controls="mobile-nav-drawer"
+              aria-label={mobileOpen ? "Close menu" : "Open menu"}
               onClick={() => setMobileOpen((v) => !v)}
             >
               <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -454,39 +491,47 @@ export default function MegaMenuNavbar() {
         </div>
       </div>
 
-      {/* Secondary navigation â€” compact horizontal */}
+      {/* Secondary navigation — compact horizontal */}
       <nav
         className={`${UI.enterprise.secondaryNavBar} hidden lg:block`}
         aria-label="Workspace modules"
       >
         <div className="ats-page-inner flex min-h-[2.75rem] flex-wrap items-center gap-1.5 px-4 py-2 sm:px-6">
           {!IA_V2_ENABLED
-            ? primaryVisible.map((item) => (
+            ? primaryVisible.map((item) => {
+                const active = isDashboardNavHrefActive(pathname, item.href);
+                return (
                 <Link
                   key={item.id}
                   href={item.href}
+                  aria-current={active ? "page" : undefined}
                   className={[
                     UI.enterprise.secondaryNavLink,
-                    isDashboardNavHrefActive(pathname, item.href) ? UI.enterprise.secondaryNavLinkActive : "",
+                    active ? UI.enterprise.secondaryNavLinkActive : "",
                   ].join(" ")}
                 >
                   {item.label}
                 </Link>
-              ))
+                );
+              })
             : null}
           {IA_V2_ENABLED
-            ? domainVisible.map((domain) => (
+            ? domainVisible.map((domain) => {
+                const active = getDomainForPath(pathname) === domain.id;
+                return (
                 <Link
                   key={domain.id}
                   href={domain.href}
+                  aria-current={active ? "page" : undefined}
                   className={[
                     UI.enterprise.secondaryNavLink,
-                    getDomainForPath(pathname) === domain.id ? UI.enterprise.secondaryNavLinkActive : "",
+                    active ? UI.enterprise.secondaryNavLinkActive : "",
                   ].join(" ")}
                 >
                   {domain.label}
                 </Link>
-              ))
+                );
+              })
             : null}
 
           <div className="relative pl-1" ref={moreRef}>
@@ -499,12 +544,18 @@ export default function MegaMenuNavbar() {
                 moreOpen ? UI.enterprise.secondaryNavLinkActive : "",
               ].join(" ")}
               aria-expanded={moreOpen}
+              aria-haspopup="menu"
+              aria-controls="workspace-more-menu"
             >
               More
-              <ChevronDown className={`h-3.5 w-3.5 transition ${moreOpen ? "rotate-180" : ""}`} />
+              <ChevronDown className={`h-3.5 w-3.5 transition ${moreOpen ? "rotate-180" : ""}`} aria-hidden />
             </button>
             {moreOpen ? (
-              <div className="absolute left-0 top-full z-50 mt-1 min-w-[280px] rounded-lg border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-600 dark:bg-slate-900">
+              <div
+                id="workspace-more-menu"
+                role="menu"
+                className="absolute left-0 top-full z-50 mt-1 min-w-[280px] rounded-lg border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-600 dark:bg-slate-900"
+              >
                 {canViewUsage ? (
                   <>
                     <button
@@ -534,19 +585,32 @@ export default function MegaMenuNavbar() {
                     {item.label}
                   </Link>
                 ))}
-                {canAdministerWorkspace ? (
-                  <>
-                    <Link
-                      href="/usage"
-                      className="block border-t border-slate-100 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        setUsageOpen(false);
-                      }}
-                    >
-                      AI Usage dashboard
-                    </Link>
-                    {ADMIN_LINKS.map((al) => (
+                {canViewUsage ? (
+                  <Link
+                    href="/usage"
+                    className="block border-t border-slate-100 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setUsageOpen(false);
+                    }}
+                  >
+                    AI Usage dashboard
+                  </Link>
+                ) : null}
+                {canManageDisposition && !canAdministerWorkspace ? (
+                  <Link
+                    href="/admin/disposition-reasons"
+                    className="block border-t border-slate-100 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setUsageOpen(false);
+                    }}
+                  >
+                    Disposition reasons
+                  </Link>
+                ) : null}
+                {canAdministerWorkspace
+                  ? ADMIN_LINKS.map((al) => (
                       <Link
                         key={al.href}
                         href={al.href}
@@ -558,9 +622,8 @@ export default function MegaMenuNavbar() {
                       >
                         {al.label}
                       </Link>
-                    ))}
-                  </>
-                ) : null}
+                    ))
+                  : null}
               </div>
             ) : null}
           </div>
@@ -579,6 +642,10 @@ export default function MegaMenuNavbar() {
               onClick={() => setMobileOpen(false)}
             />
             <motion.div
+              id="mobile-nav-drawer"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Workspace navigation"
               initial={{ opacity: 0, x: "100%" }}
               animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0, x: "100%" }}
@@ -588,7 +655,7 @@ export default function MegaMenuNavbar() {
               <div className="border-b border-slate-100 p-4 dark:border-slate-700">
                 {userName ? (
                   <div className="flex items-center gap-3">
-                    <div className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-indigo-600 text-xs font-bold text-white">
+                    <div className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[var(--ats-primary)] text-xs font-bold text-white">
                       {userName.split(" ").filter(Boolean).slice(0, 2).map((p) => p[0]?.toUpperCase()).join("")}
                     </div>
                     <div className="min-w-0">
@@ -647,14 +714,21 @@ export default function MegaMenuNavbar() {
                 </Link>
               </nav>
               <div className="mobile-safe-bottom border-t border-slate-100 p-4 dark:border-slate-700 sm:pb-4">
-                <form method="POST" action="/api/auth/logout">
+                <form
+                  method="POST"
+                  action="/api/auth/logout"
+                  onSubmit={() => {
+                    clearGlobalSearchRecent();
+                    setMobileLoggingOut(true);
+                  }}
+                >
                   <input type="hidden" name="redirect_to" value="/login?message=Logged out" />
                   <button
                     type="submit"
-                    disabled={loading}
-                    className="w-full rounded-xl bg-indigo-600 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-50"
+                    disabled={mobileLoggingOut}
+                    className="w-full rounded-xl bg-[var(--ats-primary)] py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-[var(--ats-primary-hover)] disabled:opacity-50"
                   >
-                    Logout
+                    {mobileLoggingOut ? "Signing out…" : "Logout"}
                   </button>
                 </form>
               </div>
@@ -692,7 +766,7 @@ export default function MegaMenuNavbar() {
           </div>
         </div>
       ) : null}
-      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} role={role} permissions={permissions} />
     </header>
   );
 }

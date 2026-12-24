@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { apiFetchJson } from "@/lib/apiClient";
 import { MessageSquare } from "lucide-react";
@@ -10,6 +10,7 @@ import { useAuthSession } from "@/lib/useAuthSession";
 export default function ChatBadge({ variant = "default" }: { variant?: "default" | "shell" }) {
   const [count, setCount] = useState(0);
   const { data: me } = useAuthSession();
+  const errorCountRef = useRef(0);
   const allowed = Boolean(
     me &&
       isNavItemVisible(
@@ -22,21 +23,33 @@ export default function ChatBadge({ variant = "default" }: { variant?: "default"
   useEffect(() => {
     if (!allowed) return;
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
 
     async function poll() {
-      try {
-        const data = await apiFetchJson<{ total_unread: number }>("/api/chat/unread");
-        if (!cancelled) setCount(data.total_unread ?? 0);
-      } catch {
-        /* ignore — chat tables / permission */
+      if (cancelled) return;
+      if (typeof document === "undefined" || !document.hidden) {
+        try {
+          const data = await apiFetchJson<{ total_unread: number }>("/api/chat/unread", {
+            redirectOnUnauthorized: false,
+          });
+          if (!cancelled) {
+            setCount(data.total_unread ?? 0);
+            errorCountRef.current = 0;
+          }
+        } catch {
+          errorCountRef.current = Math.min(errorCountRef.current + 1, 3);
+        }
+      }
+      if (!cancelled) {
+        const delay = Math.min(15_000 * Math.pow(2, errorCountRef.current), 120_000);
+        timer = setTimeout(poll, delay);
       }
     }
 
-    poll();
-    const timer = window.setInterval(poll, 15_000);
+    void poll();
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      if (timer) clearTimeout(timer);
     };
   }, [allowed]);
 
@@ -44,17 +57,17 @@ export default function ChatBadge({ variant = "default" }: { variant?: "default"
 
   const cls =
     variant === "shell"
-      ? "relative rounded-lg border border-white/30 bg-white/15 px-3 py-2 text-white transition hover:bg-white/25"
-      : "relative rounded-xl border border-gray-200 bg-white px-3 py-2 text-slate-700 shadow-ats-sm transition duration-200 hover:border-slate-300 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-slate-500 dark:hover:bg-slate-700";
+      ? "relative rounded-lg border border-white/25 bg-white/10 px-3 py-2 text-white transition hover:bg-white/20"
+      : "relative rounded-xl border border-[var(--ats-border)] bg-[var(--ats-bg-elevated)] px-3 py-2 text-[var(--ats-text)] shadow-[var(--ats-shadow-sm)] transition hover:border-[var(--ats-border-strong)] hover:bg-[var(--ats-bg-panel)]";
 
   return (
     <Link href="/chat" className={cls} title="Chat" aria-label={count > 0 ? `Chat (${count} unread)` : "Chat"}>
-      <MessageSquare className="h-4 w-4" />
-      {count > 0 && (
-        <span className="absolute -right-1 -top-1 min-w-5 rounded-full bg-indigo-500 px-1.5 py-0.5 text-center text-[10px] font-semibold text-white shadow-sm">
+      <MessageSquare className="h-4 w-4" aria-hidden />
+      {count > 0 ? (
+        <span className="absolute -right-1 -top-1 min-w-5 rounded-full bg-[var(--ats-danger)] px-1.5 py-0.5 text-center text-[10px] font-semibold text-white shadow-sm">
           {count > 99 ? "99+" : count}
         </span>
-      )}
+      ) : null}
     </Link>
   );
 }

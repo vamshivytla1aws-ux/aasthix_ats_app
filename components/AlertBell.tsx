@@ -1,10 +1,12 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { BellRing, ExternalLink, Loader2, X } from "lucide-react";
 import { AnimatePresence, motion } from "framer-motion";
 import { apiFetchJson } from "@/lib/apiClient";
+import { isNavItemVisible } from "@/lib/dashboardNavConfig";
+import { useAuthSession } from "@/lib/useAuthSession";
 
 type AlertRow = {
   id: number;
@@ -35,6 +37,7 @@ function formatTime(value: string) {
   if (Number.isNaN(d.getTime())) return "--";
   try {
     return new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata",
       day: "2-digit",
       month: "short",
       hour: "2-digit",
@@ -48,29 +51,45 @@ function formatTime(value: string) {
 function toneForType(type: string) {
   const key = String(type || "").toLowerCase();
   if (key.includes("reject") || key.includes("risk") || key.includes("expired")) {
-    return "border-[color:rgb(239_68_68_/_0.18)] bg-[color:rgb(239_68_68_/_0.08)] text-[var(--ats-danger)]";
+    return "border-[color:rgb(182_65_79_/_0.25)] bg-[color:rgb(182_65_79_/_0.08)] text-[var(--ats-danger)]";
   }
   if (key.includes("interview") || key.includes("renewal") || key.includes("approval")) {
-    return "border-[color:rgb(245_158_11_/_0.18)] bg-[color:rgb(245_158_11_/_0.08)] text-[var(--ats-warning)]";
+    return "border-[color:rgb(169_104_19_/_0.28)] bg-[color:rgb(169_104_19_/_0.08)] text-[var(--ats-warning)]";
   }
-  return "border-[color:rgb(37_99_235_/_0.18)] bg-[color:rgb(37_99_235_/_0.08)] text-[var(--ats-primary)]";
+  return "border-[color:rgb(15_118_110_/_0.25)] bg-[var(--ats-selection)] text-[var(--ats-primary)]";
 }
 
 export default function AlertBell({ variant = "default" }: { variant?: "default" | "shell" }) {
+  const { data: me } = useAuthSession();
+  const allowed = Boolean(
+    me &&
+      isNavItemVisible(
+        { permissionKey: "alerts.view" },
+        (me.user?.role || "user").toLowerCase(),
+        me.permissions || {},
+      ),
+  );
+
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [alerts, setAlerts] = useState<AlertRow[]>([]);
   const [dismissingIds, setDismissingIds] = useState<number[]>([]);
   const [dismissedIds, setDismissedIds] = useState<number[]>([]);
+  const [unreadCount, setUnreadCount] = useState<number | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [markingAll, setMarkingAll] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const dropdownRef = useRef<HTMLDivElement | null>(null);
+  const errorCountRef = useRef(0);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeAlerts = useMemo(
     () =>
       alerts.filter((alert) => {
-        const notExpired = !alert.expires_at || new Date(alert.expires_at).getTime() > Date.now();
+        const notExpired = !alert.expires_at || new Date(alert.expires_at).getTime() > nowTick;
         return alert.status === "unread" && notExpired;
       }),
-    [alerts]
+    [alerts, nowTick],
   );
 
   const visibleAlerts = useMemo(
@@ -81,12 +100,8 @@ export default function AlertBell({ variant = "default" }: { variant?: "default"
           return normalizedId != null && !dismissedIds.includes(normalizedId);
         })
         .slice(0, 10),
-    [activeAlerts, dismissedIds]
+    [activeAlerts, dismissedIds],
   );
-
-  const [unreadCount, setUnreadCount] = useState<number | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [markingAll, setMarkingAll] = useState(false);
 
   const visibleCount = activeAlerts.filter((alert) => {
     const normalizedId = normalizeAlertId(alert.id);
@@ -94,32 +109,52 @@ export default function AlertBell({ variant = "default" }: { variant?: "default"
   }).length;
   const alertCount = unreadCount !== null ? Math.max(0, unreadCount) : visibleCount;
 
-  async function load() {
+  const load = useCallback(async (forceRefresh = false) => {
+    if (!allowed) return;
     setLoading(true);
     try {
-      const data = await apiFetchJson<{ alerts: AlertRow[]; unreadCount?: number }>("/api/alerts");
+      const data = await apiFetchJson<{ alerts: AlertRow[]; unreadCount?: number }>(
+        forceRefresh ? "/api/alerts?refresh=1" : "/api/alerts",
+        { redirectOnUnauthorized: false },
+      );
       const next = normalizeRows(data.alerts || []);
       setAlerts(next);
       setUnreadCount(typeof data.unreadCount === "number" ? data.unreadCount : null);
       setLoadError(null);
+      setNowTick(Date.now());
+      errorCountRef.current = 0;
       setDismissedIds((prev) =>
-        prev.filter((dismissedId) => next.some((alert) => normalizeAlertId(alert.id) === dismissedId))
+        prev.filter((dismissedId) => next.some((alert) => normalizeAlertId(alert.id) === dismissedId)),
       );
-    } catch (err) {
-      console.warn("AlertBell: could not load alerts", err);
+    } catch {
+      errorCountRef.current = Math.min(errorCountRef.current + 1, 4);
       setLoadError("Could not load alerts.");
     } finally {
       setLoading(false);
     }
-  }
+  }, [allowed]);
 
   useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => {
-      void load();
-    }, 60_000);
-    return () => window.clearInterval(timer);
-  }, []);
+    if (!allowed) return;
+    let cancelled = false;
+    const scheduleNext = () => {
+      if (cancelled) return;
+      const delay = Math.min(60_000 * Math.pow(2, errorCountRef.current), 300_000);
+      timerRef.current = setTimeout(async () => {
+        if (!cancelled && (typeof document === "undefined" || !document.hidden)) {
+          await load(false);
+        }
+        scheduleNext();
+      }, delay);
+    };
+    void load(false).then(scheduleNext);
+    const tickTimer = window.setInterval(() => setNowTick(Date.now()), 60_000);
+    return () => {
+      cancelled = true;
+      if (timerRef.current) clearTimeout(timerRef.current);
+      window.clearInterval(tickTimer);
+    };
+  }, [allowed, load]);
 
   useEffect(() => {
     function onDocMouseDown(e: MouseEvent) {
@@ -128,11 +163,9 @@ export default function AlertBell({ variant = "default" }: { variant?: "default"
       if (!el) return;
       if (e.target instanceof Node && !el.contains(e.target)) setOpen(false);
     }
-
     function onDocKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") setOpen(false);
     }
-
     document.addEventListener("mousedown", onDocMouseDown);
     document.addEventListener("keydown", onDocKeyDown);
     return () => {
@@ -144,7 +177,6 @@ export default function AlertBell({ variant = "default" }: { variant?: "default"
   async function markAsRead(rawId: unknown) {
     const id = normalizeAlertId(rawId);
     if (id == null) return;
-
     setDismissingIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
     try {
       await apiFetchJson("/api/alerts", {
@@ -152,17 +184,13 @@ export default function AlertBell({ variant = "default" }: { variant?: "default"
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id }),
       });
-
       setAlerts((prev) =>
-        prev.map((alert) =>
-          normalizeAlertId(alert.id) === id ? { ...alert, status: "read", expires_at: alert.expires_at } : alert
-        )
+        prev.map((alert) => (normalizeAlertId(alert.id) === id ? { ...alert, status: "read" } : alert)),
       );
       setUnreadCount((prev) => (prev === null ? null : Math.max(0, prev - 1)));
-    } catch (err) {
+    } catch {
       setDismissedIds((prev) => prev.filter((x) => x !== id));
       setLoadError("Could not mark alert as read.");
-      console.error("Failed to dismiss alert", err);
     } finally {
       setDismissingIds((prev) => prev.filter((x) => x !== id));
     }
@@ -179,8 +207,7 @@ export default function AlertBell({ variant = "default" }: { variant?: "default"
       setAlerts((prev) => prev.map((alert) => ({ ...alert, status: "read" })));
       setUnreadCount(0);
       setLoadError(null);
-    } catch (err) {
-      console.error("Failed to mark all alerts as read", err);
+    } catch {
       setLoadError("Could not mark all alerts as read.");
     } finally {
       setMarkingAll(false);
@@ -194,15 +221,28 @@ export default function AlertBell({ variant = "default" }: { variant?: "default"
     await markAsRead(id);
   }
 
+  if (!allowed) return null;
+
   const triggerClassName =
     variant === "shell"
-      ? "relative inline-flex items-center justify-center rounded-xl border border-white/20 bg-white/10 p-2.5 text-white shadow-[0_16px_44px_-28px_rgba(15,23,42,0.9)] backdrop-blur-sm transition hover:bg-white/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/35"
-      : "relative inline-flex items-center justify-center rounded-xl border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] p-2.5 text-[var(--ats-text)] shadow-[var(--ats-shadow-sm)] transition hover:border-[var(--ats-border-strong)] hover:bg-[var(--ats-bg-panel-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:rgb(37_99_235_/_0.16)]";
+      ? "relative inline-flex items-center justify-center rounded-xl border border-white/20 bg-white/10 p-2.5 text-white shadow-sm backdrop-blur-sm transition hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/35"
+      : "relative inline-flex items-center justify-center rounded-xl border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] p-2.5 text-[var(--ats-text)] shadow-[var(--ats-shadow-sm)] transition hover:border-[var(--ats-border-strong)] hover:bg-[var(--ats-bg-panel-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ats-focus)]";
 
   return (
     <div className="relative" ref={dropdownRef}>
-      <button type="button" onClick={() => setOpen((v) => !v)} className={triggerClassName} aria-label="Alerts">
-        <BellRing className="h-4.5 w-4.5" />
+      <button
+        type="button"
+        onClick={() => {
+          const next = !open;
+          setOpen(next);
+          if (next) void load(false);
+        }}
+        className={triggerClassName}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        aria-label={alertCount > 0 ? `Alerts (${alertCount} unread)` : "Alerts"}
+      >
+        <BellRing className="h-4 w-4" aria-hidden />
         {alertCount > 0 ? (
           <span className="absolute -right-1 -top-1 min-w-5 rounded-full bg-[var(--ats-danger)] px-1.5 py-0.5 text-[10px] font-semibold text-white">
             {alertCount}
@@ -217,12 +257,12 @@ export default function AlertBell({ variant = "default" }: { variant?: "default"
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 6, scale: 0.98 }}
             transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-            className="absolute right-0 top-12 z-50 w-[25rem] max-w-[calc(100vw-1rem)] overflow-hidden rounded-[1.35rem] border border-[var(--ats-border)] bg-[var(--ats-bg-elevated)] shadow-[var(--ats-shadow-md)] ring-1 ring-[rgb(255_255_255_/_0.45)]"
+            className="absolute right-0 top-12 z-50 w-[25rem] max-w-[calc(100vw-1rem)] overflow-hidden rounded-2xl border border-[var(--ats-border)] bg-[var(--ats-bg-elevated)] shadow-[var(--ats-shadow-md)]"
           >
-            <div className="border-b border-[var(--ats-border)] bg-[linear-gradient(135deg,color-mix(in_oklab,var(--ats-primary)_10%,var(--ats-bg-elevated)),var(--ats-bg-elevated))] px-4 py-3">
+            <div className="border-b border-[var(--ats-border)] bg-[var(--ats-bg-panel)] px-4 py-3">
               <div className="flex items-center justify-between gap-3">
                 <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--ats-text-soft)]">
+                  <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--ats-text-soft)]">
                     Notification center
                   </div>
                   <div className="mt-1 text-sm font-semibold text-[var(--ats-text)]">
@@ -240,16 +280,16 @@ export default function AlertBell({ variant = "default" }: { variant?: "default"
                       {markingAll ? "Marking…" : "Mark all read"}
                     </button>
                   ) : null}
-                  {loading ? <Loader2 className="h-4 w-4 animate-spin text-[var(--ats-text-soft)]" /> : null}
+                  {loading ? <Loader2 className="h-4 w-4 animate-spin text-[var(--ats-text-soft)]" aria-hidden /> : null}
                 </div>
               </div>
             </div>
 
             <div className="max-h-[26rem] overflow-y-auto p-3">
               {loadError ? (
-                <div role="alert" className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                <div role="alert" className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-[color:rgb(182_65_79_/_0.3)] bg-[color:rgb(182_65_79_/_0.08)] px-3 py-2 text-xs text-[var(--ats-danger)]">
                   <span>{loadError}</span>
-                  <button type="button" onClick={() => void load()} className="font-semibold underline">
+                  <button type="button" onClick={() => void load(true)} className="font-semibold underline">
                     Retry
                   </button>
                 </div>
@@ -274,13 +314,13 @@ export default function AlertBell({ variant = "default" }: { variant?: "default"
                           animate={{ opacity: 1, y: 0 }}
                           exit={{ opacity: 0, y: -8 }}
                           transition={{ duration: 0.18 }}
-                          className="rounded-2xl border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] p-3 shadow-[var(--ats-shadow-sm)]"
+                          className="rounded-xl border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] p-3"
                         >
                           <div className="flex items-start justify-between gap-3">
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-2">
                                 <span
-                                  className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] ${toneForType(alert.type)}`}
+                                  className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] ${toneForType(alert.type)}`}
                                 >
                                   {String(alert.type || "alert").replaceAll("_", " ")}
                                 </span>
@@ -293,11 +333,11 @@ export default function AlertBell({ variant = "default" }: { variant?: "default"
                                     href={`/candidates/${alert.candidate_id}`}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1 rounded-full border border-[var(--ats-border)] bg-[var(--ats-bg-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--ats-primary)] transition hover:border-[color:rgb(37_99_235_/_0.24)] hover:bg-[color:rgb(37_99_235_/_0.08)]"
+                                    className="inline-flex items-center gap-1 rounded-full border border-[var(--ats-border)] bg-[var(--ats-bg-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--ats-primary)] transition hover:border-[var(--ats-primary)] hover:bg-[var(--ats-selection)]"
                                     onClick={(e) => e.stopPropagation()}
                                   >
                                     Open profile
-                                    <ExternalLink className="h-3 w-3" />
+                                    <ExternalLink className="h-3 w-3" aria-hidden />
                                   </Link>
                                 </div>
                               ) : null}
@@ -311,11 +351,11 @@ export default function AlertBell({ variant = "default" }: { variant?: "default"
                                 void handleRemove(alert.id);
                               }}
                               disabled={busy}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--ats-border)] bg-[var(--ats-bg-elevated)] text-[var(--ats-text-muted)] transition hover:border-[var(--ats-border-strong)] hover:bg-[var(--ats-bg-panel-strong)] hover:text-[var(--ats-text)] disabled:opacity-50"
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--ats-border)] bg-[var(--ats-bg-elevated)] text-[var(--ats-text-muted)] transition hover:border-[var(--ats-border-strong)] hover:text-[var(--ats-text)] disabled:opacity-50"
                               title="Dismiss alert"
                               aria-label="Dismiss alert"
                             >
-                              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <X className="h-3.5 w-3.5" />}
+                              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <X className="h-3.5 w-3.5" aria-hidden />}
                             </button>
                           </div>
                         </motion.div>
