@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { apiFetchJson } from "@/lib/apiClient";
+import { csvSafeCell } from "@/lib/security";
 import { UI } from "@/lib/ui";
 import {
   Bar,
@@ -71,12 +72,10 @@ function renderInlineBold(text: string) {
 }
 
 function downloadCsv(columns: string[], rows: Record<string, unknown>[], filename: string) {
-  const esc = (v: unknown) => {
-    const s = v == null ? "" : String(v);
-    if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
-    return s;
-  };
-  const lines = [columns.map(esc).join(","), ...rows.map((r) => columns.map((c) => esc(r[c])).join(","))];
+  const lines = [
+    columns.map((c) => csvSafeCell(c)).join(","),
+    ...rows.map((r) => columns.map((c) => csvSafeCell(r[c])).join(",")),
+  ];
   const blob = new Blob(["\ufeff" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -90,21 +89,21 @@ function formatCell(key: string, value: unknown, entity: HrEntity | null) {
   if (value === null || value === undefined || value === "") return "—";
   if (key === "candidate_id" && typeof value === "number") {
     return (
-      <Link href={`/candidates/${value}`} className="font-medium text-indigo-600 hover:underline dark:text-indigo-400">
+      <Link href={`/candidates/${value}`} className="font-medium text-[var(--ats-primary)] hover:underline">
         {value}
       </Link>
     );
   }
   if (key === "job_id" && typeof value === "number") {
     return (
-      <Link href={`/jobs/${value}`} className="font-medium text-indigo-600 hover:underline dark:text-indigo-400">
+      <Link href={`/jobs/${value}`} className="font-medium text-[var(--ats-primary)] hover:underline">
         {value}
       </Link>
     );
   }
   if (key === "application_id" && typeof value === "number") {
     return (
-      <Link href={`/pipeline`} className="font-medium text-indigo-600 hover:underline dark:text-indigo-400">
+      <Link href={`/pipeline`} className="font-medium text-[var(--ats-primary)] hover:underline">
         {value}
       </Link>
     );
@@ -163,14 +162,14 @@ function MiniBarChart({ data }: { data: HrChartPoint[] }) {
               border: "1px solid rgb(226 232 240)",
             }}
           />
-          <Bar dataKey="value" fill="rgb(99 102 241)" radius={[4, 4, 0, 0]} />
+          <Bar dataKey="value" fill="var(--ats-chart-1)" radius={[4, 4, 0, 0]} />
         </BarChart>
       </ResponsiveContainer>
     </div>
   );
 }
 
-const STARTER_PROMPTS = [
+const RECRUITING_PROMPTS = [
   "How many applications do I have by stage?",
   "Give me candidates with profile Java developer",
   "List interviews in this month",
@@ -178,7 +177,18 @@ const STARTER_PROMPTS = [
   "Weekly trend of new applications",
 ];
 
-export default function HrAssistantPanel() {
+const GENERAL_PROMPTS = [
+  "Executive summary: counts I have access to",
+  "How many open jobs are active?",
+];
+
+export default function HrAssistantPanel({ permissions = {} }: { permissions?: Record<string, boolean> }) {
+  const canRecruit =
+    permissions["candidates.view"] === true ||
+    permissions["jobs.view"] === true ||
+    permissions["pipeline.view"] === true ||
+    permissions["interviews.view"] === true;
+  const starterPrompts = canRecruit ? RECRUITING_PROMPTS : GENERAL_PROMPTS;
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [messages, setMessages] = useState<StoredMessage[]>([]);
@@ -327,15 +337,15 @@ export default function HrAssistantPanel() {
   }
 
   return (
-    <div className="rounded-2xl border border-slate-200/90 bg-white shadow-ats-sm shadow-ats-ring dark:border-slate-700 dark:bg-slate-900/40">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-700 sm:px-5">
+    <div className="rounded-2xl border border-[var(--ats-border)] bg-[var(--ats-bg-elevated)] shadow-[var(--ats-shadow-sm)]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ats-border)] px-4 py-3 sm:px-5">
         <div className="flex items-center gap-2">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--ats-selection)] text-[var(--ats-primary)]">
             <Sparkles className="h-4 w-4" aria-hidden />
           </span>
           <div>
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">HR Assistant</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
+            <h2 className="text-sm font-semibold text-[var(--ats-text)]">HR Assistant</h2>
+            <p className="text-xs text-[var(--ats-text-muted)]">
               NL search · insights · charts · voice · exports
             </p>
           </div>
@@ -344,22 +354,22 @@ export default function HrAssistantPanel() {
           type="button"
           onClick={() => void clearChat()}
           disabled={loading || messages.length === 0}
-          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50 disabled:opacity-40 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800"
+          className="inline-flex items-center gap-1 rounded-lg border border-[var(--ats-border)] px-2.5 py-1.5 text-xs font-medium text-[var(--ats-text-muted)] transition hover:bg-[var(--ats-bg-panel)] disabled:opacity-40"
         >
-          <Trash2 className="h-3.5 w-3.5" />
+          <Trash2 className="h-3.5 w-3.5" aria-hidden />
           Clear chat
         </button>
       </div>
 
-      <div className="border-b border-slate-100 px-3 py-2 dark:border-slate-800">
+      <div className="border-b border-[var(--ats-border-subtle)] px-3 py-2">
         <div className="flex flex-wrap gap-1.5">
-          {STARTER_PROMPTS.map((p) => (
+          {starterPrompts.map((p) => (
             <button
               key={p}
               type="button"
               disabled={loading}
               onClick={() => void sendMessage(p)}
-              className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:border-indigo-200 hover:bg-indigo-50/80 disabled:opacity-50 dark:border-slate-600 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:border-indigo-800"
+              className="rounded-full border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] px-2.5 py-1 text-[11px] font-medium text-[var(--ats-text)] transition hover:border-[var(--ats-primary)] hover:bg-[var(--ats-selection)] disabled:opacity-50"
             >
               {p.length > 42 ? `${p.slice(0, 40)}…` : p}
             </button>

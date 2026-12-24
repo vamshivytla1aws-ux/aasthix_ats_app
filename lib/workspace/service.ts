@@ -1,6 +1,5 @@
 import { query } from "@/lib/db";
-import { normalizeRole } from "@/lib/rbac";
-import type { WorkspaceDefaults, WorkspaceLayout, WorkspacePreference } from "@/lib/workspace/types";
+import type { WorkspaceLayout, WorkspacePreference } from "@/lib/workspace/types";
 
 const DEFAULT_DENSITY = "compact";
 const MAX_JSON_BYTES = 4096;
@@ -191,38 +190,4 @@ export async function updateWorkspaceLayout(
     }
     throw error;
   }
-}
-
-export async function getWorkspaceDefaults(roleRaw: string): Promise<WorkspaceDefaults> {
-  const role = normalizeRole(roleRaw);
-  const res = await query(
-    `SELECT role, default_landing, density, scope, filters, widget_pins, layout, updated_at
-     FROM workspace_role_defaults
-     WHERE role = $1
-     LIMIT 1`,
-    [role]
-  );
-  const row = res.rows[0] as
-    | {
-        role: string;
-        default_landing: string | null;
-        density: string | null;
-        scope: Record<string, unknown> | null;
-        filters: Record<string, unknown> | null;
-        widget_pins: unknown[] | null;
-        layout: Record<string, unknown> | null;
-        updated_at: string | null;
-      }
-    | undefined;
-
-  return {
-    role,
-    default_landing: row?.default_landing ?? "/dashboard",
-    density: normalizeDensity(row?.density),
-    scope: normalizeObject(row?.scope),
-    filters: normalizeObject(row?.filters),
-    widget_pins: asStringList(row?.widget_pins),
-    layout: normalizeObject(row?.layout),
-    updated_at: row?.updated_at ?? null,
-  };
 }
