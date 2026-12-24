@@ -1,21 +1,34 @@
 import { query } from "@/lib/db";
 import { sendClientAgreementRenewalEmail } from "@/lib/clientRenewalEmail";
 
-const DEFAULT_NOTIFY = "vamshi.vaitla360@gmail.com";
-
 function formatEndDate(iso: string): string {
-  const t = Date.parse(iso);
+  const t = Date.parse(`${iso}T00:00:00Z`);
   if (Number.isNaN(t)) return iso;
   return new Intl.DateTimeFormat(undefined, {
     month: "short",
     day: "numeric",
     year: "numeric",
+    timeZone: "UTC",
   }).format(new Date(t));
+}
+
+function isEmailProviderConfigured(): boolean {
+  const hasResend = Boolean(
+    process.env.RESEND_API_KEY?.trim() && process.env.RESEND_FROM_EMAIL?.trim()
+  );
+  const hasSmtp = Boolean(
+    process.env.SMTP_HOST?.trim() &&
+      process.env.SMTP_PORT?.trim() &&
+      process.env.SMTP_USER?.trim() &&
+      process.env.SMTP_PASS?.trim()
+  );
+  return hasResend || hasSmtp;
 }
 
 /**
  * Finds clients whose agreement is within the renewal notice window (inclusive of end date),
- * sends one email per (client, agreement_end_date) to CLIENT_RENEWAL_NOTIFY_EMAIL (default static inbox).
+ * sends one email per (client, agreement_end_date) to CLIENT_RENEWAL_NOTIFY_EMAIL.
+ * Skips cleanly if CLIENT_RENEWAL_NOTIFY_EMAIL or email provider env vars are not configured.
  */
 export async function runClientRenewalEmails(): Promise<{
   due: number;
@@ -23,12 +36,14 @@ export async function runClientRenewalEmails(): Promise<{
   skipped?: boolean;
   reason?: string;
 }> {
-  const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS } = process.env;
-  if (!SMTP_HOST || !SMTP_PORT || !SMTP_USER || !SMTP_PASS) {
-    return { due: 0, sent: 0, skipped: true, reason: "smtp_not_configured" };
+  const notifyTo = String(process.env.CLIENT_RENEWAL_NOTIFY_EMAIL || "").trim();
+  if (!notifyTo) {
+    return { due: 0, sent: 0, skipped: true, reason: "notify_email_not_configured" };
   }
 
-  const notifyTo = process.env.CLIENT_RENEWAL_NOTIFY_EMAIL || DEFAULT_NOTIFY;
+  if (!isEmailProviderConfigured()) {
+    return { due: 0, sent: 0, skipped: true, reason: "email_not_configured" };
+  }
 
   const due = await query(
     `
@@ -72,7 +87,7 @@ export async function runClientRenewalEmails(): Promise<{
       renewalNoticeDays: row.notice_days,
     });
     if (!r.sent) {
-      console.warn("[client-renewal-emails] send failed:", row.client_name, r);
+      console.warn("[client-renewal-emails] send failed:", row.client_name, r.reason);
       continue;
     }
     await query(

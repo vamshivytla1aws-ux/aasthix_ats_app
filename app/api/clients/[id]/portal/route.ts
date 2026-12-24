@@ -4,22 +4,14 @@ import { requirePermission } from "@/lib/rbac";
 import { generateOpaqueToken, hashOpaqueToken } from "@/lib/portalToken";
 import { parsePositiveInt } from "@/lib/security";
 import { writeAuditLog } from "@/lib/auditLog";
+import { canEditClient } from "@/lib/clients/access";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function canSeeAllClients(access: { role: string; access_scope: string }) {
-  const role = String(access.role || "").toLowerCase();
-  return role === "workspace_owner" || role === "admin" || access.access_scope === "all";
-}
-
-async function ensureClientAccess(clientId: number, access: { user_id: number; role: string; access_scope: string }) {
-  const seeAll = canSeeAllClients(access);
-  const res = await query(
-    `SELECT id, name FROM vendors WHERE id = $1 ${seeAll ? "" : "AND created_by_user_id = $2"} LIMIT 1`,
-    seeAll ? [clientId] : [clientId, access.user_id],
-  );
-  return res.rows[0] || null;
+async function loadClientOwner(clientId: number) {
+  const res = await query(`SELECT id, name, created_by_user_id FROM vendors WHERE id = $1 LIMIT 1`, [clientId]);
+  return (res.rows[0] as { id: number; name: string; created_by_user_id: number | null } | undefined) || null;
 }
 
 export async function GET(_request: Request, { params }: { params: { id: string } }) {
@@ -27,7 +19,7 @@ export async function GET(_request: Request, { params }: { params: { id: string 
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
   const clientId = parsePositiveInt(params.id);
   if (!clientId) return NextResponse.json({ error: "Invalid client id" }, { status: 400 });
-  if (!(await ensureClientAccess(clientId, auth.access))) {
+  if (!(await loadClientOwner(clientId))) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
   try {
@@ -37,7 +29,7 @@ export async function GET(_request: Request, { params }: { params: { id: string 
          FROM client_portal_invites
          WHERE client_id = $1
          ORDER BY created_at DESC`,
-        [clientId],
+        [clientId]
       ),
       query(
         `SELECT f.id, f.application_id, f.decision, f.comment, f.reviewer_name, f.updated_at,
@@ -50,12 +42,12 @@ export async function GET(_request: Request, { params }: { params: { id: string 
          WHERE i.client_id = $1
          ORDER BY f.updated_at DESC
          LIMIT 50`,
-        [clientId],
+        [clientId]
       ),
     ]);
     return NextResponse.json(
       { invites: invites.rows || [], feedback: feedback.rows || [] },
-      { headers: { "Cache-Control": "private, no-store" } },
+      { headers: { "Cache-Control": "private, no-store" } }
     );
   } catch (err: any) {
     if (err?.code === "42P01") return NextResponse.json({ invites: [], feedback: [], migration_required: true });
@@ -69,13 +61,16 @@ export async function POST(request: Request, { params }: { params: { id: string 
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
   const clientId = parsePositiveInt(params.id);
   if (!clientId) return NextResponse.json({ error: "Invalid client id" }, { status: 400 });
-  if (!(await ensureClientAccess(clientId, auth.access))) {
-    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  const client = await loadClientOwner(clientId);
+  if (!client) return NextResponse.json({ error: "Not found" }, { status: 404 });
+  if (!canEditClient(client.created_by_user_id, auth.access)) {
+    return NextResponse.json({ error: "Forbidden: you can only manage portal invites for clients you own." }, { status: 403 });
   }
 
-  const body = (await request.json().catch(() => ({}))) as { label?: string; expires_days?: number };
+  const body = (await request.json().catch(() => null)) as { label?: string; expires_days?: number } | null;
   const label = (String(body?.label || "Hiring Manager Review").trim() || "Hiring Manager Review").slice(0, 120);
-  const days = Math.min(90, Math.max(1, Number(body?.expires_days || 14)));
+  const rawDays = Number(body?.expires_days);
+  const days = Number.isFinite(rawDays) && rawDays >= 1 ? Math.min(90, Math.trunc(rawDays)) : 14;
   const rawToken = generateOpaqueToken();
   const tokenHash = hashOpaqueToken(rawToken);
   const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
@@ -85,7 +80,7 @@ export async function POST(request: Request, { params }: { params: { id: string 
       `INSERT INTO client_portal_invites (client_id, label, token_hash, created_by_user_id, expires_at)
        VALUES ($1, $2, $3, $4, $5::timestamptz)
        RETURNING id, label, expires_at, created_at`,
-      [clientId, label, tokenHash, auth.access.user_id, expiresAt],
+      [clientId, label, tokenHash, auth.access.user_id, expiresAt]
     );
     await writeAuditLog({
       actorUserId: auth.access.user_id,
@@ -94,7 +89,7 @@ export async function POST(request: Request, { params }: { params: { id: string 
     });
     return NextResponse.json(
       { invite: ins.rows[0], token: rawToken, path: `/client-portal/${rawToken}` },
-      { status: 201, headers: { "Cache-Control": "private, no-store" } },
+      { status: 201, headers: { "Cache-Control": "private, no-store" } }
     );
   } catch (err: any) {
     if (err?.code === "42P01") {
@@ -111,12 +106,25 @@ export async function DELETE(request: Request, { params }: { params: { id: strin
   const clientId = parsePositiveInt(params.id);
   const inviteId = parsePositiveInt(new URL(request.url).searchParams.get("invite_id") || "");
   if (!clientId || !inviteId) return NextResponse.json({ error: "Invalid client or invite id" }, { status: 400 });
-  if (!(await ensureClientAccess(clientId, auth.access))) {
-    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  const client = await loadClientOwner(clientId);
+  if (!client) return NextResponse.json({ error: "Not found" }, { status: 404 });
+  if (!canEditClient(client.created_by_user_id, auth.access)) {
+    return NextResponse.json({ error: "Forbidden: you can only manage portal invites for clients you own." }, { status: 403 });
   }
-  await query(
-    `UPDATE client_portal_invites SET revoked_at = NOW() WHERE id = $1 AND client_id = $2`,
-    [inviteId, clientId],
+
+  const upd = await query(
+    `UPDATE client_portal_invites
+     SET revoked_at = COALESCE(revoked_at, NOW())
+     WHERE id = $1 AND client_id = $2
+     RETURNING id, revoked_at`,
+    [inviteId, clientId]
   );
+  if (!upd.rowCount) return NextResponse.json({ error: "Portal invite not found." }, { status: 404 });
+
+  await writeAuditLog({
+    actorUserId: auth.access.user_id,
+    action: "client.portal_invite.revoked",
+    metadata: { client_id: clientId, invite_id: inviteId },
+  });
   return NextResponse.json({ ok: true });
 }

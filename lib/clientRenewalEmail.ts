@@ -45,7 +45,7 @@ Please review and renew the agreement in the Clients section of the app.
     html,
   });
   if (!result.sent) {
-    return { sent: false, reason: result.reason === "email_not_configured" ? "smtp_not_configured" : result.detail || "send_failed" };
+    return { sent: false, reason: result.reason === "email_not_configured" ? "email_not_configured" : result.detail || "send_failed" };
   }
 
   return { sent: true };

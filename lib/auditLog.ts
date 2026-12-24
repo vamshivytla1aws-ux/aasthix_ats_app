@@ -27,7 +27,16 @@ export type AuditAction =
   | "job.bulk_deleted"
   | "job.cloned"
   | "job.team_updated"
-  | "job.jd_sent";
+  | "job.jd_sent"
+  | "client.created"
+  | "client.updated"
+  | "client.deleted"
+  | "client.placement_fee.created"
+  | "client.placement_fee.updated"
+  | "client.placement_fee.deleted"
+  | "client.portal_invite.created"
+  | "client.portal_invite.revoked"
+  | "client.renewal_alerts.run";
 
 export async function writeAuditLog(params: {
   actorUserId: number | null;
