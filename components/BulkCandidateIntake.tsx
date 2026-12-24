@@ -1,13 +1,15 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Files, Sparkles, UploadCloud, Wand2, X } from "lucide-react";
+import Link from "next/link";
+import { AlertTriangle, Files, Loader2, UploadCloud, Wand2, X } from "lucide-react";
 import { apiFetchJson } from "@/lib/apiClient";
 import Toast from "@/components/Toast";
 
 type Job = { id: number; title: string; company?: string | null };
 
 type ParsedRow = {
+  row_index: number;
   row_id: string;
   file_name: string;
   parse_ok: boolean;
@@ -45,11 +47,14 @@ type BulkParseResponse = {
 type BulkImportResponse = {
   total: number;
   imported: number;
+  skipped?: number;
   failed: number;
   results: Array<{
     file_name: string;
     ok: boolean;
+    skipped?: boolean;
     candidate_id?: number;
+    duplicate_candidate_id?: number;
     full_name?: string | null;
     email?: string | null;
     reason?: string;
@@ -68,53 +73,47 @@ export default function BulkCandidateIntake({ onImported }: { onImported: () => 
   const [rows, setRows] = useState<ParsedRow[]>([]);
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [createApplication, setCreateApplication] = useState(false);
-  const [selectedJobId, setSelectedJobId] = useState<string>("");
+  const [updateExisting, setUpdateExisting] = useState(false);
+  const [selectedJobId, setSelectedJobId] = useState("");
   const [report, setReport] = useState<BulkImportResponse | null>(null);
-  const [toast, setToast] = useState<{ message: string; variant: "success" | "error" } | null>(null);
+  const [toast, setToast] = useState<{ message: string; variant: "success" | "partial" | "error" } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const j = await apiFetchJson<Job[]>("/api/jobs");
-        if (!cancelled) setJobs(j);
-      } catch {
-        // optional
-      }
-    })();
+    apiFetchJson<Job[]>("/api/jobs")
+      .then((j) => {
+        if (!cancelled) setJobs(Array.isArray(j) ? j : []);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, []);
 
   const canParse = useMemo(() => files.length > 0 && !parsing && !importing, [files.length, parsing, importing]);
-  const selectedCount = useMemo(() => rows.filter((r) => selected[r.row_id]).length, [rows, selected]);
+  const selectedRows = useMemo(() => rows.filter((r) => selected[r.row_id]), [rows, selected]);
   const selectedWithDuplicate = useMemo(
-    () => rows.filter((r) => selected[r.row_id] && (r.duplicate_match.by_email || r.duplicate_match.by_phone)),
-    [rows, selected]
+    () => selectedRows.filter((r) => r.duplicate_match.by_email || r.duplicate_match.by_phone),
+    [selectedRows]
   );
   const canImport = useMemo(() => {
-    if (selectedCount <= 0 || parsing || importing) return false;
+    if (selectedRows.length <= 0 || parsing || importing) return false;
     if (createApplication && !selectedJobId) return false;
     return true;
-  }, [selectedCount, parsing, importing, createApplication, selectedJobId]);
+  }, [selectedRows.length, parsing, importing, createApplication, selectedJobId]);
 
   function addFiles(nextList: FileList | null) {
     if (!nextList) return;
     setReport(null);
     setRows([]);
     setSelected({});
-    const next = Array.from(nextList);
-    setFiles((prev) => {
-      const map = new Map<string, File>();
-      for (const f of prev) map.set(`${f.name}:${f.size}`, f);
-      for (const f of next) map.set(`${f.name}:${f.size}`, f);
-      return Array.from(map.values()).slice(0, 50);
-    });
+    setFiles((prev) => [...prev, ...Array.from(nextList)].slice(0, 50));
   }
 
-  function removeFile(name: string, size: number) {
-    setFiles((prev) => prev.filter((f) => !(f.name === name && f.size === size)));
+  function removeFileAt(index: number) {
+    setFiles((prev) => prev.filter((_, i) => i !== index));
+    setRows([]);
+    setSelected({});
   }
 
   async function runParse() {
@@ -125,18 +124,20 @@ export default function BulkCandidateIntake({ onImported }: { onImported: () => 
     try {
       const fd = new FormData();
       for (const f of files) fd.append("files", f);
-      const res = await apiFetchJson<BulkParseResponse>("/api/candidates/bulk-parse", {
-        method: "POST",
-        body: fd,
-      });
-      setRows(res.rows);
+      const res = await apiFetchJson<BulkParseResponse>("/api/candidates/bulk-parse", { method: "POST", body: fd });
+      const normalizedRows = res.rows.map((r, i) => ({
+        ...r,
+        row_index: typeof r.row_index === "number" ? r.row_index : i,
+      }));
+      setRows(normalizedRows);
       const nextSelected: Record<string, boolean> = {};
-      for (const row of res.rows) {
-        nextSelected[row.row_id] = row.parse_ok && Boolean(row.email) && Boolean(row.full_name);
+      for (const row of normalizedRows) {
+        const isDup = row.duplicate_match.by_email || row.duplicate_match.by_phone;
+        nextSelected[row.row_id] = row.parse_ok && Boolean(row.email) && Boolean(row.full_name) && !isDup;
       }
       setSelected(nextSelected);
       setToast({
-        message: `Parsed ${res.parsed_ok}/${res.total}. Review and edit rows before importing.`,
+        message: `Parsed ${res.parsed_ok}/${res.total} resumes. Review duplicates & fields before importing.`,
         variant: "success",
       });
     } catch (err: any) {
@@ -156,29 +157,33 @@ export default function BulkCandidateIntake({ onImported }: { onImported: () => 
     setToast(null);
     setReport(null);
     try {
-      const payload = {
-        options: {
-          create_application: createApplication,
-          job_id: createApplication ? Number(selectedJobId) : null,
-        },
-        rows: rows
-          .filter((r) => selected[r.row_id])
-          .map((r) => ({
-            file_name: r.file_name,
-            full_name: (r.full_name || "").trim() || null,
-            email: (r.email || "").trim() || null,
-            phone: (r.phone || "").trim() || null,
-            location: (r.location || "").trim() || null,
-            linkedin_url: (r.linkedin_url || "").trim() || null,
-            skills: (r.skills || "").trim() || null,
-            resume_url: r.resume_url || null,
-          })),
-      };
+      // Index files strictly by position in selectedRows so duplicate filenames never collide.
+      const manifestRows = selectedRows.map((r, idx) => ({
+        row_index: idx,
+        file_name: r.file_name,
+        full_name: (r.full_name || "").trim() || null,
+        email: (r.email || "").trim() || null,
+        phone: (r.phone || "").trim() || null,
+        location: (r.location || "").trim() || null,
+        linkedin_url: (r.linkedin_url || "").trim() || null,
+        skills: (r.skills || "").trim() || null,
+        resume_url: r.resume_url || null,
+      }));
       const fd = new FormData();
-      fd.append("manifest", JSON.stringify(payload));
-      const selectedFileNames = new Set(payload.rows.map((r) => r.file_name));
-      for (const file of files) {
-        if (selectedFileNames.has(file.name)) fd.append("files", file);
+      fd.append(
+        "manifest",
+        JSON.stringify({
+          options: {
+            create_application: createApplication,
+            job_id: createApplication ? Number(selectedJobId) : null,
+            update_existing: updateExisting,
+          },
+          rows: manifestRows,
+        })
+      );
+      for (const r of selectedRows) {
+        const file = files[r.row_index];
+        if (file) fd.append("files", file);
       }
 
       const res = await apiFetchJson<BulkImportResponse>("/api/candidates/bulk-import", {
@@ -187,10 +192,14 @@ export default function BulkCandidateIntake({ onImported }: { onImported: () => 
       });
       setReport(res);
       onImported();
-      if (res.failed === 0) {
-        setToast({ message: `Imported ${res.imported} candidate(s) successfully.`, variant: "success" });
+      const skipped = Number(res.skipped ?? 0);
+      if (res.failed === 0 && skipped === 0) {
+        setToast({ message: `Imported ${res.imported} candidate(s).`, variant: "success" });
       } else {
-        setToast({ message: `Imported ${res.imported}/${res.total}. Check failed rows below.`, variant: "error" });
+        setToast({
+          message: `Imported ${res.imported} · Skipped ${skipped} · Failed ${res.failed}.`,
+          variant: res.failed > 0 ? "partial" : "success",
+        });
       }
     } catch (err: any) {
       setToast({ message: err.message || "Bulk import failed", variant: "error" });
@@ -200,23 +209,16 @@ export default function BulkCandidateIntake({ onImported }: { onImported: () => 
   }
 
   return (
-    <div className="relative rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+    <div className="relative space-y-4">
       {toast ? <Toast message={toast.message} variant={toast.variant} onClose={() => setToast(null)} /> : null}
 
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <div className="inline-flex items-center gap-2 rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-800 ring-1 ring-indigo-100">
-            <Sparkles className="h-3.5 w-3.5" aria-hidden />
-            AI bulk intake
-          </div>
-          <h3 className="mt-2 text-base font-semibold text-slate-900">Upload multiple resumes</h3>
-          <p className="mt-1 text-sm text-slate-600">
-            Two-step intake: parse resumes with AI confidence, review duplicate warnings, then import selected rows.
-          </p>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-xs text-slate-600">
+          Step 1: parse PDF/DOC/DOCX locally (max 50 files, 10 MB each). Step 2: review matches and import.
+        </p>
         <label
           htmlFor="bulk-resume-input"
-          className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow-sm hover:bg-slate-50"
+          className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-sm hover:border-[#0f766e] hover:text-[#0f766e]"
         >
           <UploadCloud className="h-4 w-4" aria-hidden />
           Select files
@@ -227,29 +229,29 @@ export default function BulkCandidateIntake({ onImported }: { onImported: () => 
         id="bulk-resume-input"
         type="file"
         multiple
-        accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         className="sr-only"
         onChange={(e) => addFiles(e.target.files)}
         disabled={importing || parsing}
       />
 
-      <div className="mt-4 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-3">
+      <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-3">
         {files.length === 0 ? (
-          <div className="text-sm text-slate-500">No files selected yet.</div>
+          <div className="text-xs text-slate-500">No resumes selected yet.</div>
         ) : (
           <>
-            <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-slate-800">
-              <Files className="h-4 w-4 text-slate-500" aria-hidden />
-              {files.length} file(s) selected
+            <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-slate-700">
+              <Files className="h-3.5 w-3.5 text-slate-500" aria-hidden />
+              {files.length} file(s) queued
             </div>
-            <div className="max-h-40 space-y-1 overflow-y-auto pr-1">
-              {files.map((f) => (
-                <div key={`${f.name}:${f.size}`} className="flex items-center justify-between rounded-lg bg-white px-3 py-2 text-xs">
+            <div className="max-h-36 space-y-1 overflow-y-auto pr-1">
+              {files.map((f, idx) => (
+                <div key={`${idx}-${f.name}-${f.size}`} className="flex items-center justify-between rounded-lg bg-white px-3 py-1.5 text-xs">
                   <span className="truncate pr-3 text-slate-700">{f.name}</span>
                   <button
                     type="button"
-                    onClick={() => removeFile(f.name, f.size)}
-                    className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                    onClick={() => removeFileAt(idx)}
+                    className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-800"
                     aria-label={`Remove ${f.name}`}
                     disabled={importing || parsing}
                   >
@@ -262,81 +264,99 @@ export default function BulkCandidateIntake({ onImported }: { onImported: () => 
         )}
       </div>
 
-      <div className="mt-4 flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
-          onClick={runParse}
+          onClick={() => void runParse()}
           disabled={!canParse}
-          className="inline-flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-5 py-2.5 text-sm font-semibold text-indigo-800 shadow-sm transition hover:bg-indigo-100 disabled:opacity-45"
+          className="inline-flex items-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-4 py-2 text-xs font-semibold text-[#0f766e] hover:bg-teal-100 disabled:opacity-45"
         >
-          {parsing ? <span className="h-4 w-4 animate-spin rounded-full border-2 border-indigo-400/40 border-t-indigo-700" /> : <Wand2 className="h-4 w-4" />}
-          {parsing ? "Parsing..." : "Parse resumes"}
+          {parsing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wand2 className="h-3.5 w-3.5" />}
+          {parsing ? "Parsing…" : "Parse resumes"}
         </button>
         <button
           type="button"
-          onClick={runBulkImport}
+          onClick={() => void runBulkImport()}
           disabled={!canImport}
-          className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-md shadow-indigo-600/20 transition hover:bg-indigo-700 disabled:opacity-45"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-[#0f766e] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0d5f59] disabled:opacity-45"
         >
-          {importing ? <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" /> : <Sparkles className="h-4 w-4" />}
-          {importing ? "Importing..." : `Import selected (${selectedCount})`}
+          {importing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+          {importing ? "Importing…" : `Import selected (${selectedRows.length})`}
         </button>
       </div>
 
       {rows.length > 0 ? (
         <>
-          <div className="mt-4 rounded-xl border border-slate-200 bg-amber-50/60 p-3 text-xs text-amber-900">
-            <div className="font-semibold">Duplicate warning panel</div>
-            {selectedWithDuplicate.length === 0 ? (
-              <div className="mt-1 text-emerald-700">No duplicate warnings for selected rows.</div>
-            ) : (
+          {selectedWithDuplicate.length > 0 ? (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+              <div className="flex items-center gap-1.5 font-semibold">
+                <AlertTriangle className="h-3.5 w-3.5 text-amber-700" />
+                {selectedWithDuplicate.length} selected row(s) match existing candidates
+              </div>
               <div className="mt-2 space-y-1">
                 {selectedWithDuplicate.map((r) => (
-                  <div key={r.row_id} className="rounded-lg bg-white px-2 py-1.5">
-                    <AlertTriangle className="mr-1 inline h-3.5 w-3.5 text-amber-600" />
-                    {r.file_name}: duplicate by {r.duplicate_match.by_email ? "email" : ""}
-                    {r.duplicate_match.by_email && r.duplicate_match.by_phone ? " and " : ""}
-                    {r.duplicate_match.by_phone ? "phone" : ""}
-                    {r.duplicate_match.existing.length > 0 ? ` -> ${r.duplicate_match.existing.map((x) => x.full_name).join(", ")}` : ""}
+                  <div key={r.row_id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5">
+                    <span>
+                      <strong>{r.file_name}</strong>: matched by{" "}
+                      {[r.duplicate_match.by_email && "email", r.duplicate_match.by_phone && "phone"].filter(Boolean).join(" & ")}
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {r.duplicate_match.existing.map((ex) => (
+                        <Link
+                          key={ex.id}
+                          href={`/candidates/${ex.id}`}
+                          className="font-semibold text-[#0f766e] hover:underline"
+                        >
+                          Open {ex.full_name} →
+                        </Link>
+                      ))}
+                    </div>
                   </div>
                 ))}
               </div>
-            )}
-          </div>
+            </div>
+          ) : null}
 
-          <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-            <label className="inline-flex items-center gap-2 text-sm font-semibold text-slate-800">
+          <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs sm:grid-cols-2">
+            <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-slate-800">
               <input
                 type="checkbox"
-                checked={createApplication}
-                onChange={(e) => setCreateApplication(e.target.checked)}
+                checked={updateExisting}
+                onChange={(e) => setUpdateExisting(e.target.checked)}
                 disabled={importing || parsing}
               />
-              Create application too (auto-push to pipeline Applied stage)
+              Update existing matches (fill blank fields only)
             </label>
-            {createApplication ? (
-              <div className="mt-2">
+            <div className="space-y-2">
+              <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-slate-800">
+                <input
+                  type="checkbox"
+                  checked={createApplication}
+                  onChange={(e) => setCreateApplication(e.target.checked)}
+                  disabled={importing || parsing}
+                />
+                Also add to a job (Applied stage)
+              </label>
+              {createApplication ? (
                 <select
-                  className="w-full max-w-md rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
                   value={selectedJobId}
                   onChange={(e) => setSelectedJobId(e.target.value)}
-                  disabled={importing || parsing}
                 >
-                  <option value="">Select job for pipeline application</option>
+                  <option value="">Select job…</option>
                   {jobs.map((j) => (
                     <option key={j.id} value={String(j.id)}>
-                      {j.title}
-                      {j.company ? ` · ${j.company}` : ""}
+                      {j.title}{j.company ? ` · ${j.company}` : ""}
                     </option>
                   ))}
                 </select>
-              </div>
-            ) : null}
+              ) : null}
+            </div>
           </div>
 
-          <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-            <div className="mb-3 flex items-center justify-between gap-3">
-              <div className="text-sm font-semibold text-slate-900">Review parsed rows before save</div>
+          <div className="rounded-xl border border-slate-200 bg-white">
+            <div className="flex items-center justify-between border-b border-slate-100 px-3 py-2">
+              <span className="text-xs font-semibold text-slate-800">Review parsed rows</span>
               <button
                 type="button"
                 onClick={() => {
@@ -345,53 +365,73 @@ export default function BulkCandidateIntake({ onImported }: { onImported: () => 
                   for (const r of rows) next[r.row_id] = !all;
                   setSelected(next);
                 }}
-                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                disabled={importing || parsing}
+                className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
               >
                 Toggle all
               </button>
             </div>
-            <div className="max-h-[420px] overflow-auto rounded-lg border border-slate-200 bg-white">
-              <table className="min-w-[1220px] w-full text-xs">
-                <thead className="sticky top-0 bg-slate-100 text-slate-700">
+            <div className="max-h-[340px] overflow-auto">
+              <table className="w-full min-w-[1060px] text-xs">
+                <thead className="sticky top-0 bg-slate-50 text-slate-600">
                   <tr>
-                    <th className="px-2 py-2 text-left">Import</th>
+                    <th className="px-2 py-2 text-left">Use</th>
                     <th className="px-2 py-2 text-left">File</th>
-                    <th className="px-2 py-2 text-left">Confidence</th>
+                    <th className="px-2 py-2 text-left">Match</th>
                     <th className="px-2 py-2 text-left">Full name</th>
                     <th className="px-2 py-2 text-left">Email</th>
                     <th className="px-2 py-2 text-left">Phone</th>
                     <th className="px-2 py-2 text-left">Location</th>
-                    <th className="px-2 py-2 text-left">LinkedIn</th>
                     <th className="px-2 py-2 text-left">Skills</th>
                   </tr>
                 </thead>
-                <tbody>
-                  {rows.map((r) => (
-                    <tr key={r.row_id} className="border-t border-slate-100 align-top">
-                      <td className="px-2 py-2">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(selected[r.row_id])}
-                          onChange={(e) => setSelected((prev) => ({ ...prev, [r.row_id]: e.target.checked }))}
-                          disabled={importing || parsing}
-                        />
-                      </td>
-                      <td className="px-2 py-2 text-slate-700">{r.file_name}</td>
-                      <td className="px-2 py-2">
-                        <span className="rounded-full bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-700">{pct(r.confidence.overall)}</span>
-                        {(r.duplicate_match.by_email || r.duplicate_match.by_phone) ? (
-                          <div className="mt-1 text-[10px] font-semibold text-amber-700">Duplicate</div>
-                        ) : null}
-                      </td>
-                      <td className="px-2 py-2"><input value={r.full_name || ""} onChange={(e) => updateRow(r.row_id, { full_name: e.target.value })} className="w-40 rounded border border-slate-200 px-2 py-1" disabled={importing || parsing} /></td>
-                      <td className="px-2 py-2"><input value={r.email || ""} onChange={(e) => updateRow(r.row_id, { email: e.target.value })} className="w-52 rounded border border-slate-200 px-2 py-1" disabled={importing || parsing} /></td>
-                      <td className="px-2 py-2"><input value={r.phone || ""} onChange={(e) => updateRow(r.row_id, { phone: e.target.value })} className="w-32 rounded border border-slate-200 px-2 py-1" disabled={importing || parsing} /></td>
-                      <td className="px-2 py-2"><input value={r.location || ""} onChange={(e) => updateRow(r.row_id, { location: e.target.value })} className="w-40 rounded border border-slate-200 px-2 py-1" disabled={importing || parsing} /></td>
-                      <td className="px-2 py-2"><input value={r.linkedin_url || ""} onChange={(e) => updateRow(r.row_id, { linkedin_url: e.target.value })} className="w-52 rounded border border-slate-200 px-2 py-1" disabled={importing || parsing} /></td>
-                      <td className="px-2 py-2"><input value={r.skills || ""} onChange={(e) => updateRow(r.row_id, { skills: e.target.value })} className="w-64 rounded border border-slate-200 px-2 py-1" disabled={importing || parsing} /></td>
-                    </tr>
-                  ))}
+                <tbody className="divide-y divide-slate-100">
+                  {rows.map((r) => {
+                    const isDup = r.duplicate_match.by_email || r.duplicate_match.by_phone;
+                    return (
+                      <tr key={r.row_id} className={!r.parse_ok ? "bg-rose-50/40" : isDup ? "bg-amber-50/40" : ""}>
+                        <td className="px-2 py-2">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selected[r.row_id])}
+                            disabled={!r.parse_ok}
+                            onChange={(e) => setSelected((prev) => ({ ...prev, [r.row_id]: e.target.checked }))}
+                          />
+                        </td>
+                        <td className="max-w-[160px] truncate px-2 py-2 text-slate-700" title={r.file_name}>
+                          {r.file_name}
+                          {r.parse_error ? <div className="text-[10px] text-rose-600">{r.parse_error}</div> : null}
+                        </td>
+                        <td className="px-2 py-2">
+                          <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-semibold text-[#0f766e]">
+                            {pct(r.confidence.overall)}
+                          </span>
+                          {isDup && r.duplicate_match.existing[0] ? (
+                            <Link
+                              href={`/candidates/${r.duplicate_match.existing[0].id}`}
+                              className="mt-0.5 block text-[10px] font-semibold text-amber-800 hover:underline"
+                            >
+                              Duplicate →
+                            </Link>
+                          ) : null}
+                        </td>
+                        <td className="px-2 py-2">
+                          <input value={r.full_name || ""} onChange={(e) => updateRow(r.row_id, { full_name: e.target.value })} className="w-36 rounded border border-slate-200 px-2 py-1" />
+                        </td>
+                        <td className="px-2 py-2">
+                          <input value={r.email || ""} onChange={(e) => updateRow(r.row_id, { email: e.target.value })} className="w-48 rounded border border-slate-200 px-2 py-1" />
+                        </td>
+                        <td className="px-2 py-2">
+                          <input value={r.phone || ""} onChange={(e) => updateRow(r.row_id, { phone: e.target.value })} className="w-32 rounded border border-slate-200 px-2 py-1" />
+                        </td>
+                        <td className="px-2 py-2">
+                          <input value={r.location || ""} onChange={(e) => updateRow(r.row_id, { location: e.target.value })} className="w-32 rounded border border-slate-200 px-2 py-1" />
+                        </td>
+                        <td className="px-2 py-2">
+                          <input value={r.skills || ""} onChange={(e) => updateRow(r.row_id, { skills: e.target.value })} className="w-56 rounded border border-slate-200 px-2 py-1" />
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -400,22 +440,21 @@ export default function BulkCandidateIntake({ onImported }: { onImported: () => 
       ) : null}
 
       {report ? (
-        <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-          <div className="text-sm font-semibold text-slate-900">
-            Import report: {report.imported}/{report.total} imported ({report.failed} failed)
+        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs">
+          <div className="font-semibold text-slate-900">
+            Import summary: {report.imported} imported · {Number(report.skipped ?? 0)} skipped · {report.failed} failed
           </div>
-          <div className="mt-2 max-h-56 space-y-1 overflow-y-auto pr-1 text-xs">
+          <div className="mt-2 max-h-48 space-y-1 overflow-y-auto pr-1">
             {report.results.map((r, idx) => (
-              <div key={`${r.file_name}-${idx}`} className="rounded-lg bg-white px-3 py-2">
-                {r.ok ? (
-                  <span className="text-emerald-700">
-                    {r.file_name} {"->"} {r.full_name || "Candidate"} ({r.email || "no email"})
-                  </span>
-                ) : (
-                  <span className="text-rose-700">
-                    {r.file_name} {"->"} {r.reason || "Failed"}
-                  </span>
-                )}
+              <div key={`${r.file_name}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-3 py-1.5">
+                <span className={r.ok ? "text-emerald-700" : r.skipped ? "text-amber-800" : "text-rose-700"}>
+                  {r.file_name} → {r.ok ? `${r.full_name || "Candidate"} (${r.email || ""})` : r.reason || "Failed"}
+                </span>
+                {(r.duplicate_candidate_id || r.candidate_id) ? (
+                  <Link href={`/candidates/${r.duplicate_candidate_id ?? r.candidate_id}`} className="font-semibold text-[#0f766e] hover:underline">
+                    Open profile →
+                  </Link>
+                ) : null}
               </div>
             ))}
           </div>
