@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
-import { applicationAccessPredicate, hasJobTeamTable } from "@/lib/applicationVisibility";
+import { applicationAccessPredicate, hasJobTeamTable, isActiveAssignableUser } from "@/lib/applicationVisibility";
+import { expireApplicationAlerts, notifyApplicationsAssigned, parseInterviewAttendeeEmails } from "@/lib/applicationLifecycle";
 import { fetchApplicationCardRow, fetchApplicationsRows } from "@/lib/applicationCard";
+import { writeAuditLog } from "@/lib/auditLog";
 import { createAndSendScreeningTest } from "@/lib/screeningWorkflow";
 import { logScreeningAudit } from "@/lib/screeningAudit";
 import { recordDispositionEvent, validateDispositionReason } from "@/lib/dispositionAudit";
@@ -20,19 +22,7 @@ const INTERVIEW_SUBSTATUSES = ["scheduled", "completed_followup", "no_show", "ca
 type InterviewSubstatus = (typeof INTERVIEW_SUBSTATUSES)[number];
 
 function normalizeInterviewAttendeeEmails(value: unknown) {
-  const rawValues = Array.isArray(value)
-    ? value
-    : typeof value === "string"
-      ? value.split(/[\n,;]/g)
-      : [];
-  return Array.from(
-    new Set(
-      rawValues
-        .map((item) => String(item || "").trim().toLowerCase())
-        .filter(Boolean)
-        .filter((item) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item))
-    )
-  ).slice(0, 25);
+  return parseInterviewAttendeeEmails(value);
 }
 
 function normalizeMeetingSyncStatus(status: string | null | undefined) {
@@ -153,6 +143,7 @@ async function loadPreviousApplicationState(
         a.calendar_sync_error AS prev_calendar_sync_error,
         a.calendar_organizer_email AS prev_calendar_organizer_email,
         a.job_id AS prev_job_id,
+        a.assigned_recruiter_user_id AS prev_assigned_recruiter_user_id,
         a.current_interview_round_id AS prev_round_id,
         a.current_interview_round_order AS prev_round_order,
         jir.round_label AS prev_round_label,
@@ -182,6 +173,7 @@ async function loadPreviousApplicationState(
         NULL::text AS prev_calendar_sync_error,
         NULL::text AS prev_calendar_organizer_email,
         a.job_id AS prev_job_id,
+        NULL::bigint AS prev_assigned_recruiter_user_id,
         NULL::bigint AS prev_round_id,
         NULL::int AS prev_round_order,
         NULL::text AS prev_round_label,
@@ -451,21 +443,61 @@ export async function GET(request: Request) {
     const companyParam = (url?.searchParams.get("company") ?? "").trim();
     const assignedToParam = (url?.searchParams.get("assigned_to") ?? "").trim();
     const agingParam = url.searchParams.get("aging");
+    const includeRejectedRaw = (url?.searchParams.get("include_rejected") ?? "").trim().toLowerCase();
+    const sortParam = (url?.searchParams.get("sort") ?? "recent").trim().toLowerCase();
+    const limitRaw = url?.searchParams.get("limit");
+    const offsetRaw = url?.searchParams.get("offset");
     const interviewOverview = ["1", "true", "yes"].includes(
       (url?.searchParams.get("interview_overview") ?? "").trim().toLowerCase()
     );
 
+    const SORT_SQL: Record<string, string> = {
+      recent: "ORDER BY a.updated_at DESC NULLS LAST, a.id DESC",
+      stale: "ORDER BY a.updated_at ASC NULLS LAST, a.id ASC",
+      upcoming_interview:
+        "ORDER BY CASE WHEN a.interview_datetime IS NOT NULL AND a.interview_datetime >= NOW() THEN 0 WHEN a.interview_datetime IS NOT NULL THEN 1 ELSE 2 END ASC, a.interview_datetime ASC NULLS LAST, a.updated_at DESC NULLS LAST, a.id DESC",
+      name: "ORDER BY LOWER(COALESCE(c.full_name, '')) ASC, a.id ASC",
+    };
+    const orderBySql = SORT_SQL[sortParam];
+    if (!orderBySql) {
+      return NextResponse.json(
+        { error: `sort must be one of: ${Object.keys(SORT_SQL).join(", ")}` },
+        { status: 400 }
+      );
+    }
+
+    let limit: number | null = null;
+    if (limitRaw !== null && limitRaw.trim() !== "") {
+      const parsed = Number(limitRaw);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 500) {
+        return NextResponse.json({ error: "limit must be an integer between 1 and 500" }, { status: 400 });
+      }
+      limit = parsed;
+    }
+
+    let offset = 0;
+    if (offsetRaw !== null && offsetRaw.trim() !== "") {
+      const parsed = Number(offsetRaw);
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        return NextResponse.json({ error: "offset must be a non-negative integer" }, { status: 400 });
+      }
+      offset = parsed;
+    }
+
     const where: string[] = [];
     const params: any[] = [];
 
-    // Single-tenant org: anyone with pipeline.view sees all applications (not only creator / job_team).
+    // Recruiters see all applications; can_edit reflects applicationAccessPredicate so UI locks others.
     if (agingParam === "1") {
       where.push("a.stage NOT IN ('Selected', 'Rejected') AND a.updated_at < NOW() - INTERVAL '7 days'");
     }
 
     if (q.length > 0) {
       params.push(`%${q}%`);
-      where.push(`c.full_name ILIKE $${params.length}`);
+      const p = `$${params.length}`;
+      where.push(
+        `(c.full_name ILIKE ${p} OR COALESCE(c.email, '') ILIKE ${p} OR COALESCE(c.phone, '') ILIKE ${p} OR COALESCE(j.title, '') ILIKE ${p} OR COALESCE(j.company, '') ILIKE ${p})`
+      );
     }
 
     if (stageParam.length > 0) {
@@ -479,6 +511,8 @@ export async function GET(request: Request) {
       where.push(`a.stage = $${params.length}`);
     } else if (interviewOverview) {
       where.push(`(a.stage = 'Interview' OR a.rejected_in_round_order IS NOT NULL OR a.selected_after_rounds IS NOT NULL)`);
+    } else if (includeRejectedRaw === "0" || includeRejectedRaw === "false") {
+      where.push(`a.stage <> 'Rejected'`);
     }
 
     if (jobIdParam.length > 0) {
@@ -496,26 +530,65 @@ export async function GET(request: Request) {
     }
 
     if (assignedToParam.length > 0 && assignedToParam !== "all") {
-      const mine = assignedToParam.toLowerCase() === "me";
-      const uid = mine ? user.user_id : Number(assignedToParam);
-      if (!mine && (!Number.isFinite(uid) || uid <= 0)) {
-        return NextResponse.json(
-          { error: "assigned_to must be 'me', 'all', or a numeric user id" },
-          { status: 400 }
-        );
+      const normalized = assignedToParam.toLowerCase();
+      if (normalized === "unassigned") {
+        where.push(`a.assigned_recruiter_user_id IS NULL`);
+      } else {
+        const mine = normalized === "me";
+        const uid = mine ? user.user_id : Number(assignedToParam);
+        if (!mine && (!Number.isFinite(uid) || uid <= 0)) {
+          return NextResponse.json(
+            { error: "assigned_to must be 'me', 'all', 'unassigned', or a numeric user id" },
+            { status: 400 }
+          );
+        }
+        params.push(uid);
+        where.push(`a.assigned_recruiter_user_id = $${params.length}`);
       }
-      params.push(uid);
-      where.push(`a.assigned_recruiter_user_id = $${params.length}`);
     }
 
     const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    let totalCount: number | null = null;
+    if (limit !== null) {
+      const countRes = await query(
+        `
+        SELECT COUNT(*)::int AS total
+        FROM applications a
+        JOIN candidates c ON c.id = a.candidate_id
+        JOIN jobs j ON j.id = a.job_id
+        ${whereSql}
+        `,
+        params
+      );
+      totalCount = Number(countRes.rows[0]?.total ?? 0);
+    }
+
+    const listParams = [...params];
+    let paginationSql = "";
+    if (limit !== null) {
+      listParams.push(limit);
+      const limitPlaceholder = `$${listParams.length}`;
+      listParams.push(offset);
+      const offsetPlaceholder = `$${listParams.length}`;
+      paginationSql = ` LIMIT ${limitPlaceholder} OFFSET ${offsetPlaceholder}`;
+    }
+
+    const hasTeam = await hasJobTeamTable();
+    const canManagePipeline = user.permissions["pipeline.manage"] !== false;
 
     const result = await fetchApplicationsRows({
-      whereClause: `${whereSql} ORDER BY a.updated_at DESC NULLS LAST, a.id DESC`,
-      params,
+      whereClause: `${whereSql} ${orderBySql}${paginationSql}`,
+      params: listParams,
+      viewerUserId: user.user_id,
+      hasTeam,
+      canManagePipeline,
     });
 
-    return NextResponse.json(result.rows);
+    const response = NextResponse.json(result.rows);
+    if (totalCount !== null) {
+      response.headers.set("X-Total-Count", String(totalCount));
+    }
+    return response;
   } catch (error) {
     console.error("Error fetching applications", error);
     return NextResponse.json({ error: "Failed to fetch applications" }, { status: 500 });
@@ -563,9 +636,12 @@ export async function POST(request: Request) {
           : user.user_id;
 
     if (ownerId !== null) {
-      const uchk = await query(`SELECT 1 FROM users WHERE id = $1`, [ownerId]);
-      if (!uchk.rowCount) {
-        return NextResponse.json({ error: "assigned_recruiter_user_id is not a valid user" }, { status: 400 });
+      const validOwner = await isActiveAssignableUser(ownerId);
+      if (!validOwner) {
+        return NextResponse.json(
+          { error: "assigned_recruiter_user_id must be an active user" },
+          { status: 400 }
+        );
       }
     }
 
@@ -597,29 +673,40 @@ export async function POST(request: Request) {
         NULL,
         CASE WHEN COALESCE($3, 'Applied') = 'Interview' THEN NULL ELSE 'not_started' END
       )
-      ON CONFLICT (candidate_id, job_id) DO UPDATE
-        SET stage = COALESCE(EXCLUDED.stage, applications.stage),
-            status = COALESCE(EXCLUDED.stage, applications.status),
-            updated_at = NOW(),
-            assigned_recruiter_user_id = COALESCE(EXCLUDED.assigned_recruiter_user_id, applications.assigned_recruiter_user_id),
-            current_interview_round_id = CASE
-              WHEN COALESCE(EXCLUDED.stage, applications.stage) = 'Interview' THEN applications.current_interview_round_id
-              ELSE NULL
-            END,
-            current_interview_round_order = CASE
-              WHEN COALESCE(EXCLUDED.stage, applications.stage) = 'Interview' THEN applications.current_interview_round_order
-              ELSE NULL
-            END,
-            interview_round_status = CASE
-              WHEN COALESCE(EXCLUDED.stage, applications.stage) = 'Interview' THEN applications.interview_round_status
-              ELSE 'not_started'
-            END
-      RETURNING id, candidate_id, job_id, stage, updated_at
+      ON CONFLICT (candidate_id, job_id) DO NOTHING
+      RETURNING id, candidate_id, job_id, stage, updated_at, assigned_recruiter_user_id
       `,
       [candidate_id, job_id, stage ?? null, user.user_id, appSource, ownerId]
     );
 
-    const createdRow = result.rows[0] as { id: number; stage: string };
+    if (result.rowCount === 0) {
+      const existingRes = await query(
+        `
+        SELECT id, candidate_id, job_id, stage, assigned_recruiter_user_id, updated_at
+        FROM applications
+        WHERE candidate_id = $1 AND job_id = $2
+        LIMIT 1
+        `,
+        [candidate_id, job_id]
+      );
+      const existing = existingRes.rows[0] as
+        | { id: number; stage: string; candidate_id: number; job_id: number }
+        | undefined;
+      return NextResponse.json(
+        {
+          error: existing
+            ? `Candidate is already in ${existing.stage} for this job.`
+            : "Candidate is already added to this job.",
+          code: "DUPLICATE_APPLICATION",
+          application_id: existing?.id ?? null,
+          stage: existing?.stage ?? null,
+          existing_application: existing ?? null,
+        },
+        { status: 409 }
+      );
+    }
+
+    const createdRow = result.rows[0] as { id: number; stage: string; assigned_recruiter_user_id: number | null };
     await recordStageTransition({
       applicationId: Number(createdRow.id),
       fromStage: null,
@@ -627,6 +714,26 @@ export async function POST(request: Request) {
       changedByUserId: Number(user.user_id),
       source: "applications_post",
     });
+
+    if (ownerId !== null) {
+      await writeAuditLog({
+        actorUserId: Number(user.user_id),
+        action: "application.assigned",
+        metadata: {
+          application_id: Number(createdRow.id),
+          candidate_id: Number(candidate_id),
+          job_id: Number(job_id),
+          previous_owner_id: null,
+          new_owner_id: ownerId,
+          source: "applications_post",
+        },
+      });
+      await notifyApplicationsAssigned({
+        applicationIds: [Number(createdRow.id)],
+        assigneeUserId: ownerId,
+        actorUserId: Number(user.user_id),
+      });
+    }
 
     return NextResponse.json(result.rows[0], { status: 201 });
   } catch (error) {
@@ -848,11 +955,28 @@ export async function PATCH(request: Request) {
         if (!Number.isFinite(rid) || rid <= 0) {
           return NextResponse.json({ error: "Invalid assigned_recruiter_user_id" }, { status: 400 });
         }
-        const uchk = await query(`SELECT 1 FROM users WHERE id = $1`, [rid]);
-        if (!uchk.rowCount) {
-          return NextResponse.json({ error: "assigned_recruiter user not found" }, { status: 400 });
+        const validOwner = await isActiveAssignableUser(rid);
+        if (!validOwner) {
+          return NextResponse.json({ error: "assigned_recruiter user must be active" }, { status: 400 });
         }
       }
+      const prevOwnerRes = await query(
+        `
+        SELECT assigned_recruiter_user_id
+        FROM applications
+        WHERE id = $1 AND (${accessWhere2})
+        LIMIT 1
+        `,
+        [id, user.user_id]
+      );
+      if (prevOwnerRes.rowCount === 0) {
+        return NextResponse.json({ error: "Application not found" }, { status: 404 });
+      }
+      const prevOwnerId =
+        prevOwnerRes.rows[0]?.assigned_recruiter_user_id != null
+          ? Number(prevOwnerRes.rows[0].assigned_recruiter_user_id)
+          : null;
+
       const upd = await query(
         `
         UPDATE applications
@@ -864,6 +988,25 @@ export async function PATCH(request: Request) {
       );
       if (upd.rowCount === 0) {
         return NextResponse.json({ error: "Application not found" }, { status: 404 });
+      }
+      if (prevOwnerId !== rid) {
+        await writeAuditLog({
+          actorUserId: Number(user.user_id),
+          action: "application.assigned",
+          metadata: {
+            application_id: Number(id),
+            previous_owner_id: prevOwnerId,
+            new_owner_id: rid,
+            source: "applications_patch",
+          },
+        });
+        if (rid !== null) {
+          await notifyApplicationsAssigned({
+            applicationIds: [Number(id)],
+            assigneeUserId: rid,
+            actorUserId: Number(user.user_id),
+          });
+        }
       }
       const card = await safeFetchApplicationCardRow(Number(id), user.user_id);
       if (!card) {
@@ -891,6 +1034,7 @@ export async function PATCH(request: Request) {
       prev_calendar_sync_error: string | null;
       prev_calendar_organizer_email: string | null;
       prev_job_id: number;
+      prev_assigned_recruiter_user_id: number | null;
       prev_round_id: number | null;
       prev_round_order: number | null;
       prev_round_label: string | null;
@@ -1476,7 +1620,7 @@ export async function PATCH(request: Request) {
       !googleInviteHandled &&
       ((isSchedule === true) || (isReschedule === true && interviewDatetimeChanged === true));
 
-    // Expire interview alerts when interview is no longer active/scheduled.
+    // Expire unread interview alerts across all recipients when interview is no longer active/scheduled.
     if (
       updated.stage !== "Interview" ||
       updated.interview_scheduled !== true ||
@@ -1484,22 +1628,7 @@ export async function PATCH(request: Request) {
       updated.interview_substatus === "no_show" ||
       updated.interview_substatus === "cancelled"
     ) {
-      try {
-        await query(
-          `
-          UPDATE alerts
-          SET status = 'expired'
-          WHERE user_id = $1
-            AND application_id = $2
-            AND status = 'unread'
-          `,
-          [user.user_id, updated.id]
-        );
-      } catch (e: any) {
-        if (e?.code !== "42P01" && e?.code !== "42703") {
-          console.error("Failed to expire interview alerts", e);
-        }
-      }
+      await expireApplicationAlerts([updated.id]);
     }
 
     const becameInterviewCompleted =
@@ -1511,8 +1640,8 @@ export async function PATCH(request: Request) {
       try {
         const recipientIds = Array.from(
           new Set(
-            [user.user_id, (body as { assigned_recruiter_user_id?: number | null }).assigned_recruiter_user_id]
-              .filter((value) => Number.isFinite(Number(value)) && Number(value) > 0)
+            [user.user_id, prevRow0.prev_assigned_recruiter_user_id]
+              .filter((value) => value !== null && value !== undefined && Number.isFinite(Number(value)) && Number(value) > 0)
               .map((value) => Number(value))
           )
         );
@@ -1843,6 +1972,7 @@ export async function PATCH(request: Request) {
         {
           ...(card ?? committedStageMove.payload),
           operation_status: "partial",
+          partial_error: true,
           user_message: "Stage updated, but some follow-up actions failed. Please refresh to confirm the latest state.",
           next_action_hint: "Pipeline stage move was committed. Review alerts/audit side-effects if this keeps happening.",
         },

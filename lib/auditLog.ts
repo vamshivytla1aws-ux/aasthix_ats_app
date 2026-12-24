@@ -14,7 +14,10 @@ export type AuditAction =
   | "candidates.gdpr.erase"
   | "candidates.salary.viewed"
   | "candidates.csv.export"
-  | "admin.password_reset";
+  | "admin.password_reset"
+  | "application.assigned"
+  | "application.bulk_assigned"
+  | "application.deleted";
 
 export async function writeAuditLog(params: {
   actorUserId: number | null;

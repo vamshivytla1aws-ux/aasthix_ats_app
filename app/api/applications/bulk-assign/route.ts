@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
-import { applicationAccessPredicate, hasJobTeamTable } from "@/lib/applicationVisibility";
+import { applicationAccessPredicate, hasJobTeamTable, isActiveAssignableUser } from "@/lib/applicationVisibility";
+import { notifyApplicationsAssigned } from "@/lib/applicationLifecycle";
+import { writeAuditLog } from "@/lib/auditLog";
 
 export const runtime = "nodejs";
 
@@ -36,9 +38,9 @@ export async function POST(request: Request) {
       if (!Number.isFinite(rid) || rid <= 0) {
         return NextResponse.json({ error: "Invalid assigned_recruiter_user_id" }, { status: 400 });
       }
-      const uchk = await query(`SELECT 1 FROM users WHERE id = $1`, [rid]);
-      if (!uchk.rowCount) {
-        return NextResponse.json({ error: "User not found" }, { status: 400 });
+      const validOwner = await isActiveAssignableUser(rid);
+      if (!validOwner) {
+        return NextResponse.json({ error: "Assigned user must be active" }, { status: 400 });
       }
     } else if (body?.assigned_recruiter_user_id === null) {
       rid = null;
@@ -51,17 +53,48 @@ export async function POST(request: Request) {
 
     const upd = await query(
       `
-      UPDATE applications
+      WITH prev AS (
+        SELECT id, assigned_recruiter_user_id AS prev_owner_id
+        FROM applications
+        WHERE id = ANY($1::bigint[])
+          AND (${access})
+      )
+      UPDATE applications a
       SET assigned_recruiter_user_id = $3, updated_at = NOW()
-      WHERE id = ANY($1::bigint[])
-        AND (${access})
+      FROM prev
+      WHERE a.id = prev.id
+      RETURNING a.id, prev.prev_owner_id
       `,
       [ids, user.user_id, rid]
     );
 
+    const updatedRows = upd.rows as Array<{ id: number; prev_owner_id: number | null }>;
+    const changedIds = updatedRows
+      .filter((r) => (r.prev_owner_id != null ? Number(r.prev_owner_id) : null) !== rid)
+      .map((r) => Number(r.id));
+
+    if (changedIds.length > 0) {
+      await writeAuditLog({
+        actorUserId: Number(user.user_id),
+        action: "application.bulk_assigned",
+        metadata: {
+          application_ids: changedIds,
+          new_owner_id: rid,
+          updated_count: changedIds.length,
+        },
+      });
+      if (rid !== null) {
+        await notifyApplicationsAssigned({
+          applicationIds: changedIds,
+          assigneeUserId: rid,
+          actorUserId: Number(user.user_id),
+        });
+      }
+    }
+
     return NextResponse.json({
       ok: true,
-      updated: upd.rowCount ?? 0,
+      updated: updatedRows.length,
     });
   } catch (e) {
     console.error("applications/bulk-assign", e);

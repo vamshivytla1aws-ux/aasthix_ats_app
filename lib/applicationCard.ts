@@ -12,7 +12,16 @@ async function tryApplicationQuery(sql: string, params: unknown[], label: string
   }
 }
 
-async function fetchApplicationRowsInternal(whereClause: string, params: unknown[]) {
+async function fetchApplicationRowsInternal(
+  whereClause: string,
+  params: unknown[],
+  options?: { canEditSql?: string; canEditFallback?: boolean }
+) {
+  const canEditEnhanced = options?.canEditSql ? `${options.canEditSql} AS can_edit,` : "";
+  const canEditFallback =
+    options?.canEditSql !== undefined
+      ? `${options.canEditFallback === false ? "FALSE" : "TRUE"} AS can_edit,`
+      : "";
   const enhanced = await tryApplicationQuery(
     `
       SELECT
@@ -45,6 +54,7 @@ async function fetchApplicationRowsInternal(whereClause: string, params: unknown
         a.final_outcome,
         COALESCE(a.source, 'UI') AS application_source,
         a.assigned_recruiter_user_id,
+        ${canEditEnhanced}
         ru.full_name AS assigned_recruiter_name,
         jir.round_label AS current_interview_round_label,
         COALESCE(jrc.round_count, 0) AS interview_round_total,
@@ -137,6 +147,7 @@ async function fetchApplicationRowsInternal(whereClause: string, params: unknown
         NULL::text AS final_outcome,
         COALESCE(a.source, 'UI') AS application_source,
         NULL::bigint AS assigned_recruiter_user_id,
+        ${canEditFallback}
         NULL::text AS assigned_recruiter_name,
         NULL::text AS current_interview_round_label,
         0::int AS interview_round_total,
@@ -197,6 +208,7 @@ async function fetchApplicationRowsInternal(whereClause: string, params: unknown
       NULL::text AS final_outcome,
       COALESCE(a.source, 'UI') AS application_source,
       NULL::bigint AS assigned_recruiter_user_id,
+      ${canEditFallback}
       NULL::text AS assigned_recruiter_name,
       NULL::text AS current_interview_round_label,
       0::int AS interview_round_total,
@@ -229,10 +241,34 @@ async function fetchApplicationRowsInternal(whereClause: string, params: unknown
 export async function fetchApplicationsRows({
   whereClause,
   params,
+  viewerUserId,
+  hasTeam = false,
+  canManagePipeline = true,
 }: {
   whereClause: string;
   params: unknown[];
+  viewerUserId?: number;
+  hasTeam?: boolean;
+  canManagePipeline?: boolean;
 }) {
+  if (viewerUserId !== undefined) {
+    const queryParams = [...params, viewerUserId];
+    const viewerPlaceholder = `$${queryParams.length}`;
+    const canEditSql = canManagePipeline
+      ? applicationAccessPredicate("a", viewerPlaceholder, hasTeam)
+      : "FALSE";
+    const result = await fetchApplicationRowsInternal(whereClause, queryParams, {
+      canEditSql,
+      canEditFallback: canManagePipeline,
+    });
+    return {
+      ...result,
+      rows: result.rows.map((row) => ({
+        ...row,
+        can_edit: canManagePipeline ? Boolean(row.can_edit) : false,
+      })),
+    };
+  }
   return await fetchApplicationRowsInternal(whereClause, params);
 }
 
@@ -241,5 +277,6 @@ export async function fetchApplicationCardRow(applicationId: number, userId: num
   const hasTeam = await hasJobTeamTable();
   const vis = applicationAccessPredicate("a", "$2", hasTeam);
   const result = await fetchApplicationRowsInternal(`WHERE a.id = $1 AND ${vis}`, [applicationId, userId]);
-  return (result.rows[0] as QueryResultRow) ?? null;
+  const row = result.rows[0] as QueryResultRow | undefined;
+  return row ? ({ ...row, can_edit: true } as QueryResultRow) : null;
 }

@@ -2,11 +2,12 @@ import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { getAuthAccess } from "@/lib/rbac";
 import { operationsPeriod, periodPredicate } from "@/lib/operationsPeriod";
+import { hasJobTeamTable } from "@/lib/applicationVisibility";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const STAGES = ["Applied", "Screening", "Interview", "Selected", "Rejected"] as const;
+const STAGES = ["Applied", "Screening", "Screening Failed", "Interview", "Selected", "Rejected"] as const;
 
 export async function GET(request: Request) {
   try {
@@ -16,22 +17,25 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    const period = operationsPeriod(new URL(request.url).searchParams);
+    const url = new URL(request.url);
+    const period = operationsPeriod(url.searchParams);
     if (!period) return NextResponse.json({ error: "Enter a valid date range." }, { status: 400 });
-    const isAdmin = (access.role === "admin" || access.role === "workspace_owner" || access.access_scope === "all");
+    const scopeMine = url.searchParams.get("scope") === "mine";
+    const canViewAllPipeline =
+      access.role === "admin" ||
+      access.role === "workspace_owner" ||
+      access.access_scope === "all" ||
+      access.permissions["pipeline.view"] !== false;
+    const isUnscoped = canViewAllPipeline && !scopeMine;
     const uid = access.user_id;
 
-    let hasTeamTable = false;
-    try {
-      await query(`SELECT 1 FROM job_team LIMIT 0`, []);
-      hasTeamTable = true;
-    } catch { /* not migrated */ }
+    const hasTeamTable = isUnscoped ? false : await hasJobTeamTable();
 
     const ownerOrTeam = hasTeamTable
-      ? `(j.created_by_user_id = $1 OR EXISTS (SELECT 1 FROM job_team jt WHERE jt.job_id = j.id AND jt.user_id = $1))`
-      : `j.created_by_user_id = $1`;
-    const jobWhere = isAdmin ? "TRUE" : ownerOrTeam;
-    const baseParams: (string | number)[] = isAdmin ? [] : [uid];
+      ? `(a.assigned_recruiter_user_id = $1 OR j.created_by_user_id = $1 OR EXISTS (SELECT 1 FROM job_team jt WHERE jt.job_id = j.id AND jt.user_id = $1))`
+      : `(a.assigned_recruiter_user_id = $1 OR j.created_by_user_id = $1)`;
+    const jobWhere = isUnscoped ? "TRUE" : ownerOrTeam;
+    const baseParams: (string | number)[] = isUnscoped ? [] : [uid];
     const applicationParams = [...baseParams];
     const dateFilter = periodPredicate("a.created_at", period, applicationParams);
 
@@ -45,6 +49,7 @@ export async function GET(request: Request) {
       applicationParams
     );
     const stageCounts: Record<string, number> = {};
+    for (const s of STAGES) stageCounts[s] = 0;
     for (const r of stageRes.rows as Array<{ stage: string; count: number }>) {
       stageCounts[r.stage] = r.count;
     }
@@ -56,7 +61,7 @@ export async function GET(request: Request) {
        FROM applications a
        JOIN jobs j ON j.id = a.job_id
        WHERE ${jobWhere} ${dateFilter}
-         AND a.stage NOT IN ('Selected', 'Rejected')
+         AND a.stage NOT IN ('Selected', 'Rejected', 'Screening Failed')
        GROUP BY a.stage`,
       applicationParams
     );
@@ -80,13 +85,14 @@ export async function GET(request: Request) {
       velocity[r.stage] = Number(r.avg_days_to_reach);
     }
 
-    // Bottleneck detection
+    // Bottleneck detection (active stages exclude terminal Selected, Rejected, Screening Failed)
     const bottlenecks: Array<{ stage: string; reason: string; severity: "high" | "medium" | "low" }> = [];
-    const totalActive = STAGES.filter(s => s !== "Selected" && s !== "Rejected")
-      .reduce((sum, s) => sum + (stageCounts[s] ?? 0), 0);
+    const activeStages = STAGES.filter(
+      (s) => s !== "Selected" && s !== "Rejected" && s !== "Screening Failed"
+    );
+    const totalActive = activeStages.reduce((sum, s) => sum + (stageCounts[s] ?? 0), 0);
 
-    for (const stage of STAGES) {
-      if (stage === "Selected" || stage === "Rejected") continue;
+    for (const stage of activeStages) {
       const count = stageCounts[stage] ?? 0;
       const days = avgTime[stage] ?? 0;
 
@@ -105,19 +111,23 @@ export async function GET(request: Request) {
       }
     }
 
-    // Stage flow (conversion between consecutive stages)
-    const flow: Array<{ from: string; to: string; conversion_pct: number }> = [];
-    const ordered = ["Applied", "Screening", "Interview", "Selected"];
-    for (let i = 0; i < ordered.length - 1; i++) {
-      const fromCount = stageCounts[ordered[i]] ?? 0;
-      const toCount = stageCounts[ordered[i + 1]] ?? 0;
-      const total = fromCount + toCount;
-      flow.push({
-        from: ordered[i],
-        to: ordered[i + 1],
-        conversion_pct: total > 0 ? Math.round((toCount / (fromCount + toCount)) * 100) : 0,
-      });
-    }
+    // Cumulative forward funnel conversion (Screening Failed reached Screening).
+    const applied = stageCounts["Applied"] ?? 0;
+    const screening = stageCounts["Screening"] ?? 0;
+    const screeningFailed = stageCounts["Screening Failed"] ?? 0;
+    const interview = stageCounts["Interview"] ?? 0;
+    const selected = stageCounts["Selected"] ?? 0;
+
+    const reachedScreening = screening + screeningFailed + interview + selected;
+    const reachedApplied = applied + reachedScreening;
+    const reachedInterview = interview + selected;
+
+    const pct = (num: number, den: number) => (den > 0 ? Math.round((num / den) * 100) : 0);
+    const flow: Array<{ from: string; to: string; conversion_pct: number }> = [
+      { from: "Applied", to: "Screening", conversion_pct: pct(reachedScreening, reachedApplied) },
+      { from: "Screening", to: "Interview", conversion_pct: pct(reachedInterview, reachedScreening) },
+      { from: "Interview", to: "Selected", conversion_pct: pct(selected, reachedInterview) },
+    ];
 
     return NextResponse.json({
       stage_counts: stageCounts,
