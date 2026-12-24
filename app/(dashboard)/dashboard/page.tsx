@@ -331,7 +331,7 @@ export default function DashboardPage() {
       <section className={`${UI.enterprise.elevatedCard} p-6`}>
         <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[var(--ats-text-soft)]">Action queue</div>
         <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-          {[{ href: "/jobs", title: "Create job", body: "Open a role and start delivery planning." }, { href: "/candidates", title: "Add candidate", body: "Add/import talent into pool." }, { href: "/pipeline", title: "Manage pipeline", body: "Move stages and rebalance ownership." }, { href: "/interviews", title: "Interview desk", body: "Schedule and close interview actions." }].map((item) => (
+          {[{ href: "/jobs?new=1", title: "Create job", body: "Open a role and start delivery planning." }, { href: "/candidates", title: "Add candidate", body: "Add/import talent into pool." }, { href: "/pipeline", title: "Manage pipeline", body: "Move stages and rebalance ownership." }, { href: "/interviews", title: "Interview desk", body: "Schedule and close interview actions." }].map((item) => (
             <Link key={item.href} href={item.href} className="group rounded-2xl border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] p-4 shadow-[var(--ats-shadow-sm)] transition hover:border-[var(--ats-border-strong)] hover:bg-[var(--ats-bg-panel-strong)]">
               <div className="text-base font-semibold text-[var(--ats-text)]">{item.title}</div>
               <div className="mt-2 text-sm leading-6 text-[var(--ats-text-muted)]">{item.body}</div>

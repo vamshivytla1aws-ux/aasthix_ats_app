@@ -1,41 +1,36 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { FileUp, X } from "lucide-react";
-import { UI } from "@/lib/ui";
+import { FileUp, Loader2, Sparkles, X } from "lucide-react";
 import { apiFetchJson, ApiError } from "@/lib/apiClient";
-import Toast from "@/components/Toast";
+import ViewportPortal from "@/components/ui/ViewportPortal";
 import DispositionReasonModal from "@/components/DispositionReasonModal";
 import { jobStatusRequiresDispositionReason } from "@/lib/dispositionRules";
-
-type Job = {
-  id: number;
-  title: string;
-  company: string;
-  location: string;
-  status: string;
-  description?: string | null;
-  vendor_id?: number | null;
-  open_positions?: number | null;
-  employment_type?: string | null;
-  experience_requirement?: string | null;
-};
+import {
+  EMPLOYMENT_TYPES,
+  jobStatusOptionsForSelect,
+  type JdTemplateItem,
+  type JobRow,
+} from "@/components/jobs/jobTypes";
 
 type QuestionCategory = "technical" | "scenario" | "behavioral" | "hr";
 type InterviewQuestion = {
-  question_id?: number;
+  id?: number | null;
+  localKey: string;
   category: QuestionCategory;
   question: string;
   reference_answer?: string | null;
   sort_order?: number;
 };
 
-type Client = {
-  id: number;
-  name: string;
-};
+type Client = { id: number; name: string };
 
 const JOB_DRAFT_KEY = "ats:jobform-draft-v1";
+let localKeyCounter = 0;
+function nextLocalKey() {
+  localKeyCounter += 1;
+  return `q-${Date.now()}-${localKeyCounter}`;
+}
 
 export default function JobForm({
   open,
@@ -43,12 +38,14 @@ export default function JobForm({
   onCreated,
   mode = "create",
   initialJob = null,
+  initialTemplate = null,
 }: {
   open: boolean;
   onClose: () => void;
-  onCreated: (job: Job) => void;
+  onCreated: (job: JobRow, warning?: string) => void;
   mode?: "create" | "edit";
-  initialJob?: Job | null;
+  initialJob?: JobRow | null;
+  initialTemplate?: JdTemplateItem | null;
 }) {
   const [title, setTitle] = useState("");
   const [company, setCompany] = useState("");
@@ -59,13 +56,21 @@ export default function JobForm({
   const [openPositions, setOpenPositions] = useState("1");
   const [employmentType, setEmploymentType] = useState("Full Time");
   const [experienceRequirement, setExperienceRequirement] = useState("");
+
   const [clients, setClients] = useState<Client[]>([]);
+  const [clientsLoaded, setClientsLoaded] = useState(false);
+  const [templates, setTemplates] = useState<JdTemplateItem[]>([]);
+
   const [questionsLoading, setQuestionsLoading] = useState(false);
+  const [questionsLoaded, setQuestionsLoaded] = useState(false);
   const [questionGenerateBusy, setQuestionGenerateBusy] = useState(false);
   const [questionSaveMode, setQuestionSaveMode] = useState<"AI" | "RULE_BASED" | null>(null);
   const [interviewQuestions, setInterviewQuestions] = useState<InterviewQuestion[]>([]);
+  const [questionsExpanded, setQuestionsExpanded] = useState(false);
+
   const [submitting, setSubmitting] = useState(false);
-  const [toast, setToast] = useState<{ message: string; variant: "success" | "error"; requestId?: string } | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [inlineNotice, setInlineNotice] = useState<string | null>(null);
   const [jobCloseDispositionOpen, setJobCloseDispositionOpen] = useState(false);
   const [draftBanner, setDraftBanner] = useState<{ savedAt: string } | null>(null);
   const [jdImportBusy, setJdImportBusy] = useState(false);
@@ -73,6 +78,8 @@ export default function JobForm({
 
   useEffect(() => {
     if (!open) return;
+    setFormError(null);
+    setInlineNotice(null);
     if (mode === "edit" && initialJob) {
       setTitle(initialJob.title || "");
       setCompany(initialJob.company || "");
@@ -84,32 +91,44 @@ export default function JobForm({
       setEmploymentType(initialJob.employment_type || "Full Time");
       setExperienceRequirement(initialJob.experience_requirement || "");
       setQuestionSaveMode(null);
+      setQuestionsLoaded(false);
+      setQuestionsExpanded(false);
       return;
     }
-    setTitle("");
-    setCompany("");
+    setTitle(initialTemplate?.title || "");
+    setCompany(initialTemplate?.department || "");
     setLocation("");
-    setStatus("Open");
-    setDescription("");
+    setStatus(initialTemplate ? "Draft" : "Open");
+    setDescription(initialTemplate?.description || "");
     setVendorId("");
     setOpenPositions("1");
-    setEmploymentType("Full Time");
-    setExperienceRequirement("");
+    setEmploymentType(initialTemplate?.employment_type || "Full Time");
+    setExperienceRequirement(initialTemplate?.experience_requirement || "");
     setQuestionSaveMode(null);
     setInterviewQuestions([]);
-  }, [open, mode, initialJob]);
+    setQuestionsLoaded(true);
+    setQuestionsExpanded(false);
+  }, [open, mode, initialJob, initialTemplate]);
 
   useEffect(() => {
-    if (!open) return;
-    if (mode !== "edit" || !initialJob?.id) return;
+    if (!open || mode !== "edit" || !initialJob?.id) return;
     let cancelled = false;
     (async () => {
       setQuestionsLoading(true);
       try {
-        const data = await apiFetchJson<{ questions: InterviewQuestion[] }>(`/api/jobs/${initialJob.id}/interview-questions`);
-        if (!cancelled) setInterviewQuestions(Array.isArray(data?.questions) ? data.questions : []);
+        const data = await apiFetchJson<{ questions: Array<{ id?: number; category: QuestionCategory; question: string; reference_answer?: string | null; sort_order?: number }> }>(
+          `/api/jobs/${initialJob.id}/interview-questions`
+        );
+        if (!cancelled) {
+          const rows = Array.isArray(data?.questions) ? data.questions : [];
+          setInterviewQuestions(rows.map((q) => ({ ...q, localKey: q.id ? `db-${q.id}` : nextLocalKey() })));
+          setQuestionsLoaded(true);
+        }
       } catch {
-        if (!cancelled) setInterviewQuestions([]);
+        if (!cancelled) {
+          // Never wipe existing questions on fetch failure
+          setQuestionsLoaded(false);
+        }
       } finally {
         if (!cancelled) setQuestionsLoading(false);
       }
@@ -119,116 +138,39 @@ export default function JobForm({
     };
   }, [open, mode, initialJob?.id]);
 
-  async function onJdDocxSelected(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-    setJdImportBusy(true);
-    try {
-      const fd = new FormData();
-      fd.append("file", file);
-      const data = await apiFetchJson<{ text?: string }>("/api/jobs/import-jd-docx", { method: "POST", body: fd });
-      if (typeof data?.text === "string") {
-        setDescription(data.text);
-        setToast({ message: "Description imported from Word. Review before saving.", variant: "success" });
-      }
-    } catch (err) {
-      const msg = err instanceof ApiError ? err.message : "Could not import this file";
-      setToast({
-        message: msg,
-        variant: "error",
-        requestId: err instanceof ApiError ? err.requestId : undefined,
-      });
-    } finally {
-      setJdImportBusy(false);
-    }
-  }
-
-  function addQuestion(category: QuestionCategory) {
-    setInterviewQuestions((prev) => [
-      ...prev,
-      { category, question: "", reference_answer: "", sort_order: prev.length + 1 },
-    ]);
-  }
-
-  function updateQuestion(index: number, next: string) {
-    setInterviewQuestions((prev) => prev.map((q, i) => (i === index ? { ...q, question: next } : q)));
-  }
-
-  function updateReferenceAnswer(index: number, next: string) {
-    setInterviewQuestions((prev) =>
-      prev.map((q, i) => (i === index ? { ...q, reference_answer: next } : q))
-    );
-  }
-
-  function removeQuestion(index: number) {
-    setInterviewQuestions((prev) => prev.filter((_, i) => i !== index));
-  }
-
-  async function generateQuestionsForJobId(jobId?: number) {
-    setQuestionGenerateBusy(true);
-    setToast(null);
-    try {
-      const res = await apiFetchJson<{ generated_mode: "AI" | "RULE_BASED"; questions: InterviewQuestion[] }>(
-        jobId ? `/api/jobs/${jobId}/interview-questions` : "/api/jobs/interview-questions/generate",
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            title,
-            description,
-            employment_type: employmentType,
-          }),
-        }
-      );
-      setInterviewQuestions(res.questions || []);
-      setQuestionSaveMode(res.generated_mode);
-      setToast({ message: `Questions generated (${res.generated_mode}).`, variant: "success" });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to generate questions";
-      const rid = err instanceof ApiError ? err.requestId : undefined;
-      setToast({ message: msg, variant: "error", requestId: rid });
-    } finally {
-      setQuestionGenerateBusy(false);
-    }
-  }
-
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    (async () => {
-      try {
-        const v = await apiFetchJson<Client[]>("/api/clients");
-        if (!cancelled) setClients(v);
-      } catch {
-        // ignore; client selection is optional
-      }
-    })();
+    apiFetchJson<Client[]>("/api/clients")
+      .then((v) => {
+        if (!cancelled) {
+          setClients(Array.isArray(v) ? v : []);
+          setClientsLoaded(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setClientsLoaded(false);
+      });
+    if (mode === "create") {
+      apiFetchJson<{ templates?: JdTemplateItem[] }>("/api/jobs/templates")
+        .then((res) => {
+          if (!cancelled) setTemplates(Array.isArray(res?.templates) ? res.templates : []);
+        })
+        .catch(() => {});
+    }
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [open, mode]);
 
   useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !submitting) onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose, submitting]);
-
-  useEffect(() => {
-    if (!open || mode !== "create") {
+    if (!open || mode !== "create" || initialTemplate) {
       setDraftBanner(null);
       return;
     }
     try {
       const raw = window.localStorage.getItem(JOB_DRAFT_KEY);
-      if (!raw) {
-        setDraftBanner(null);
-        return;
-      }
+      if (!raw) return setDraftBanner(null);
       const d = JSON.parse(raw) as Record<string, unknown>;
       const hasContent = Boolean(
         (typeof d.title === "string" && d.title.trim()) ||
@@ -239,14 +181,12 @@ export default function JobForm({
     } catch {
       setDraftBanner(null);
     }
-  }, [open, mode]);
+  }, [open, mode, initialTemplate]);
 
   useEffect(() => {
     if (!open || mode !== "create") return;
     const t = window.setTimeout(() => {
-      const hasContent =
-        title.trim().length > 0 || company.trim().length > 0 || description.trim().length > 0;
-      if (!hasContent) return;
+      if (!title.trim() && !company.trim() && !description.trim()) return;
       try {
         window.localStorage.setItem(
           JOB_DRAFT_KEY,
@@ -268,6 +208,17 @@ export default function JobForm({
     }, 900);
     return () => window.clearTimeout(t);
   }, [open, mode, title, company, location, description, vendorId, openPositions, employmentType, experienceRequirement]);
+
+  function applyTemplateById(templateId: string) {
+    const tpl = templates.find((t) => String(t.id) === templateId);
+    if (!tpl) return;
+    setTitle(tpl.title);
+    setEmploymentType(tpl.employment_type || "Full Time");
+    setExperienceRequirement(tpl.experience_requirement || "");
+    setDescription(tpl.description);
+    if (tpl.department && !company.trim()) setCompany(tpl.department);
+    setInlineNotice(`Loaded template "${tpl.title}". Review company & location before saving.`);
+  }
 
   function restoreJobDraft() {
     try {
@@ -297,82 +248,138 @@ export default function JobForm({
     setDraftBanner(null);
   }
 
+  async function onJdDocxSelected(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setJdImportBusy(true);
+    setFormError(null);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const data = await apiFetchJson<{ text?: string }>("/api/jobs/import-jd-docx", { method: "POST", body: fd });
+      if (typeof data?.text === "string") {
+        setDescription(data.text);
+        setInlineNotice("Description imported from Word. Review before saving.");
+      }
+    } catch (err) {
+      setFormError(err instanceof ApiError ? err.message : "Could not import this .docx file.");
+    } finally {
+      setJdImportBusy(false);
+    }
+  }
+
+  function addQuestion(category: QuestionCategory) {
+    setInterviewQuestions((prev) => [
+      ...prev,
+      { localKey: nextLocalKey(), category, question: "", reference_answer: "", sort_order: prev.length + 1 },
+    ]);
+  }
+
+  async function generateQuestions() {
+    setQuestionGenerateBusy(true);
+    setFormError(null);
+    try {
+      const res = await apiFetchJson<{
+        generated_mode: "AI" | "RULE_BASED";
+        questions: Array<{ category: QuestionCategory; question: string; reference_answer?: string | null; sort_order?: number }>;
+      }>(
+        mode === "edit" && initialJob?.id
+          ? `/api/jobs/${initialJob.id}/interview-questions`
+          : "/api/jobs/interview-questions/generate",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title, description, employment_type: employmentType }),
+        }
+      );
+      setInterviewQuestions((res.questions || []).map((q) => ({ ...q, localKey: nextLocalKey() })));
+      setQuestionsLoaded(true);
+      setQuestionSaveMode(res.generated_mode);
+      setQuestionsExpanded(true);
+      setInlineNotice(`Generated interview questions (${res.generated_mode}).`);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "Failed to generate questions.");
+    } finally {
+      setQuestionGenerateBusy(false);
+    }
+  }
+
   if (!open) return null;
 
   async function performSave(dispositionReasonId?: number) {
     setSubmitting(true);
-    setToast(null);
+    setFormError(null);
     try {
-      const endpoint = mode === "edit" && initialJob ? `/api/jobs/${initialJob.id}` : "/api/jobs";
-      const method = mode === "edit" ? "PUT" : "POST";
       const positionsNum = Number(openPositions);
-      if (!Number.isFinite(positionsNum) || positionsNum < 1) {
-        setToast({ message: "Open positions must be at least 1", variant: "error" });
+      if (!Number.isInteger(positionsNum) || positionsNum < 1 || positionsNum > 1000) {
+        setFormError("Open positions must be a whole number between 1 and 1000.");
         setSubmitting(false);
         return;
       }
+
+      const resolvedVendorId =
+        clientsLoaded ? (vendorId ? Number(vendorId) : null) : (mode === "edit" ? initialJob?.vendor_id ?? null : null);
+
+      const endpoint = mode === "edit" && initialJob ? `/api/jobs/${initialJob.id}` : "/api/jobs";
+      const method = mode === "edit" ? "PUT" : "POST";
       const payload: Record<string, unknown> = {
-        title,
-        company,
-        location,
+        title: title.trim(),
+        company: company.trim(),
+        location: location.trim(),
         status,
         description: description || null,
-        vendor_id: vendorId ? Number(vendorId) : null,
-        open_positions: Math.trunc(positionsNum),
+        vendor_id: resolvedVendorId,
+        open_positions: positionsNum,
         employment_type: employmentType,
         experience_requirement: experienceRequirement.trim() || null,
       };
       if (dispositionReasonId != null) payload.disposition_reason_id = dispositionReasonId;
 
-      const created = await apiFetchJson<Job>(endpoint, {
+      const created = await apiFetchJson<JobRow>(endpoint, {
         method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
+
+      // Decouple question save so a failed Q save never traps the form and causes duplicate jobs.
+      let warning: string | undefined;
       const validQuestions = interviewQuestions
         .map((q) => ({
+          id: q.id ?? undefined,
           category: q.category,
           question: String(q.question || "").trim(),
           reference_answer: String(q.reference_answer || "").trim(),
           sort_order: q.sort_order,
         }))
         .filter((q) => q.question.length > 0);
-      if (mode === "edit" || validQuestions.length > 0) {
-        await apiFetchJson(`/api/jobs/${created.id}/interview-questions`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ questions: validQuestions }),
-        });
+
+      if ((mode === "edit" && questionsLoaded) || (mode === "create" && validQuestions.length > 0)) {
+        try {
+          await apiFetchJson(`/api/jobs/${created.id}/interview-questions`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ questions: validQuestions }),
+          });
+        } catch (qErr) {
+          warning = `Job saved, but interview questions could not be saved: ${
+            qErr instanceof Error ? qErr.message : "unknown error"
+          }.`;
+        }
       }
-      onCreated(created);
+
       if (mode === "create") {
         try {
           window.localStorage.removeItem(JOB_DRAFT_KEY);
         } catch {
           /* ignore */
         }
-        setDraftBanner(null);
       }
-      setToast({
-        message: mode === "edit" ? "Job updated successfully." : "Job created successfully.",
-        variant: "success",
-      });
-      setTitle("");
-      setCompany("");
-      setLocation("");
-      setStatus("Open");
-      setDescription("");
-      setVendorId("");
-      setOpenPositions("1");
-      setEmploymentType("Full Time");
-      setExperienceRequirement("");
-      setInterviewQuestions([]);
-      setQuestionSaveMode(null);
+
+      onCreated(created, warning);
       onClose();
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to save job";
-      const rid = err instanceof ApiError ? err.requestId : undefined;
-      setToast({ message: msg, variant: "error", requestId: rid });
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "Failed to save job.");
     } finally {
       setSubmitting(false);
     }
@@ -381,9 +388,9 @@ export default function JobForm({
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (mode === "edit" && initialJob) {
-      const prevSt = String(initialJob.status || "Open").trim();
-      const nextSt = String(status).trim();
-      if (jobStatusRequiresDispositionReason(nextSt) && nextSt !== prevSt) {
+      const prevSt = String(initialJob.status || "Open").trim().toLowerCase();
+      const nextSt = String(status).trim().toLowerCase();
+      if (jobStatusRequiresDispositionReason(status) && nextSt !== prevSt) {
         setJobCloseDispositionOpen(true);
         return;
       }
@@ -391,13 +398,18 @@ export default function JobForm({
     await performSave();
   }
 
+  const statusChoices =
+    mode === "edit" && initialJob
+      ? jobStatusOptionsForSelect(initialJob.status)
+      : (["Open", "Draft"] as const);
+
   return (
     <>
       <DispositionReasonModal
         open={jobCloseDispositionOpen}
         reasonSet="job_close"
         title="Job status change"
-        description="This save moves the job to a closed / hold / filled–type status. Pick a reason for the audit log."
+        description="Moving a job to On Hold, Filled, or Closed requires a reason for the audit log."
         confirmLabel="Save job"
         onClose={() => setJobCloseDispositionOpen(false)}
         onConfirm={async (reasonId) => {
@@ -405,276 +417,329 @@ export default function JobForm({
           await performSave(reasonId);
         }}
       />
-      {toast && (
-        <Toast
-          message={toast.message}
-          variant={toast.variant}
-          requestId={toast.requestId}
-          onClose={() => setToast(null)}
-          autoHideMs={toast.variant === "error" ? 5200 : 2500}
-        />
-      )}
-      <div
-        className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4"
-        role="presentation"
-      >
-        <button
-          type="button"
-          aria-label="Close dialog"
-          className="absolute inset-0 bg-black/40"
-          onClick={() => !submitting && onClose()}
-        />
+
+      <ViewportPortal onClose={onClose} busy={submitting}>
         <div
-          className="relative flex min-h-0 w-full max-w-2xl max-h-[min(92vh,calc(100dvh-1rem))] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl"
-          onClick={(e) => e.stopPropagation()}
+          className="fixed inset-0 z-[var(--ats-layer-dialog,50)] flex items-center justify-center p-3 sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="job-form-title"
         >
-          <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200 bg-slate-50 px-4 py-3 sm:px-5 sm:py-4">
-            <div className="min-w-0 pr-2">
-              <h2 id="job-form-title" className="text-lg font-semibold text-slate-900">
-                {mode === "edit" ? "Edit Job" : "Add Job"}
-              </h2>
-              <p className="text-sm text-slate-600">
-                {mode === "edit" ? "Update role details." : "Create a new role in your workspace."}
-              </p>
+          <button type="button" aria-label="Close dialog" className="absolute inset-0 bg-slate-950/45" data-viewport-close />
+          <div className="relative z-10 flex max-h-[min(92vh,calc(100dvh-1rem))] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+            <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200 bg-slate-50/80 px-5 py-4 dark:border-slate-700 dark:bg-slate-800/60">
+              <div>
+                <h2 id="job-form-title" className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  {mode === "edit" ? "Edit Job" : "Add Job"}
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {mode === "edit" ? "Update role details and lifecycle status." : "Create a new role in your workspace."}
+                </p>
+              </div>
+              <button
+                type="button"
+                data-viewport-close
+                disabled={submitting}
+                className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => !submitting && onClose()}
-              disabled={submitting}
-              className="shrink-0 rounded-xl border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-100 disabled:opacity-50"
-              aria-label="Close"
-            >
-              <X className="h-5 w-5" />
-            </button>
-          </div>
 
-          <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
-            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5 sm:py-5">
-              <div className="space-y-6">
-              {mode === "create" && draftBanner ? (
-                <div className="flex flex-col gap-2 rounded-xl border border-indigo-200 bg-indigo-50/90 px-4 py-3 text-sm text-indigo-950 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-100 sm:flex-row sm:items-center sm:justify-between">
-                  <span>
-                    Unsaved draft{draftBanner.savedAt ? ` · saved ${new Date(draftBanner.savedAt).toLocaleString()}` : ""}
-                  </span>
-                  <div className="flex flex-wrap gap-2">
-                    <button type="button" className={UI.secondaryButton + " py-1.5 text-xs"} onClick={restoreJobDraft}>
-                      Restore draft
-                    </button>
-                    <button
-                      type="button"
-                      className="rounded-lg border border-indigo-300 px-3 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 dark:border-indigo-600 dark:text-indigo-200 dark:hover:bg-indigo-900/50"
-                      onClick={discardJobDraft}
-                    >
-                      Discard
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="md:col-span-2">
-                  <label className={UI.label}>Title</label>
-                  <input className={UI.input} value={title} onChange={(e) => setTitle(e.target.value)} required />
-                  <p className="mt-1 text-xs text-slate-500">Use the same title hiring managers see on jobs and reports.</p>
-                </div>
-                <div>
-                  <label className={UI.label}>Company</label>
-                  <input className={UI.input} value={company} onChange={(e) => setCompany(e.target.value)} required />
-                  <p className="mt-1 text-xs text-slate-500">
-                    Must match your client / legal entity naming for compliance and client-facing exports.
-                  </p>
-                </div>
-                <div>
-                  <label className={UI.label}>Location</label>
-                  <input className={UI.input} value={location} onChange={(e) => setLocation(e.target.value)} required />
-                </div>
-                <div>
-                  <label className={UI.label}>Open Positions</label>
-                  <input
-                    inputMode="numeric"
-                    className={UI.input}
-                    value={openPositions}
-                    onChange={(e) => setOpenPositions(e.target.value.replace(/[^\d]/g, ""))}
-                    placeholder="1"
-                  />
-                </div>
-                <div>
-                  <label className={UI.label}>Employment Type</label>
-                  <select className={UI.select} value={employmentType} onChange={(e) => setEmploymentType(e.target.value)}>
-                    <option value="Full Time">Full Time</option>
-                    <option value="Part Time">Part Time</option>
-                    <option value="Contract">Contract</option>
-                    <option value="Internship">Internship</option>
-                    <option value="Freelance">Freelance</option>
-                  </select>
-                </div>
-                <div className="md:col-span-2">
-                  <label className={UI.label}>Experience (public careers table)</label>
-                  <input
-                    className={UI.input}
-                    value={experienceRequirement}
-                    onChange={(e) => setExperienceRequirement(e.target.value)}
-                    placeholder="e.g. 4–6 years in backend / product engineering"
-                  />
-                  <p className="mt-1 text-xs text-slate-500">Shown on the public careers page &amp; job description modal.</p>
-                </div>
-                <div>
-                  <label className={UI.label}>Client</label>
-                  <select
-                    className={UI.select}
-                    value={vendorId}
-                    onChange={(e) => setVendorId(e.target.value)}
-                    disabled={submitting}
-                  >
-                    <option value="">None</option>
-                    {clients.map((v) => (
-                      <option key={v.id} value={String(v.id)}>
-                        {v.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className={UI.label}>Status</label>
-                  <select className={UI.select} value={status} onChange={(e) => setStatus(e.target.value)}>
-                    <option value="Draft">Draft</option>
-                    <option value="Pending Approval">Pending Approval</option>
-                    <option value="Open">Open</option>
-                    <option value="On Hold">On Hold</option>
-                    <option value="Filled">Filled</option>
-                    <option value="Closed">Closed</option>
-                  </select>
-                </div>
-                <div className="md:col-span-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className={UI.label}>Description</label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        ref={jdFileInputRef}
-                        type="file"
-                        accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                        className="hidden"
-                        onChange={onJdDocxSelected}
-                        disabled={submitting || jdImportBusy}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => jdFileInputRef.current?.click()}
-                        disabled={submitting || jdImportBusy}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                      >
-                        <FileUp className="h-3.5 w-3.5" aria-hidden />
-                        {jdImportBusy ? "Importing…" : "Import from Word (.docx)"}
+            <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+                {mode === "create" && draftBanner ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal-200 bg-teal-50/80 px-3.5 py-2.5 text-xs text-[#0d3b38] dark:border-teal-800 dark:bg-teal-950/40 dark:text-teal-200">
+                    <span>
+                      Unsaved draft{draftBanner.savedAt ? ` · ${new Date(draftBanner.savedAt).toLocaleString()}` : ""}
+                    </span>
+                    <div className="flex gap-2">
+                      <button type="button" onClick={restoreJobDraft} className="rounded-lg bg-[#0f766e] px-2.5 py-1 font-semibold text-white">
+                        Restore
+                      </button>
+                      <button type="button" onClick={discardJobDraft} className="rounded-lg border border-teal-300 px-2.5 py-1 font-semibold">
+                        Discard
                       </button>
                     </div>
                   </div>
-                  <textarea
-                    className={[UI.input, "min-h-[110px] resize-y"].join(" ")}
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    placeholder="Role overview, requirements, etc."
-                  />
-                  <p className="mt-1 text-xs text-slate-500">
-                    Avoid discriminatory language; focus on skills, scope, and qualifications required for the role.
-                  </p>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-slate-200 p-4">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-sm font-semibold text-slate-900">AI Interview Questions</div>
-                    <div className="text-xs text-slate-600">
-                      Generate and edit structured interview questions for this job profile.
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => generateQuestionsForJobId(mode === "edit" ? initialJob?.id : undefined)}
-                    disabled={questionGenerateBusy || submitting}
-                    className="rounded-xl bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-                  >
-                    {questionGenerateBusy ? "Generating AI questions..." : "Generate AI questions"}
-                  </button>
-                </div>
-                {questionSaveMode ? (
-                  <div className="mt-2 text-xs font-medium text-indigo-700">Generated Mode: {questionSaveMode}</div>
                 ) : null}
-                {questionsLoading ? <div className="mt-3 text-xs text-slate-500">Loading questions...</div> : null}
-                <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-                  {(["technical", "scenario", "behavioral", "hr"] as QuestionCategory[]).map((category) => (
-                    <div key={category} className="rounded-lg border border-slate-200 p-3">
-                      <div className="flex items-center justify-between">
-                        <div className="text-xs font-semibold uppercase tracking-wide text-slate-600">{category}</div>
+
+                {mode === "create" && templates.length > 0 ? (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 dark:border-slate-700 dark:bg-slate-800/40">
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      Start from JD template (optional)
+                    </label>
+                    <select
+                      defaultValue=""
+                      onChange={(e) => applyTemplateById(e.target.value)}
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 outline-none focus:border-[#0f766e] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    >
+                      <option value="">Choose a template…</option>
+                      {templates.map((t) => (
+                        <option key={t.id} value={String(t.id)}>
+                          {t.title}
+                          {t.employment_type ? ` · ${t.employment_type}` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : null}
+
+                {formError ? (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300" role="alert">
+                    {formError}
+                  </div>
+                ) : null}
+                {inlineNotice ? (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300">
+                    {inlineNotice}
+                  </div>
+                ) : null}
+
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div className="md:col-span-2">
+                    <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">Job Title *</label>
+                    <input
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      placeholder="e.g. Data Engineer (Azure & Databricks)"
+                      required
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-[#0f766e] focus:ring-2 focus:ring-[#0f766e]/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">Company *</label>
+                    <input
+                      value={company}
+                      onChange={(e) => setCompany(e.target.value)}
+                      placeholder="Client / legal entity name"
+                      required
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-[#0f766e] focus:ring-2 focus:ring-[#0f766e]/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">Location *</label>
+                    <input
+                      value={location}
+                      onChange={(e) => setLocation(e.target.value)}
+                      placeholder="Bengaluru / Hybrid / Remote"
+                      required
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-[#0f766e] focus:ring-2 focus:ring-[#0f766e]/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">Open Positions</label>
+                    <input
+                      inputMode="numeric"
+                      value={openPositions}
+                      onChange={(e) => setOpenPositions(e.target.value.replace(/[^\d]/g, ""))}
+                      placeholder="1"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-[#0f766e] focus:ring-2 focus:ring-[#0f766e]/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">Employment Type</label>
+                    <select
+                      value={employmentType}
+                      onChange={(e) => setEmploymentType(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-[#0f766e] focus:ring-2 focus:ring-[#0f766e]/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    >
+                      {EMPLOYMENT_TYPES.map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">Client</label>
+                    <select
+                      value={vendorId}
+                      onChange={(e) => setVendorId(e.target.value)}
+                      disabled={submitting || !clientsLoaded}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-[#0f766e] disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    >
+                      <option value="">{clientsLoaded ? "None" : "Unavailable (existing preserved)"}</option>
+                      {clients.map((v) => (
+                        <option key={v.id} value={String(v.id)}>
+                          {v.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">Status</label>
+                    <select
+                      value={status}
+                      onChange={(e) => setStatus(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-[#0f766e] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    >
+                      {statusChoices.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">Experience</label>
+                    <input
+                      value={experienceRequirement}
+                      onChange={(e) => setExperienceRequirement(e.target.value)}
+                      placeholder="e.g. 3–6 years in data engineering"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-[#0f766e] focus:ring-2 focus:ring-[#0f766e]/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                  </div>
+                  <div className="md:col-span-2">
+                    <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Job Description</label>
+                      <div>
+                        <input
+                          ref={jdFileInputRef}
+                          type="file"
+                          accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                          className="hidden"
+                          onChange={onJdDocxSelected}
+                          disabled={submitting || jdImportBusy}
+                        />
                         <button
                           type="button"
-                          onClick={() => addQuestion(category)}
-                          className="text-xs text-blue-700 hover:underline"
+                          onClick={() => jdFileInputRef.current?.click()}
+                          disabled={submitting || jdImportBusy}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                         >
-                          + Add
+                          <FileUp className="h-3.5 w-3.5" aria-hidden />
+                          {jdImportBusy ? "Importing…" : "Import .docx"}
                         </button>
                       </div>
-                      <div className="mt-2 space-y-2">
-                        {interviewQuestions
-                          .map((q, idx) => ({ ...q, idx }))
-                          .filter((q) => q.category === category)
-                          .map((item) => (
-                            <div key={`${category}-${item.idx}`} className="flex items-start gap-2">
-                              <div className="flex-1 space-y-2">
-                                <textarea
-                                  className={[UI.input, "min-h-[62px]"].join(" ")}
-                                  value={item.question}
-                                  onChange={(e) => updateQuestion(item.idx, e.target.value)}
-                                  placeholder="Add interview question..."
-                                />
-                                <textarea
-                                  className={[UI.input, "min-h-[70px] text-xs"].join(" ")}
-                                  value={String(item.reference_answer || "")}
-                                  onChange={(e) => updateReferenceAnswer(item.idx, e.target.value)}
-                                  placeholder="Reference answer (concise key points for recruiters)..."
-                                />
+                    </div>
+                    <textarea
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                      placeholder="Role summary, responsibilities, and must-have qualifications…"
+                      className="min-h-[120px] w-full resize-y rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-[#0f766e] focus:ring-2 focus:ring-[#0f766e]/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+
+                {/* Collapsible AI Interview Questions */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-700">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+                    <button
+                      type="button"
+                      onClick={() => setQuestionsExpanded((v) => !v)}
+                      className="text-left text-xs font-semibold text-slate-800 dark:text-slate-200"
+                    >
+                      Interview Questions ({interviewQuestions.length})
+                      {mode === "edit" && !questionsLoaded && !questionsLoading ? (
+                        <span className="ml-2 text-amber-600">· Load failed (existing kept safe)</span>
+                      ) : null}
+                      {questionSaveMode ? <span className="ml-2 text-[#0f766e]">· {questionSaveMode}</span> : null}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void generateQuestions()}
+                      disabled={questionGenerateBusy || submitting}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#0d3b38] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0f766e] disabled:opacity-50"
+                    >
+                      {questionGenerateBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <Sparkles className="h-3.5 w-3.5" aria-hidden />}
+                      {questionGenerateBusy ? "Generating…" : "Generate AI questions"}
+                    </button>
+                  </div>
+
+                  {questionsExpanded ? (
+                    <div className="space-y-3 border-t border-slate-200 p-4 dark:border-slate-700">
+                      {questionsLoading ? (
+                        <div className="text-xs text-slate-500">Loading questions…</div>
+                      ) : (
+                        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                          {(["technical", "scenario", "behavioral", "hr"] as QuestionCategory[]).map((category) => (
+                            <div key={category} className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                                  {category}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => addQuestion(category)}
+                                  className="text-xs font-semibold text-[#0f766e] hover:underline"
+                                >
+                                  + Add
+                                </button>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => removeQuestion(item.idx)}
-                                className="rounded-lg border border-rose-200 px-2 py-1 text-xs text-rose-700 hover:bg-rose-50"
-                              >
-                                Delete
-                              </button>
+                              <div className="mt-2 space-y-2">
+                                {interviewQuestions
+                                  .map((q, idx) => ({ ...q, idx }))
+                                  .filter((q) => q.category === category)
+                                  .map((item) => (
+                                    <div key={item.localKey} className="flex items-start gap-1.5">
+                                      <div className="flex-1 space-y-1.5">
+                                        <textarea
+                                          value={item.question}
+                                          onChange={(e) =>
+                                            setInterviewQuestions((prev) =>
+                                              prev.map((q, i) => (i === item.idx ? { ...q, question: e.target.value } : q))
+                                            )
+                                          }
+                                          placeholder="Interview question…"
+                                          className="min-h-[54px] w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                                        />
+                                        <textarea
+                                          value={String(item.reference_answer || "")}
+                                          onChange={(e) =>
+                                            setInterviewQuestions((prev) =>
+                                              prev.map((q, i) =>
+                                                i === item.idx ? { ...q, reference_answer: e.target.value } : q
+                                              )
+                                            )
+                                          }
+                                          placeholder="Reference answer points…"
+                                          className="min-h-[52px] w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                                        />
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => setInterviewQuestions((prev) => prev.filter((_, i) => i !== item.idx))}
+                                        className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                        aria-label="Remove question"
+                                      >
+                                        <X className="h-3.5 w-3.5" />
+                                      </button>
+                                    </div>
+                                  ))}
+                              </div>
                             </div>
                           ))}
-                      </div>
+                        </div>
+                      )}
                     </div>
-                  ))}
+                  ) : null}
                 </div>
               </div>
-              </div>
-            </div>
 
-            <div className="flex shrink-0 flex-wrap items-center justify-end gap-3 border-t border-slate-200 bg-white px-4 py-3 sm:px-5">
-              <button
-                type="button"
-                onClick={() => !submitting && onClose()}
-                className="rounded-xl border border-gray-300 px-4 py-2 text-sm hover:bg-gray-50 transition-all duration-200"
-                disabled={submitting}
-              >
-                Cancel
-              </button>
-              <button type="submit" disabled={submitting} className={UI.primaryButton}>
-                {submitting && (
-                  <span
-                    className="h-4 w-4 rounded-full border-2 border-white/40 border-t-white animate-spin"
-                    aria-hidden="true"
-                  />
-                )}
-                {submitting ? (mode === "edit" ? "Saving..." : "Creating...") : mode === "edit" ? "Save Changes" : "Create Job"}
-              </button>
-            </div>
-          </form>
+              <div className="flex shrink-0 items-center justify-end gap-2.5 border-t border-slate-200 bg-white px-5 py-3 dark:border-slate-700 dark:bg-slate-900">
+                <button
+                  type="button"
+                  data-viewport-close
+                  disabled={submitting}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0f766e] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0d5f59] disabled:opacity-50"
+                >
+                  {submitting ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : null}
+                  {submitting ? (mode === "edit" ? "Saving…" : "Creating…") : mode === "edit" ? "Save Changes" : "Create Job"}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
-      </div>
+      </ViewportPortal>
     </>
   );
 }

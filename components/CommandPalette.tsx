@@ -59,7 +59,7 @@ const QUICK_COMMANDS: PaletteItem[] = [
   { id: "nav-performance", group: "HRMS", label: "Performance & 360°", href: "/hrms/performance", icon: Users },
   { id: "nav-audit", group: "Admin", label: "Audit Explorer, SLA & Ops Health", href: "/admin/audit", icon: ScrollText },
   { id: "nav-settings", group: "Admin", label: "Settings", href: "/settings", icon: Settings },
-  { id: "act-new-job", group: "Quick actions", label: "Create / Manage Jobs", href: "/jobs", icon: Plus },
+  { id: "act-new-job", group: "Quick actions", label: "Create / Manage Jobs", href: "/jobs?new=1", icon: Plus },
   { id: "act-new-cand", group: "Quick actions", label: "Add / Import Candidates", href: "/candidates", icon: Plus },
 ];
 
