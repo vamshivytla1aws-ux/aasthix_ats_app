@@ -3,7 +3,7 @@
 import React, { useCallback, useState } from "react";
 import useSWR from "swr";
 import { apiFetchJson, ApiError } from "@/lib/apiClient";
-import StatusBadge from "./StatusBadge";
+import { formatShortDate } from "@/components/jobs/jobTypes";
 
 type Approval = {
   id: number;
@@ -14,8 +14,6 @@ type Approval = {
   notes: string | null;
   decided_at: string | null;
   created_at: string;
-  updated_at: string;
-  job_title?: string;
   requester_email?: string;
   approver_email?: string;
 };
@@ -25,30 +23,28 @@ type ApprovalPanelProps = {
   jobStatus: string;
   canManage: boolean;
   canApprove: boolean;
+  currentUserId?: number | null;
   onStatusChange?: () => void;
   onToast?: (message: string, variant: "success" | "error") => void;
 };
 
-const STATUS_LABELS: Record<string, string> = {
-  pending: "Pending",
-  approved: "Approved",
-  rejected: "Rejected",
-  cancelled: "Cancelled",
-};
+function badgeClass(status: Approval["status"]) {
+  if (status === "approved") return "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300";
+  if (status === "pending") return "border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-800/60 dark:bg-indigo-950/40 dark:text-indigo-300";
+  if (status === "rejected") return "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-800/60 dark:bg-rose-950/40 dark:text-rose-300";
+  return "border-slate-200 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300";
+}
 
 export default function ApprovalPanel({
   jobId,
   jobStatus,
   canManage,
   canApprove,
+  currentUserId = null,
   onStatusChange,
   onToast,
 }: ApprovalPanelProps) {
-  const {
-    data,
-    isLoading,
-    mutate,
-  } = useSWR<{ approvals: Approval[] }>(
+  const { data, error, isLoading, mutate } = useSWR<{ approvals: Approval[] }>(
     `/api/approvals?job_id=${jobId}`,
     (url: string) => apiFetchJson<{ approvals: Approval[] }>(url)
   );
@@ -60,15 +56,12 @@ export default function ApprovalPanel({
   const [busy, setBusy] = useState(false);
   const [notes, setNotes] = useState("");
 
-  const toast = useCallback(
-    (msg: string, v: "success" | "error") => onToast?.(msg, v),
-    [onToast]
-  );
+  const toast = useCallback((msg: string, v: "success" | "error") => onToast?.(msg, v), [onToast]);
 
   const handleError = useCallback(
     (e: unknown, fallback: string) => {
       if (e instanceof ApiError && e.status === 403) {
-        toast("Your account cannot perform this approval action. Ask a workspace owner to check your approval access.", "error");
+        toast(e.message || "Permission denied for this approval action.", "error");
       } else {
         toast((e as Error)?.message || fallback, "error");
       }
@@ -84,7 +77,7 @@ export default function ApprovalPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ job_id: jobId, notes: notes.trim() || undefined }),
       });
-      toast("Approval request submitted. Job moved to Pending Approval.", "success");
+      toast("Submitted for approval.", "success");
       setNotes("");
       void mutate();
       onStatusChange?.();
@@ -105,8 +98,7 @@ export default function ApprovalPanel({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ id: pending.id, action, notes: notes.trim() || undefined }),
         });
-        const label = action === "approve" ? "approved" : action === "reject" ? "rejected" : "cancelled";
-        toast(`Approval ${label}. Job status updated.`, "success");
+        toast(`Approval ${action === "approve" ? "approved" : action === "reject" ? "rejected" : "cancelled"}.`, "success");
         setNotes("");
         void mutate();
         onStatusChange?.();
@@ -119,144 +111,135 @@ export default function ApprovalPanel({
     [pending, notes, mutate, onStatusChange, toast, handleError]
   );
 
-  const isDraft = jobStatus === "Draft" || jobStatus === "" || !jobStatus;
-  const isPendingApproval =
-    jobStatus === "Pending Approval" ||
-    jobStatus.toLowerCase().includes("pending");
+  const isDraft = jobStatus === "Draft" || !jobStatus;
+  const isSelfRequest = pending && currentUserId != null && Number(pending.requester_id) === currentUserId;
+  const canDecide = Boolean(canApprove && !isSelfRequest);
+  const canCancel = Boolean(canApprove && (isSelfRequest || canManage));
 
   return (
-    <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-4 dark:border-indigo-800 dark:bg-indigo-950/30">
-      <div className="flex items-center gap-2">
-        <h3 className="text-sm font-semibold text-indigo-900 dark:text-indigo-200">
-          Approval workflow
-        </h3>
-        {latest && (
-          <StatusBadge
-            status={STATUS_LABELS[latest.status] ?? latest.status}
-          />
-        )}
+    <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-900">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">Approvals</h3>
+        {latest ? (
+          <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold capitalize ${badgeClass(latest.status)}`}>
+            {latest.status}
+          </span>
+        ) : null}
       </div>
 
       {isLoading ? (
-        <div className="mt-3 h-4 w-32 animate-pulse rounded bg-indigo-100 dark:bg-indigo-900" />
+        <div className="mt-2 h-4 w-32 animate-pulse rounded bg-slate-100 dark:bg-slate-800" />
+      ) : error ? (
+        <p className="mt-2 text-xs text-rose-600 dark:text-rose-400">Could not load approvals.</p>
       ) : (
-        <>
-          {/* Submit for approval (Draft) */}
-          {isDraft && !pending && canManage && (
-            <div className="mt-3 space-y-2">
-              <p className="text-xs text-indigo-800 dark:text-indigo-300">
-                Submit this job for approval to move it to &quot;Pending Approval&quot;.
-              </p>
+        <div className="mt-2 space-y-2.5">
+          {latest && !pending ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {latest.status === "approved" ? "Approved" : latest.status === "rejected" ? "Rejected" : "Cancelled"}
+              {latest.approver_email ? ` by ${latest.approver_email}` : ""} ·{" "}
+              {formatShortDate(latest.decided_at || latest.created_at)}
+            </p>
+          ) : null}
+
+          {isDraft && !pending && canManage ? (
+            <div className="space-y-2">
               <textarea
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="Optional notes for the approver…"
+                placeholder="Optional note for approver…"
                 rows={2}
-                className="w-full rounded-lg border border-indigo-200 bg-white px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 dark:border-indigo-700 dark:bg-slate-900 dark:text-slate-200"
+                className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-[#0f766e] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
               />
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void submitForApproval()}
-                className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50 dark:bg-indigo-500"
+                className="w-full rounded-lg bg-[#0f766e] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0d5f59] disabled:opacity-50"
               >
                 {busy ? "Submitting…" : "Submit for approval"}
               </button>
             </div>
-          )}
+          ) : null}
 
-          {/* Pending approval — approver actions */}
-          {pending && isPendingApproval && (
-            <div className="mt-3 space-y-2">
-              <p className="text-xs text-indigo-800 dark:text-indigo-300">
-                Submitted by{" "}
-                <span className="font-semibold">{pending.requester_email ?? `User #${pending.requester_id}`}</span>
+          {pending ? (
+            <div className="space-y-2 rounded-xl border border-indigo-100 bg-indigo-50/50 p-3 dark:border-indigo-900/50 dark:bg-indigo-950/20">
+              <p className="text-xs text-slate-700 dark:text-slate-300">
+                Requested by <span className="font-semibold">{pending.requester_email ?? `User #${pending.requester_id}`}</span>
                 {pending.notes ? ` — "${pending.notes}"` : ""}
               </p>
-              {(canApprove || canManage) && (
+              {canDecide || canCancel ? (
                 <>
                   <textarea
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Decision notes (optional)…"
+                    placeholder="Decision note (optional)…"
                     rows={2}
-                    className="w-full rounded-lg border border-indigo-200 bg-white px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 dark:border-indigo-700 dark:bg-slate-900 dark:text-slate-200"
+                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
                   />
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleDecision("approve")}
-                      className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
-                    >
-                      {busy ? "Working…" : "Approve → Open"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleDecision("reject")}
-                      className="rounded-lg bg-red-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-red-700 disabled:opacity-50"
-                    >
-                      {busy ? "Working…" : "Reject → Draft"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleDecision("cancel")}
-                      className="rounded-lg border border-slate-200 bg-white px-4 py-1.5 text-xs font-semibold text-slate-600 shadow-sm hover:bg-slate-50 disabled:opacity-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300"
-                    >
-                      Cancel request
-                    </button>
+                  <div className="flex flex-wrap gap-1.5">
+                    {canDecide ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleDecision("approve")}
+                          className="rounded-lg bg-[#0f766e] px-3 py-1 text-xs font-semibold text-white hover:bg-[#0d5f59] disabled:opacity-50"
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleDecision("reject")}
+                          className="rounded-lg bg-rose-600 px-3 py-1 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                        >
+                          Reject
+                        </button>
+                      </>
+                    ) : null}
+                    {canCancel ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleDecision("cancel")}
+                        className="rounded-lg border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                      >
+                        Cancel
+                      </button>
+                    ) : null}
                   </div>
                 </>
-              )}
-              {!canApprove && !canManage && (
-                <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">
-                  Awaiting approver action — you don&apos;t have the approvals.manage permission.
+              ) : (
+                <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                  {isSelfRequest
+                    ? "Waiting for another approver (self-approval disabled)."
+                    : "Awaiting approver with approvals.manage permission."}
                 </p>
               )}
             </div>
-          )}
+          ) : null}
 
-          {/* History */}
-          {approvals.length > 0 && (
-            <details className="mt-3">
-              <summary className="cursor-pointer text-xs font-semibold text-indigo-700 hover:text-indigo-900 dark:text-indigo-400">
-                Approval history ({approvals.length})
+          {approvals.length > 0 ? (
+            <details className="pt-1">
+              <summary className="cursor-pointer text-xs font-semibold text-[#0f766e] hover:underline dark:text-teal-400">
+                View history ({approvals.length})
               </summary>
-              <ul className="mt-2 space-y-1.5 text-xs text-slate-700 dark:text-slate-300">
+              <ul className="mt-2 space-y-1.5 text-[11px] text-slate-600 dark:text-slate-300">
                 {approvals.map((a) => (
-                  <li
-                    key={a.id}
-                    className="flex items-start gap-2 rounded-lg border border-slate-100 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-900"
-                  >
-                    <StatusBadge status={STATUS_LABELS[a.status] ?? a.status} />
-                    <div className="min-w-0 flex-1">
-                      <span className="font-medium">
-                        {a.requester_email ?? `#${a.requester_id}`}
-                      </span>
-                      {a.approver_email && (
-                        <span className="text-slate-500"> → {a.approver_email}</span>
-                      )}
-                      {a.notes ? <span className="text-slate-500"> — {a.notes}</span> : null}
-                      <div className="mt-0.5 text-[10px] text-slate-400">
-                        {new Date(a.created_at).toLocaleString()}
-                        {a.decided_at && ` · decided ${new Date(a.decided_at).toLocaleString()}`}
-                      </div>
+                  <li key={a.id} className="rounded-lg border border-slate-100 bg-slate-50/70 px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-800/40">
+                    <div className="font-semibold capitalize">{a.status} · {formatShortDate(a.decided_at || a.created_at)}</div>
+                    <div className="truncate text-slate-500">
+                      {a.requester_email ?? `#${a.requester_id}`}
+                      {a.approver_email ? ` → ${a.approver_email}` : ""}
                     </div>
                   </li>
                 ))}
               </ul>
             </details>
-          )}
-
-          {/* No approvals and not draft */}
-          {approvals.length === 0 && !isDraft && (
-            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-              No approval requests recorded for this job.
-            </p>
-          )}
-        </>
+          ) : !isDraft ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400">No approval requests recorded.</p>
+          ) : null}
+        </div>
       )}
     </div>
   );

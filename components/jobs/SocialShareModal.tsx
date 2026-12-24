@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Copy, ExternalLink, Instagram, Linkedin, Share2, X as CloseIcon } from "lucide-react";
+import { Copy, ExternalLink, Instagram, Linkedin, RefreshCw, Share2, X as CloseIcon } from "lucide-react";
 
 type JobForShare = {
   id: number;
@@ -187,17 +187,21 @@ export default function SocialShareModal({
     [shareUrl, shortCaption]
   );
 
+  const [regenTick, setRegenTick] = useState(0);
+
   useEffect(() => {
     if (!open || !shareUrl) return;
     let cancelled = false;
     setLinkedinDraftError(null);
-    const cached = readCachedLinkedInDraft(job.id);
-    if (cached && cached.shareUrl === shareUrl) {
-      setLinkedinDraft(cached.draft);
-      setLinkedinDraftLoading(false);
-      return () => {
-        cancelled = true;
-      };
+    if (regenTick === 0) {
+      const cached = readCachedLinkedInDraft(job.id);
+      if (cached && cached.shareUrl === shareUrl) {
+        setLinkedinDraft(cached.draft);
+        setLinkedinDraftLoading(false);
+        return () => {
+          cancelled = true;
+        };
+      }
     }
 
     setLinkedinDraftLoading(true);
@@ -235,7 +239,7 @@ export default function SocialShareModal({
     return () => {
       cancelled = true;
     };
-  }, [job.id, open, shareUrl, track]);
+  }, [job.id, open, shareUrl, track, regenTick]);
 
   async function copyText(text: string, successMessage: string, eventType: string) {
     try {
@@ -308,7 +312,26 @@ export default function SocialShareModal({
             </div>
 
             <div className="rounded-2xl border border-slate-200 p-4 dark:border-slate-800">
-              <div className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-500 dark:text-slate-400">LinkedIn preview</div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-500 dark:text-slate-400">LinkedIn preview</div>
+                <button
+                  type="button"
+                  disabled={!shareUrl || linkedinDraftLoading}
+                  onClick={() => {
+                    try {
+                      window.localStorage.removeItem(`ats-linkedin-draft:${job.id}`);
+                    } catch {
+                      /* ignore */
+                    }
+                    setLinkedinDraft("");
+                    setRegenTick((t) => t + 1);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  <RefreshCw className={["h-3 w-3", linkedinDraftLoading ? "animate-spin" : ""].join(" ")} aria-hidden />
+                  Regenerate
+                </button>
+              </div>
               <p className="mt-2 text-xs leading-5 text-slate-500 dark:text-slate-400">
                 We&apos;ll generate a LinkedIn-ready draft with the mandatory hashtag <span className="font-semibold text-slate-700 dark:text-slate-200">#AASTHIXTALENT</span>, JD-based hashtags, and the careers link footer. You can edit it before sharing.
               </p>
@@ -414,10 +437,10 @@ export default function SocialShareModal({
             <button
               type="button"
               disabled={!shareUrl || loading}
-              onClick={() => void copyText(longCaption, "Instagram caption copied.", "copy_instagram_caption")}
+              onClick={() => void copyText(longCaption, "Ready-to-post caption copied.", "copy_instagram_caption")}
               className="flex w-full items-center justify-between rounded-2xl border border-slate-200 px-4 py-3 text-left text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-800 dark:text-slate-200 dark:hover:bg-slate-900"
             >
-              <span>Copy Instagram caption</span>
+              <span>Copy Instagram / ready-to-post caption</span>
               <Instagram className="h-4 w-4" />
             </button>
 
@@ -428,16 +451,6 @@ export default function SocialShareModal({
               className="flex w-full items-center justify-between rounded-2xl border border-slate-200 px-4 py-3 text-left text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-800 dark:text-slate-200 dark:hover:bg-slate-900"
             >
               <span>Copy short social caption</span>
-              <Copy className="h-4 w-4" />
-            </button>
-
-            <button
-              type="button"
-              disabled={!shareUrl || loading}
-              onClick={() => void copyText(longCaption, "Ready-to-post text copied.", "copy_ready_post_text")}
-              className="flex w-full items-center justify-between rounded-2xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-left text-sm font-medium text-indigo-700 transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-indigo-900/50 dark:bg-indigo-950/30 dark:text-indigo-200 dark:hover:bg-indigo-950/50"
-            >
-              <span>Copy ready-to-post text</span>
               <Copy className="h-4 w-4" />
             </button>
           </div>

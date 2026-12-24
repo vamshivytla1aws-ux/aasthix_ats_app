@@ -246,9 +246,12 @@ export default function JobMatchHubModal({
     };
   }, [open, onClose, singleCheckOpen]);
 
+  const activeRunId = queueRun?.runId ?? null;
+  const activeRunStatus = queueRun?.status ?? null;
+
   useEffect(() => {
-    if (!job?.id || !queueRun) return;
-    const terminal = queueRun.status === "completed" || queueRun.status === "failed";
+    if (!job?.id || activeRunId === null) return;
+    const terminal = activeRunStatus === "completed" || activeRunStatus === "failed";
     if (terminal) return;
 
     let cancelled = false;
@@ -262,7 +265,7 @@ export default function JobMatchHubModal({
           failed_count: number;
           last_error: string | null;
           embedding_preview?: unknown | null;
-        }>(`/api/jobs/${job.id}/skill-profile/extract-async?runId=${queueRun.runId}`);
+        }>(`/api/jobs/${job.id}/skill-profile/extract-async?runId=${activeRunId}`);
         if (cancelled) return;
         setQueueRun((prev) =>
           prev
@@ -286,8 +289,10 @@ export default function JobMatchHubModal({
             setToast("Background match run completed.");
           }
         }
-      } catch {
-        /* ignore poll errors */
+      } catch (err) {
+        if (!cancelled) {
+          console.warn("JobMatchHubModal poll error", err);
+        }
       }
     };
     void tick();
@@ -296,7 +301,7 @@ export default function JobMatchHubModal({
       cancelled = true;
       window.clearInterval(id);
     };
-  }, [job?.id, queueRun, queueRun?.runId, queueRun?.status, load]);
+  }, [job?.id, activeRunId, activeRunStatus, load]);
 
   async function runExtract() {
     if (!job?.id) return;

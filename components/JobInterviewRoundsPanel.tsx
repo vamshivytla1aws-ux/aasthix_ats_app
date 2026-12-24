@@ -29,7 +29,7 @@ export default function JobInterviewRoundsPanel({
   onSavedWip?: () => void;
   onToast?: (message: string, variant: "success" | "error") => void;
 }) {
-  const { data, isLoading, mutate } = useSWR<{ rounds: RoundRow[] }>(
+  const { data, error: loadError, isLoading, mutate } = useSWR<{ rounds: RoundRow[] }>(
     `/api/jobs/${jobId}/interview-rounds`,
     dashboardFetcher,
     { revalidateOnFocus: false }
@@ -96,12 +96,28 @@ export default function JobInterviewRoundsPanel({
     (displayIdx: number) => {
       const target = sorted[displayIdx];
       if (!target) return;
+      if (target.id != null && !window.confirm(`Remove interview round "${target.round_label}"? Rounds referenced by active applications cannot be removed.`)) {
+        return;
+      }
       setDraft((prev) => {
         const base = prev ?? data?.rounds ?? [];
         return base.filter((x) => !sameRow(x, target));
       });
     },
     [data?.rounds, sorted]
+  );
+
+  const moveRow = useCallback(
+    (displayIdx: number, dir: -1 | 1) => {
+      const swapIdx = displayIdx + dir;
+      if (swapIdx < 0 || swapIdx >= sorted.length) return;
+      const copy = sorted.map((r, i) => ({ ...r, round_order: i + 1 }));
+      const tmp = copy[displayIdx];
+      copy[displayIdx] = copy[swapIdx];
+      copy[swapIdx] = tmp;
+      setDraft(copy.map((r, i) => ({ ...r, round_order: i + 1 })));
+    },
+    [sorted]
   );
 
   async function saveRounds() {
@@ -152,7 +168,12 @@ export default function JobInterviewRoundsPanel({
         const raw = wipMerged[k]?.trim();
         if (!raw) continue;
         const n = Number(raw);
-        if (Number.isFinite(n) && n >= 1) cleaned[k] = Math.min(500, Math.trunc(n));
+        if (!Number.isInteger(n) || n < 1 || n > 500) {
+          onToast?.(`WIP limit for "${k}" must be a whole number between 1 and 500.`, "error");
+          setBusy(false);
+          return;
+        }
+        cleaned[k] = n;
       }
       await apiFetchJson(`/api/jobs/${jobId}`, {
         method: "PATCH",
@@ -176,7 +197,11 @@ export default function JobInterviewRoundsPanel({
         Define labels, order, and which round is marked final. Candidates share this ladder; extra rounds can still be added automatically when recruiters advance past the last step.
       </p>
 
-      {isLoading && !draft ? (
+      {loadError ? (
+        <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300">
+          Failed to load interview rounds.
+        </div>
+      ) : isLoading && !draft ? (
         <div className="mt-3 h-24 animate-pulse rounded-lg bg-slate-100 dark:bg-slate-800" />
       ) : sorted.length === 0 ? (
         <div className="mt-3 text-sm text-slate-600 dark:text-slate-400">
@@ -219,9 +244,33 @@ export default function JobInterviewRoundsPanel({
                 Final
               </label>
               {canManage ? (
-                <button type="button" className="rounded-lg border border-rose-200 px-2 py-1 text-xs text-rose-700" onClick={() => removeRow(idx)}>
-                  Remove
-                </button>
+                <div className="flex items-center gap-1 pb-1">
+                  <button
+                    type="button"
+                    disabled={idx === 0 || busy}
+                    onClick={() => moveRow(idx, -1)}
+                    aria-label="Move round up"
+                    className="rounded-lg border border-slate-200 px-2 py-1 text-xs text-slate-600 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300"
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idx === sorted.length - 1 || busy}
+                    onClick={() => moveRow(idx, 1)}
+                    aria-label="Move round down"
+                    className="rounded-lg border border-slate-200 px-2 py-1 text-xs text-slate-600 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300"
+                  >
+                    ↓
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded-lg border border-rose-200 px-2 py-1 text-xs text-rose-700 hover:bg-rose-50"
+                    onClick={() => removeRow(idx)}
+                  >
+                    Remove
+                  </button>
+                </div>
               ) : null}
             </div>
           ))}
