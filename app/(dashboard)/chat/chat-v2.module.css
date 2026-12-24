@@ -370,9 +370,9 @@
 .page :global(.bg-indigo-600), .page :global(.bg-indigo-500) { background-color: var(--chat-primary) !important; }
 .page :global(.hover\:bg-indigo-500\/15:hover), .page :global(.hover\:bg-\[\#1a233a\]:hover), .page :global(.hover\:bg-\[\#1b2230\]:hover) { background-color: var(--chat-surface-teal) !important; }
 .page :global(.text-indigo-600), .page :global(.text-indigo-700), .page :global(.text-cyan-200), .page :global(.text-cyan-100) { color: var(--chat-primary) !important; }
-.page :global(.text-emerald-100), .page :global(.text-emerald-200), .page :global(.text-emerald-300) { color: #146c4f !important; }
-.page :global(.text-amber-100), .page :global(.text-amber-200), .page :global(.text-amber-300) { color: #925d12 !important; }
-.page :global(.text-rose-100), .page :global(.text-rose-200), .page :global(.text-rose-300) { color: var(--chat-danger) !important; }
+.page[data-chat-theme="light"] :global(.text-emerald-100), .page[data-chat-theme="light"] :global(.text-emerald-200), .page[data-chat-theme="light"] :global(.text-emerald-300) { color: #146c4f !important; }
+.page[data-chat-theme="light"] :global(.text-amber-100), .page[data-chat-theme="light"] :global(.text-amber-200), .page[data-chat-theme="light"] :global(.text-amber-300) { color: #925d12 !important; }
+.page[data-chat-theme="light"] :global(.text-rose-100), .page[data-chat-theme="light"] :global(.text-rose-200), .page[data-chat-theme="light"] :global(.text-rose-300) { color: var(--chat-danger) !important; }
 .page :global(.shadow-2xl), .page :global(.shadow-xl) { box-shadow: 0 24px 70px -36px rgb(16 42 46 / 0.42) !important; }
 
 @media (max-width: 1360px) {

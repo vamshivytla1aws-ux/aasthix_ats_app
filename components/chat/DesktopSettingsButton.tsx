@@ -1,14 +1,16 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Monitor, Settings2, X } from "lucide-react";
 import { getDesktopBridge, type DesktopDiagnostics } from "@/lib/chat/desktopBridge";
 
 export default function DesktopSettingsButton() {
+  const ref = useRef<HTMLDivElement>(null);
   const [hasBridge, setHasBridge] = useState(false);
   const [open, setOpen] = useState(false);
   const [diagnostics, setDiagnostics] = useState<DesktopDiagnostics | null>(null);
   const [savingKey, setSavingKey] = useState<"launchAtLogin" | "minimizeToTray" | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     const bridge = getDesktopBridge();
@@ -16,6 +18,22 @@ export default function DesktopSettingsButton() {
     setHasBridge(true);
     bridge.getDiagnostics().then(setDiagnostics).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    function handleOutside(e: MouseEvent) {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    }
+    function handleKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [open]);
 
   if (!hasBridge) return null;
 
@@ -25,16 +43,21 @@ export default function DesktopSettingsButton() {
     try {
       const next = await bridge.getDiagnostics();
       setDiagnostics(next);
-    } catch {}
+    } catch {
+      /* ignore transient diagnostics error */
+    }
   };
 
   const toggleLaunchAtLogin = async (nextValue: boolean) => {
     const bridge = getDesktopBridge();
     if (!bridge) return;
     setSavingKey("launchAtLogin");
+    setErrorMsg(null);
     try {
       await bridge.setLaunchAtLogin(nextValue);
       await refreshDiagnostics();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Could not update launch setting.");
     } finally {
       setSavingKey(null);
     }
@@ -44,16 +67,19 @@ export default function DesktopSettingsButton() {
     const bridge = getDesktopBridge();
     if (!bridge?.setMinimizeToTray) return;
     setSavingKey("minimizeToTray");
+    setErrorMsg(null);
     try {
       await bridge.setMinimizeToTray(nextValue);
       await refreshDiagnostics();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Could not update tray setting.");
     } finally {
       setSavingKey(null);
     }
   };
 
   return (
-    <div className="relative">
+    <div ref={ref} className="relative">
       <button
         type="button"
         onClick={() => {
@@ -61,15 +87,20 @@ export default function DesktopSettingsButton() {
           setOpen(next);
           if (next) void refreshDiagnostics();
         }}
-        className="grid h-9 w-9 place-items-center rounded-xl border border-[var(--chat-border)] bg-white/80 text-[var(--chat-muted)] transition hover:bg-[var(--chat-surface-teal)] hover:text-[var(--chat-primary)]"
+        className="grid h-9 w-9 place-items-center rounded-xl border border-[var(--chat-border)] bg-[var(--chat-surface)] text-[var(--chat-muted)] transition hover:bg-[var(--chat-surface-teal)] hover:text-[var(--chat-primary)]"
         title="Desktop app settings"
         aria-label="Desktop app settings"
+        aria-expanded={open}
       >
         <Settings2 className="h-[17px] w-[17px]" />
       </button>
 
       {open ? (
-        <div className="absolute right-0 z-30 mt-2 w-72 rounded-2xl border border-[var(--chat-border)] bg-white p-3.5 text-[var(--chat-text)] shadow-xl">
+        <div
+          role="dialog"
+          aria-label="Desktop app settings"
+          className="absolute right-0 z-30 mt-2 w-72 rounded-2xl border border-[var(--chat-border)] bg-[var(--chat-surface)] p-3.5 text-[var(--chat-text)] shadow-xl"
+        >
           <div className="mb-3 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Monitor className="h-4 w-4 text-[var(--chat-primary)]" />
@@ -78,12 +109,18 @@ export default function DesktopSettingsButton() {
             <button
               type="button"
               onClick={() => setOpen(false)}
-              className="rounded-lg p-1 text-[var(--chat-muted)] hover:bg-slate-100"
+              className="rounded-lg p-1 text-[var(--chat-muted)] hover:bg-[var(--chat-surface-soft)] hover:text-[var(--chat-text)]"
               aria-label="Close desktop settings"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
+
+          {errorMsg ? (
+            <div role="alert" className="mb-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-500">
+              {errorMsg}
+            </div>
+          ) : null}
 
           <div className="space-y-2.5 text-xs">
             <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--chat-border)] bg-[var(--chat-surface-soft)] px-3 py-2">
@@ -109,7 +146,7 @@ export default function DesktopSettingsButton() {
             </label>
 
             {diagnostics ? (
-              <div className="rounded-xl border border-[var(--chat-border)] bg-slate-50 px-3 py-2 text-[11px] text-[var(--chat-muted)]">
+              <div className="rounded-xl border border-[var(--chat-border)] bg-[var(--chat-surface-soft)] px-3 py-2 text-[11px] text-[var(--chat-muted)]">
                 <div className="flex justify-between">
                   <span>Version</span>
                   <span className="font-medium text-[var(--chat-text)]">

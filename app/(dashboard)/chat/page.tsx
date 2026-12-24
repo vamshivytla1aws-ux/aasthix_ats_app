@@ -10,6 +10,7 @@ import EmojiPicker from "@/components/chat/EmojiPicker";
 import GifPicker from "@/components/chat/GifPicker";
 import Toast, { type ToastTone } from "@/components/Toast";
 import { apiFetchJson, ApiError } from "@/lib/apiClient";
+import { sanitizeChatAttachmentUrl, sanitizeHttpUrl } from "@/lib/security";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { callStateReducer, type CallUiState } from "@/lib/chat/callStateReducer";
 import DesktopTitlebar from "@/components/chat/DesktopTitlebar";
@@ -1141,9 +1142,9 @@ function ChatContent({ standalone }: { standalone: boolean }) {
   }, [convData, conversations, requestedConversationId, selectConversation]);
 
   useEffect(() => {
-    if (botOpen || !conversations.length || activeConvId || requestedConversationId || !window.matchMedia("(min-width: 768px)").matches) return;
+    if (botOpen || remindersOpen || !conversations.length || activeConvId || requestedConversationId || !window.matchMedia("(min-width: 768px)").matches) return;
     setActiveConvId(conversations[0].id);
-  }, [conversations, requestedConversationId, activeConvId, botOpen]);
+  }, [conversations, requestedConversationId, activeConvId, botOpen, remindersOpen]);
 
   const unreadTotal = useMemo(() => conversations.reduce((sum, conv) => sum + (conv.unread_count ?? 0), 0), [conversations]);
 
@@ -1765,7 +1766,7 @@ function ConversationRow({
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
-            <span className={`truncate ${styles.conversationName} ${isUnread ? "font-bold text-[#fafafa]" : ""}`}>{label}</span>
+            <span className={`truncate ${styles.conversationName} ${isUnread ? "font-bold text-[var(--chat-text)]" : ""}`}>{label}</span>
             {last ? (
               <span className={`shrink-0 pr-5 text-[11px] ${isUnread ? "font-semibold text-[#60a5fa]" : "text-[var(--chat-soft)]"}`}>
                 {formatTime(last.created_at)}
@@ -1773,7 +1774,7 @@ function ConversationRow({
             ) : null}
           </div>
           <div className="mt-0.5 flex items-center gap-2">
-            <span className={`flex-1 truncate ${styles.conversationPreview} ${isUnread ? "font-semibold text-[#e4e4e7]" : ""}`}>
+            <span className={`flex-1 truncate ${styles.conversationPreview} ${isUnread ? "font-semibold text-[var(--chat-text)]" : ""}`}>
               {last ? (last.is_system ? last.content : `${last.sender_name.split(" ")[0]}: ${last.content || "Attachment"}`) : "No messages yet"}
             </span>
             {badge ? (
@@ -2174,6 +2175,8 @@ function ChatWorkspace({
     { refreshInterval: callState === "idle" ? 4_000 : isCallHotPath ? 2_000 : 4_000 }
   );
 
+  const mutateThreadRef = useRef<(() => Promise<unknown>) | null>(null);
+
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.EventSource === "undefined") return;
     const stream = new EventSource(`/api/chat/realtime?conversation_id=${conversation.id}`);
@@ -2189,7 +2192,7 @@ function ChatWorkspace({
       if (!incoming || Number(incoming.conversation_id) !== Number(conversation.id)) return;
       if (incoming.parent_message_id != null || incoming.reload_message) {
         void mutateMessages();
-        void mutateThread();
+        void mutateThreadRef.current?.();
         onMutateConversations(1200);
         return;
       }
@@ -2258,7 +2261,7 @@ function ChatWorkspace({
         if (Number(data.conversation_id) !== Number(conversation.id)) return;
         const nextStatus = data.status === "answered" ? null : data.status;
         if (data.parent_message_id != null) {
-          void mutateThread();
+          void mutateThreadRef.current?.();
         }
         void mutateMessages((current) => {
           if (!current) return current;
@@ -2382,11 +2385,6 @@ function ChatWorkspace({
   useEffect(() => {
     resizeComposer();
   }, [messageInput, resizeComposer]);
-
-  useEffect(() => {
-    const t = setInterval(() => setNowTick(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, []);
 
   useEffect(() => {
     if (!currentUserId || Number(currentUserId) <= 0) return;
@@ -2515,14 +2513,15 @@ function ChatWorkspace({
       attachment?: UploadItemState["uploaded"],
       parentMessageId?: number,
       options?: { clearQueue?: boolean },
-    ) => {
-      if (sending) return;
+    ): Promise<boolean> => {
+      if (sending) return false;
       const trimmed = content.trim();
       const mentions = parseMentionsFromText(trimmed);
       const plainText = stripMentionTokens(trimmed);
-      if (!trimmed && !attachment) return;
+      if (!trimmed && !attachment) return false;
       if (!attachment && /^\/remind(?:me)?\s+/i.test(plainText)) {
         setSending(true);
+        let reminderOpened = false;
         try {
           const parsed = await apiFetchJson<{ ok: boolean; title?: string; dueAt?: string; stages?: { stage: string; at: string; label: string }[]; error?: string }>("/api/chat/reminders", {
             method: "POST",
@@ -2533,6 +2532,7 @@ function ChatWorkspace({
             setMessageInput("");
             resetComposer();
             onOpenReminderDraft?.({ title: parsed.title, dueAt: parsed.dueAt, stages: parsed.stages ?? [] });
+            reminderOpened = true;
           } else {
             onToast(parsed.error || "Try: /remind Client meeting on 24 Dec at 3:30 PM", "error");
           }
@@ -2541,7 +2541,7 @@ function ChatWorkspace({
         } finally {
           setSending(false);
         }
-        return;
+        return reminderOpened;
       }
       setSending(true);
       const optimisticMessage = buildOptimisticMessage(plainText, attachment, parentMessageId);
@@ -2586,6 +2586,7 @@ function ChatWorkspace({
           setUploadQueue([]);
           resetComposer();
         }
+        return true;
       } catch (error) {
         await mutateMessages(
           (current) => ({
@@ -2595,6 +2596,7 @@ function ChatWorkspace({
         );
         const msg = error instanceof ApiError ? error.message : "Failed to send message";
         onToast(msg, "error");
+        return false;
       } finally {
         setSending(false);
         textareaRef.current?.focus();
@@ -2616,10 +2618,12 @@ function ChatWorkspace({
     }
     // Send first file with content, then remaining files as attachment messages.
     const first = readyAttachments[0];
-    await sendMessage(messageInput, first.uploaded, undefined, { clearQueue: false });
+    const firstSent = await sendMessage(messageInput, first.uploaded, undefined, { clearQueue: false });
+    if (!firstSent) return;
     setUploadQueue((prev) => prev.filter((item) => item.id !== first.id));
     for (const attachment of readyAttachments.slice(1)) {
-      await sendMessage("", attachment.uploaded, undefined, { clearQueue: false });
+      const sent = await sendMessage("", attachment.uploaded, undefined, { clearQueue: false });
+      if (!sent) return;
       setUploadQueue((prev) => prev.filter((item) => item.id !== attachment.id));
     }
     resetComposer();
@@ -2665,6 +2669,9 @@ function ChatWorkspace({
     dashboardFetcher,
     { refreshInterval: threadParent ? 2500 : 0 }
   );
+  useEffect(() => {
+    mutateThreadRef.current = mutateThread;
+  }, [mutateThread]);
 
   const sendThreadReply = useCallback(
     async (content: string, attachment?: UploadItemState["uploaded"]) => {
@@ -2735,6 +2742,13 @@ function ChatWorkspace({
     return call && call.is_active ? call : null;
   }, [callStateData]);
 
+  const activeCallId = activeCall?.id ?? null;
+  useEffect(() => {
+    if (!activeCallId) return;
+    const t = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [activeCallId]);
+
   const activeCallDuration = useMemo(() => {
     if (!activeCall) return "00:00";
     const secs = Math.max(0, Math.floor((nowTick - new Date(activeCall.start_at).getTime()) / 1000));
@@ -2799,7 +2813,7 @@ function ChatWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [initialRoomId, activeCall, activeRoomId, buildCallSessionPayload]);
+  }, [initialRoomId, activeCall, activeRoomId, buildCallSessionPayload, setCallState]);
 
   useEffect(() => {
     callStateRef.current = callState;
@@ -2874,10 +2888,6 @@ function ChatWorkspace({
         window.clearTimeout(reconcileWatchdogRef.current);
         reconcileWatchdogRef.current = null;
       }
-      if (ringIntervalRef.current && nextState === "connected") {
-        window.clearInterval(ringIntervalRef.current);
-        ringIntervalRef.current = null;
-      }
     };
   }, [
     activeCall,
@@ -2891,7 +2901,17 @@ function ChatWorkspace({
     shouldForceActiveCallVisibility,
     meJoinedInActiveCall,
     mutateCallState,
+    setCallState,
   ]);
+
+  useEffect(() => {
+    return () => {
+      if (ringIntervalRef.current) {
+        window.clearInterval(ringIntervalRef.current);
+        ringIntervalRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const joinedCount = Number(activeCall?.joined_count || 0);
@@ -2979,6 +2999,10 @@ function ChatWorkspace({
       liveKitRoomRef.current = null;
       liveKitConnectedRef.current = false;
       setConnectionState("idle");
+    }
+    if (ringIntervalRef.current) {
+      window.clearInterval(ringIntervalRef.current);
+      ringIntervalRef.current = null;
     }
     if (signalPollRef.current) {
       window.clearInterval(signalPollRef.current);
@@ -3834,9 +3858,22 @@ function ChatWorkspace({
         });
         room.on(livekit.RoomEvent.TrackMuted, () => syncScreenShares());
         room.on(livekit.RoomEvent.TrackUnmuted, () => syncScreenShares());
-        await room.connect(tokenData.livekit_url, tokenData.token, {
-          autoSubscribe: true,
-        });
+        try {
+          await room.connect(tokenData.livekit_url, tokenData.token, {
+            autoSubscribe: true,
+          });
+        } catch (err) {
+          try {
+            room.disconnect();
+          } catch {
+            // no-op
+          }
+          if (liveKitRoomRef.current === room) {
+            liveKitRoomRef.current = null;
+          }
+          liveKitConnectedRef.current = false;
+          throw err;
+        }
         await room.startAudio().catch(() => {});
         await room.localParticipant.setMicrophoneEnabled(true);
         await room.localParticipant.setCameraEnabled(false).catch(() => {});
@@ -4057,7 +4094,7 @@ function ChatWorkspace({
         await pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {});
       }
     },
-    [currentUserId, ensurePeerConnection, sendSignal, stopMediaSession, onToast]
+    [currentUserId, ensurePeerConnection, sendSignal, stopMediaSession, onToast, setCallState]
   );
 
   useEffect(() => {
@@ -4129,7 +4166,7 @@ function ChatWorkspace({
         peerConnectionsRef.current.delete(peerId);
       }
     }
-  }, [activeCall, activeRoomId, callState, currentUserId, ensurePeerConnection, sendSignal, liveKitPrimary]);
+  }, [activeCall, activeRoomId, callState, currentUserId, ensurePeerConnection, sendSignal, liveKitPrimary, setCallState]);
 
   useEffect(() => {
     signalCursorRef.current = 0;
@@ -4262,7 +4299,7 @@ function ChatWorkspace({
         setCallLoading(null);
       }
     },
-    [activeCall, buildCallSessionPayload, connectLiveKitRoom, conversation.id, mutateCalendar, mutateCallState, mutateMessages, onMutateConversations, onToast, pushCallTelemetry, runPrejoinDiagnostics]
+    [activeCall, buildCallSessionPayload, connectLiveKitRoom, conversation.id, mutateCalendar, mutateCallState, mutateMessages, onMutateConversations, onToast, pushCallTelemetry, runPrejoinDiagnostics, setCallState]
   );
 
   const endActiveCall = useCallback(
@@ -4299,7 +4336,7 @@ function ChatWorkspace({
         callActionRef.current.ending = false;
       }
     },
-    [conversation.id, mutateCalendar, mutateCallState, mutateMessages, onMutateConversations, onToast, stopMediaSession]
+    [conversation.id, mutateCalendar, mutateCallState, mutateMessages, onMutateConversations, onToast, stopMediaSession, setCallState]
   );
 
   const joinCallRoom = useCallback(
@@ -4369,7 +4406,7 @@ function ChatWorkspace({
         callActionRef.current.joining = false;
       }
     },
-    [activeCall, buildCallSessionPayload, connectLiveKitRoom, conversation.id, mutateCalendar, mutateCallState, onToast, pushCallTelemetry, runPrejoinDiagnostics]
+    [activeCall, buildCallSessionPayload, connectLiveKitRoom, conversation.id, mutateCalendar, mutateCallState, onToast, pushCallTelemetry, runPrejoinDiagnostics, setCallState]
   );
 
   const retryCallConnection = useCallback(async () => {
@@ -4399,7 +4436,7 @@ function ChatWorkspace({
       setMediaError(msg);
       onToast(msg, "error");
     }
-  }, [activeCall, buildCallSessionPayload, connectLiveKitRoom, conversation.id, mutateCalendar, mutateCallState, onToast]);
+  }, [activeCall, buildCallSessionPayload, connectLiveKitRoom, conversation.id, mutateCalendar, mutateCallState, onToast, setCallState]);
 
   const dismissIncomingCall = useCallback((roomId: number, toastMessage = "Call dismissed.") => {
     setActiveRoomId((curr) => (curr === roomId ? null : curr));
@@ -4419,7 +4456,7 @@ function ChatWorkspace({
     }).catch(() => {});
     void mutateCallState();
     onToast(toastMessage, "success");
-  }, [buildCallSessionPayload, mutateCallState, onToast, stopMediaSession]);
+  }, [buildCallSessionPayload, mutateCallState, onToast, stopMediaSession, setCallState]);
 
   const moderateCall = useCallback(
     async (action: "mute_participant" | "unmute_participant" | "remove_participant" | "end_for_all", targetUserId?: number) => {
@@ -4494,7 +4531,7 @@ function ChatWorkspace({
         setModerationBusy(null);
       }
     },
-    [activeCall, mutateCalendar, mutateCallState, mutateMessages, onToast, stopMediaSession]
+    [activeCall, mutateCalendar, mutateCallState, mutateMessages, onToast, stopMediaSession, setCallState]
   );
 
   const copyCallDiagnostics = useCallback(async () => {
@@ -4590,7 +4627,7 @@ function ChatWorkspace({
         void mutateCallState();
       }
     },
-    [buildCallSessionPayload, mutateCalendar, mutateCallState, sendSignal, stopMediaSession]
+    [buildCallSessionPayload, mutateCalendar, mutateCallState, sendSignal, stopMediaSession, setCallState]
   );
 
   const toggleScreenShare = useCallback(
@@ -5882,12 +5919,14 @@ function ScreenShareStage({
 }
 
 function buildChatAttachmentUrl(url: string, name?: string | null, download = false): string {
-  if (!url.startsWith("/uploads/chat/")) return url;
+  const safeUrl = sanitizeChatAttachmentUrl(url);
+  if (!safeUrl) return "#";
+  if (!safeUrl.startsWith("/uploads/chat/")) return safeUrl;
   const params = new URLSearchParams();
   if (download) params.set("download", "1");
   if (name?.trim()) params.set("name", name.trim());
   const qs = params.toString();
-  return qs ? `${url}${url.includes("?") ? "&" : "?"}${qs}` : url;
+  return qs ? `${safeUrl}${safeUrl.includes("?") ? "&" : "?"}${qs}` : safeUrl;
 }
 
 function ChatImageAttachment({
@@ -5902,8 +5941,9 @@ function ChatImageAttachment({
   isMe: boolean;
 }) {
   const [failed, setFailed] = useState(false);
+  const safeSrc = sanitizeChatAttachmentUrl(url);
 
-  if (failed) {
+  if (failed || !safeSrc) {
     return (
       <div className={`mt-1 flex max-w-xs items-center gap-2.5 rounded-2xl border border-[var(--chat-border)] bg-[var(--chat-surface-soft)] px-3 py-2.5 text-[var(--chat-text)] ${isMe ? "self-end" : "self-start"}`}>
         <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-white/5 text-[var(--chat-muted)]">
@@ -5933,7 +5973,7 @@ function ChatImageAttachment({
       <a href={buildChatAttachmentUrl(url, name, false)} target="_blank" rel="noopener noreferrer">
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
-          src={url}
+          src={safeSrc}
           alt={name || "Attachment"}
           onError={() => setFailed(true)}
           className="max-h-80 rounded-2xl border border-[var(--chat-border)] bg-[var(--chat-surface-soft)] object-contain shadow-sm"
@@ -6689,7 +6729,7 @@ function ChatContextDrawer({
                   {sharedFiles.slice(0, 20).map((f) => (
                     <li key={f.id}>
                       <a
-                        href={f.attachment_url}
+                        href={sanitizeChatAttachmentUrl(f.attachment_url) || "#"}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="flex items-center justify-between gap-2 rounded-lg border border-[#3a4660] bg-[#0b1223] px-2.5 py-1.5 text-xs text-slate-100 hover:border-indigo-400"
@@ -6899,7 +6939,7 @@ function ChatContextDrawer({
                     </p>
                     {(event.join_url || event.meet_link) ? (
                       <a
-                        href={event.join_url || event.meet_link || "#"}
+                        href={sanitizeHttpUrl(event.join_url || event.meet_link) || "#"}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="mt-1 inline-flex rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/20"

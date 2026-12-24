@@ -144,6 +144,11 @@ export function ReminderAlertBanner({
           </div>
         );
       })}
+      {alerts.length > 3 ? (
+        <div className="text-[11px] font-medium text-[var(--chat-muted)]">
+          +{alerts.length - 3} more active alert{alerts.length - 3 === 1 ? "" : "s"} — open Reminders to view all.
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -335,8 +340,8 @@ export default function RemindersPanel({
               </div>
               {Number(item.user_id) === Number(currentUserId) ? (
                 <div className="flex shrink-0 items-center gap-1">
-                  <button type="button" onClick={() => void dismissAll(item.id)} title="Dismiss all alerts" className="rounded-lg p-1.5 text-[var(--chat-muted)] hover:text-[var(--chat-text)]"><BellOff className="h-4 w-4" /></button>
-                  <button type="button" onClick={() => void remove(item.id)} title="Delete reminder" className="rounded-lg p-1.5 text-[var(--chat-muted)] hover:text-red-400"><Trash2 className="h-4 w-4" /></button>
+                  <button type="button" onClick={() => void dismissAll(item.id)} aria-label="Dismiss all alerts" title="Dismiss all alerts" className="rounded-lg p-1.5 text-[var(--chat-muted)] hover:text-[var(--chat-text)]"><BellOff className="h-4 w-4" /></button>
+                  <button type="button" onClick={() => void remove(item.id)} aria-label="Delete reminder" title="Delete reminder" className="rounded-lg p-1.5 text-[var(--chat-muted)] hover:text-red-400"><Trash2 className="h-4 w-4" /></button>
                 </div>
               ) : null}
             </div>
