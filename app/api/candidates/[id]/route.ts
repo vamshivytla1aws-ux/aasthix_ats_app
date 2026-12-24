@@ -43,6 +43,8 @@ type CandidateProfile = {
   latest_application_id: number | null;
   onboarding_status?: string | null;
   can_edit?: boolean;
+  created_at?: string | null;
+  domain_tags?: string[] | null;
   ai_resume_analysis?: any;
 };
 
@@ -196,6 +198,7 @@ export async function GET(
         c.resume_url,
         c.experience_summary,
         c.ai_resume_analysis,
+        c.created_at,
         COALESCE(c.source, 'UI') AS source,
         ${canEditExpr} AS can_edit,
         CASE
