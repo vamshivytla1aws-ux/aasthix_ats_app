@@ -5,9 +5,11 @@
 import { fetchOpenAiChatCompletions, isAbortError } from "@/lib/openaiChat";
 import { aiMatchingConfig } from "@/lib/config/aiMatching";
 import type { BatchCandidateIn } from "@/lib/aiMatcher/batchEvaluate";
+import { getAiModelConfig } from "@/lib/ai/modelConfig";
+import { redactResumePiiForAi } from "@/lib/candidates/piiRedaction";
 
 function batchModel(): string {
-  return process.env.MATCH_NARRATIVE_MODEL || process.env.MATCH_BATCH_OPENAI_MODEL || process.env.RESUME_MATCH_MODEL || process.env.MATCH_OPENAI_MODEL || "gpt-5.6-luna";
+  return process.env.MATCH_NARRATIVE_MODEL || process.env.MATCH_BATCH_OPENAI_MODEL || getAiModelConfig().resumeMatchModel;
 }
 
 const JD_MAX = 1_000;
@@ -31,6 +33,7 @@ export type NarrativeBatchRow = {
   missing_skills: string[];
   strengths: string[];
   gaps: string[];
+  scoring_unavailable?: boolean;
 };
 
 export async function evaluateBatchNarrative(jdFull: string, candidates: BatchCandidateIn[]): Promise<NarrativeBatchRow[]> {
@@ -39,9 +42,8 @@ export async function evaluateBatchNarrative(jdFull: string, candidates: BatchCa
 
   const jdTrim = jdFull.slice(0, JD_MAX);
   const blocks = candidates.map((c) => {
-    const snippet = String(c.resumeText || "").slice(0, RESUME_MAX);
-    const nm = c.name ? ` name: ${c.name}` : "";
-    return `---\nCANDIDATE_ID: ${c.id}${nm}\nRESUME:\n${snippet}\n`;
+    const snippet = redactResumePiiForAi(String(c.resumeText || ""), { fullName: c.name }).slice(0, RESUME_MAX);
+    return `---\nCANDIDATE_ID: ${c.id}\nRESUME:\n${snippet}\n`;
   });
 
   const userPrompt = `JOB:\n${jdTrim}\n\nCANDIDATES:\n${blocks.join("\n")}\n\nReturn JSON only:\n{"results":[{"id":"<CANDIDATE_ID>","match_score":0-100,"decision":"Proceed to Interview"|"Hold"|"Reject","recruiter_summary":"one paragraph","decision_reason":"2-4 sentences","matched_skills":["..."],"missing_skills":["..."],"strengths":["..."],"gaps":["..."]}]}`;
@@ -63,14 +65,15 @@ export async function evaluateBatchNarrative(jdFull: string, candidates: BatchCa
   const fallback = (): NarrativeBatchRow[] =>
     candidates.map((c) => ({
       id: String(c.id),
-      match_score: 60,
+      match_score: 0,
       decision: "Hold",
-      recruiter_summary: "—",
+      recruiter_summary: "Scoring unavailable. No hiring score was produced.",
       decision_reason: "",
       matched_skills: [],
       missing_skills: [],
       strengths: [],
       gaps: [],
+      scoring_unavailable: true,
     }));
 
   const parse = async (): Promise<NarrativeBatchRow[]> => {

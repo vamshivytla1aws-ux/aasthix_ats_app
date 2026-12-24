@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { pool } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { jobAccessPredicate } from "@/lib/dataScope";
+import { parsePositiveInt } from "@/lib/security";
 import { writeAuditLog } from "@/lib/auditLog";
 
 export const runtime = "nodejs";
@@ -14,12 +15,15 @@ export async function POST(
   const auth = await requirePermission("jobs.manage");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
-  const sourceJobId = Number(params.id);
-  if (!Number.isInteger(sourceJobId) || sourceJobId <= 0) {
+  const sourceJobId = parsePositiveInt(params.id);
+  if (!sourceJobId) {
     return NextResponse.json({ error: "Invalid job id." }, { status: 400 });
   }
 
-  const body = (await request.json().catch(() => ({}))) as { title?: string; status?: string };
+  const body = (await request.json().catch(() => ({}))) as { title?: unknown; status?: unknown };
+  if (body?.status !== undefined && body.status !== "Draft" && body.status !== "Open") {
+    return NextResponse.json({ error: 'Clone status must be "Draft" or "Open".' }, { status: 400 });
+  }
   const requestedStatus = body?.status === "Open" ? "Open" : "Draft";
 
   const client = await pool.connect();
@@ -37,7 +41,8 @@ export async function POST(
       return NextResponse.json({ error: "Job not found or access denied." }, { status: 404 });
     }
     const src = srcRes.rows[0] as Record<string, unknown>;
-    const newTitle = (body?.title || `Copy of ${String(src.title || "Untitled role")}`).trim().slice(0, 200);
+    const customTitle = typeof body?.title === "string" ? body.title.trim() : "";
+    const newTitle = (customTitle || `Copy of ${String(src.title || "Untitled role")}`).slice(0, 200);
 
     const insRes = await client.query(
       `INSERT INTO jobs (
@@ -123,7 +128,7 @@ export async function POST(
 
     await writeAuditLog({
       actorUserId: auth.access.user_id,
-      action: "jobs.cloned",
+      action: "job.cloned",
       metadata: { source_job_id: sourceJobId, new_job_id: newJobId, title: newTitle },
     });
 

@@ -6,6 +6,7 @@ import type { VerifiedSource } from "./verifiedSource";
 import { auditRequirements, decideEvidence, EVIDENCE_POLICY_VERSION, EVIDENCE_PROMPT_VERSION, findingsSchema, locateEvidence, requirementsSchema } from "./evidencePolicy";
 import type { Finding, Requirement } from "./evidencePolicy";
 import type { SingleMatchCheckResultPayload } from "./types";
+import { redactResumePiiForAi } from "@/lib/candidates/piiRedaction";
 
 export type EvidenceEvaluation = {
   status: "evaluated" | "full_resume_required" | "scoring_unavailable" | "coverage_incomplete";
@@ -49,8 +50,9 @@ export async function evaluateEvidenceSource(source: VerifiedSource, jd: string)
       scoring_policy_version: EVIDENCE_POLICY_VERSION, model_used: model, evidence_evaluation: evaluation };
   };
   if (source.error) return unavailable("full_resume_required", source.error);
+  const redactedText = redactResumePiiForAi(source.text);
   // Bounded full coverage, never a truncated normal-looking score.
-  if (jd.length > 32_000 || source.text.length > 96_000) return unavailable("coverage_incomplete", "Document exceeds the full-coverage evaluation budget (32,000 JD / 96,000 resume characters). No score was assigned.");
+  if (jd.length > 32_000 || redactedText.length > 96_000) return unavailable("coverage_incomplete", "Document exceeds the full-coverage evaluation budget (32,000 JD / 96,000 resume characters). No score was assigned.");
   const deadline = Date.now() + 105_000;
   let calls = 0;
   async function ask<T>(instructions: string, data: unknown, schema: z.ZodType<T>): Promise<T> {
@@ -84,8 +86,8 @@ export async function evaluateEvidenceSource(source: VerifiedSource, jd: string)
     }
     evaluation.coverage.requirements = requirements.length;
     const chunks: string[] = [];
-    for (let start = 0; start < source.text.length; start += 16_000) {
-      chunks.push(source.text.slice(Math.max(0, start - 1000), start + 16_000));
+    for (let start = 0; start < redactedText.length; start += 16_000) {
+      chunks.push(redactedText.slice(Math.max(0, start - 1000), start + 16_000));
     }
     const all: Finding[][] = [];
     for (const [index, chunk] of chunks.entries()) {
@@ -98,7 +100,7 @@ export async function evaluateEvidenceSource(source: VerifiedSource, jd: string)
         evaluation.audit.issues.push(`Unverifiable citation in segment ${index + 1}.`);
       }
       all.push(result.findings);
-      evaluation.coverage.processed_characters = Math.min(source.text.length, (index + 1) * 16_000);
+      evaluation.coverage.processed_characters = Math.min(redactedText.length, (index + 1) * 16_000);
     }
     const rank: Record<Finding["depth"], number> = { absent: 0, training: 1, claim: 2, partial: 3, supported: 4, production: 5, explicit_mismatch: 6, contradiction: 7 };
     let merged: Finding[] = requirements.map(req => {
@@ -110,7 +112,7 @@ export async function evaluateEvidenceSource(source: VerifiedSource, jd: string)
         periods: findings.flatMap(f => f.periods),
       };
     });
-    let audited = auditRequirements(requirements, merged, source.text);
+    let audited = auditRequirements(requirements, merged, redactedText);
     let decision = decideEvidence(audited);
     const needsReview = evaluation.audit.issues.length > 0 || decision.disputed || decision.unknown.length > 0 || (decision.score != null && [50, 75].some(t => Math.abs(t - decision.score!) <= 3));
     let unresolvedReview = false;
@@ -118,10 +120,10 @@ export async function evaluateEvidenceSource(source: VerifiedSource, jd: string)
       evaluation.audit.review_used = true;
       // The reviewer sees the full source, not a lossy summary; one bounded review only.
       try {
-        const reviewed = await ask(`${findingInstructions}\nTargeted audit: resolve conflicts, unsupported critical credit and threshold errors in the prior findings. Return every requirement. Do not favor a higher or lower score.`, { requirements, resume_segment: source.text, prior: merged, audit_issues: evaluation.audit.issues }, findingsSchema);
+        const reviewed = await ask(`${findingInstructions}\nTargeted audit: resolve conflicts, unsupported critical credit and threshold errors in the prior findings. Return every requirement. Do not favor a higher or lower score.`, { requirements, resume_segment: redactedText, prior: merged, audit_issues: evaluation.audit.issues }, findingsSchema);
         if (!reviewed.complete || reviewed.findings.length !== requirements.length || requirements.some(r => reviewed.findings.filter(f => f.requirement_id === r.id).length !== 1)) throw new Error("review_coverage");
         merged = reviewed.findings;
-        audited = auditRequirements(requirements, merged, source.text);
+        audited = auditRequirements(requirements, merged, redactedText);
         unresolvedReview = audited.some(r => r.audit_issues.length || r.depth === "contradiction");
         if (!unresolvedReview) evaluation.audit.issues = [];
       } catch { unresolvedReview = true; evaluation.audit.issues.push("The targeted evidence review could not resolve uncertainty."); }

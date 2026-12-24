@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { jobAccessPredicate, jobEditPredicate } from "@/lib/dataScope";
+import { parsePositiveInt } from "@/lib/security";
 import { getAiMatchQueue } from "@/lib/queue/queue";
 import { aiMatchingConfig } from "@/lib/config/aiMatching";
 
@@ -8,21 +10,21 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * POST — enqueue full job skill extract + AI scoring (BullMQ). Requires Redis (REDIS_URL or localhost) + worker.
- * Optional body: { priority?: number } — higher = sooner (e.g. shortlisted follow-ups).
+ * POST — enqueue full job skill extract + AI scoring (BullMQ). Requires Redis + worker.
+ * Optional body: { priority?: number } — LOWER number = higher priority in BullMQ (1 = highest).
  */
 export async function POST(request: Request, { params }: { params: { id: string } }) {
   try {
     const auth = await requirePermission("jobs.manage");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
     const user = auth.access;
-    const jobId = Number(params.id);
-    if (!Number.isFinite(jobId)) return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
+    const jobId = parsePositiveInt(params.id);
+    if (!jobId) return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
 
-    const jobOk = await query(`SELECT 1 FROM jobs WHERE id = $1 AND created_by_user_id = $2 LIMIT 1`, [
-      jobId,
-      user.user_id,
-    ]);
+    const jobOk = await query(
+      `SELECT 1 FROM jobs j WHERE j.id = $1 AND ${jobEditPredicate("j", "$2")} LIMIT 1`,
+      [jobId, user.user_id]
+    );
     if (jobOk.rowCount === 0) return NextResponse.json({ error: "Job not found" }, { status: 404 });
 
     const q = getAiMatchQueue();
@@ -38,8 +40,9 @@ export async function POST(request: Request, { params }: { params: { id: string 
     ]);
     const total = Number((candCount.rows[0] as { c: string }).c) || 0;
 
-    const body = (await request.json().catch(() => ({}))) as { priority?: number };
-    const priority = Math.max(1, Math.min(1_000_000, Number(body?.priority) || 1));
+    const body = (await request.json().catch(() => ({}))) as { priority?: unknown };
+    const rawPri = Number(body?.priority);
+    const priority = Number.isFinite(rawPri) ? Math.max(1, Math.min(1_000_000, Math.trunc(rawPri))) : 1;
 
     const ins = await query(
       `INSERT INTO ai_match_job_runs (job_id, created_by_user_id, status, total_candidates)
@@ -47,19 +50,26 @@ export async function POST(request: Request, { params }: { params: { id: string 
        RETURNING id`,
       [jobId, user.user_id, total]
     );
-    const runId = (ins.rows[0] as { id: number }).id;
+    const runId = Number((ins.rows[0] as { id: number | string }).id);
 
-    const bullJob = await q.add(
-      "skill-profile-extract",
-      { jobId, userId: user.user_id, runId },
-      {
-        priority,
-        attempts: aiMatchingConfig.bullmqAttempts,
-      }
-    );
+    let bullJob;
+    try {
+      bullJob = await q.add(
+        "skill-profile-extract",
+        { jobId, userId: user.user_id, runId },
+        { priority, attempts: aiMatchingConfig.bullmqAttempts }
+      );
+    } catch (enqueueErr) {
+      await query(
+        `UPDATE ai_match_job_runs SET status = 'failed', last_error = $2, updated_at = NOW() WHERE id = $1`,
+        [runId, "Queue enqueue failed — Redis unavailable"]
+      ).catch(() => {});
+      console.error("extract-async enqueue failed", enqueueErr);
+      return NextResponse.json({ error: "Redis queue unavailable; failed to enqueue job." }, { status: 503 });
+    }
 
     await query(`UPDATE ai_match_job_runs SET bullmq_job_id = $2 WHERE id = $1`, [runId, String(bullJob.id)]).catch(
-      () => {}
+      (err) => console.warn("extract-async bullmq_job_id update failed", err)
     );
 
     return NextResponse.json({
@@ -79,26 +89,24 @@ export async function POST(request: Request, { params }: { params: { id: string 
   }
 }
 
-/**
- * GET ?runId= — progress for a run (polling).
- */
 export async function GET(request: Request, { params }: { params: { id: string } }) {
   try {
     const auth = await requirePermission("jobs.view");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
     const user = auth.access;
-    const jobId = Number(params.id);
+    const jobId = parsePositiveInt(params.id);
     const url = new URL(request.url);
-    const runId = Number(url.searchParams.get("runId"));
-    if (!Number.isFinite(jobId) || !Number.isFinite(runId)) {
+    const runId = parsePositiveInt(url.searchParams.get("runId"));
+    if (!jobId || !runId) {
       return NextResponse.json({ error: "Invalid job id or runId" }, { status: 400 });
     }
 
     const res = await query(
-      `SELECT id, status, total_candidates, completed_count, failed_count, last_error, bullmq_job_id, created_at, updated_at,
-              embedding_preview_json
-       FROM ai_match_job_runs
-       WHERE id = $1 AND job_id = $2 AND created_by_user_id = $3
+      `SELECT r.id, r.status, r.total_candidates, r.completed_count, r.failed_count, r.last_error, r.bullmq_job_id,
+              r.created_at, r.updated_at, r.embedding_preview_json
+       FROM ai_match_job_runs r
+       JOIN jobs j ON j.id = r.job_id
+       WHERE r.id = $1 AND r.job_id = $2 AND ${jobAccessPredicate("j", "$3")}
        LIMIT 1`,
       [runId, jobId, user.user_id]
     );

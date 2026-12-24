@@ -1,4 +1,5 @@
 import { query } from "@/lib/db";
+import { candidateAccessPredicate, jobAccessPredicate } from "@/lib/dataScope";
 import { parseJdPrefilter } from "@/lib/noAiMatch/jdPrefilter";
 import {
   PYTHON_MAX,
@@ -31,18 +32,35 @@ export type NoAiMatchResult = {
   meta: { matcher_ms: number; pool_total: number; prefilter: boolean };
 };
 
-async function getCandidatePoolIds(jobId: number): Promise<number[]> {
+async function getCandidatePoolIds(jobId: number, actorUserId?: number): Promise<number[]> {
+  if (actorUserId != null) {
+    const m = await query(
+      `SELECT m.candidate_id
+       FROM candidate_job_matches m
+       JOIN candidates c ON c.id = m.candidate_id
+       WHERE m.job_id = $1
+         AND ${candidateAccessPredicate("c", "$2")}`,
+      [jobId, actorUserId]
+    );
+    const fromMatches = (m.rows as { candidate_id: number }[]).map((r) => Number(r.candidate_id));
+    if (fromMatches.length > 0) return fromMatches;
+
+    const all = await query(
+      `SELECT c.id
+       FROM candidates c
+       WHERE ${candidateAccessPredicate("c", "$1")}
+       ORDER BY c.created_at DESC NULLS LAST, c.id DESC
+       LIMIT 2000`,
+      [actorUserId]
+    );
+    return (all.rows as { id: number }[]).map((r) => Number(r.id));
+  }
+
   const m = await query(
     `SELECT candidate_id FROM candidate_job_matches WHERE job_id = $1`,
     [jobId]
   );
-  const fromMatches = (m.rows as { candidate_id: number }[]).map((r) => Number(r.candidate_id));
-  if (fromMatches.length > 0) return fromMatches;
-
-  const all = await query(
-    `SELECT id FROM candidates ORDER BY created_at DESC NULLS LAST, id DESC LIMIT 2000`
-  );
-  return (all.rows as { id: number }[]).map((r) => Number(r.id));
+  return (m.rows as { candidate_id: number }[]).map((r) => Number(r.candidate_id));
 }
 
 function computeNoAiRanks(allResults: LocalMatchRow[]): Map<string, number> {
@@ -54,11 +72,20 @@ function computeNoAiRanks(allResults: LocalMatchRow[]): Map<string, number> {
   return new Map(sorted.map((r, i) => [String(r.id), i + 1]));
 }
 
-export async function runNoAiMatchForJob(jobId: number): Promise<NoAiMatchResult> {
-  const jobRes = await query(
-    `SELECT id, title, description FROM jobs WHERE id = $1 LIMIT 1`,
-    [jobId]
-  );
+export async function runNoAiMatchForJob(jobId: number, actorUserId?: number): Promise<NoAiMatchResult> {
+  const jobRes =
+    actorUserId != null
+      ? await query(
+          `SELECT j.id, j.title, j.description
+           FROM jobs j
+           WHERE j.id = $1 AND ${jobAccessPredicate("j", "$2")}
+           LIMIT 1`,
+          [jobId, actorUserId]
+        )
+      : await query(
+          `SELECT id, title, description FROM jobs WHERE id = $1 LIMIT 1`,
+          [jobId]
+        );
   if (jobRes.rowCount === 0) {
     throw Object.assign(new Error("Job not found"), { statusCode: 404 });
   }
@@ -68,7 +95,7 @@ export async function runNoAiMatchForJob(jobId: number): Promise<NoAiMatchResult
     throw Object.assign(new Error("Job description is empty"), { statusCode: 400 });
   }
 
-  const poolIds = await getCandidatePoolIds(jobId);
+  const poolIds = await getCandidatePoolIds(jobId, actorUserId);
   if (poolIds.length === 0) {
     throw Object.assign(new Error("No candidates to score"), { statusCode: 400 });
   }
@@ -146,8 +173,18 @@ async function persistNoAiScores(jobId: number, rows: NoAiCandidateRow[]): Promi
       job_id, candidate_id, match_score, matched_skills, missing_must_have,
       match_breakdown, already_applied, application_stage, computed_at
     )
-    SELECT $1, c.id, 0, NULL, NULL, '{}'::jsonb, false, NULL, NOW()
+    SELECT
+      $1,
+      c.id,
+      0,
+      NULL,
+      NULL,
+      '{}'::jsonb,
+      (app.id IS NOT NULL),
+      app.stage,
+      NOW()
     FROM candidates c
+    LEFT JOIN applications app ON app.job_id = $1 AND app.candidate_id = c.id
     WHERE c.id = ANY($2::bigint[])
     ON CONFLICT (job_id, candidate_id) DO NOTHING
     `,

@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
 import { requirePermission } from "@/lib/rbac";
+import { query } from "@/lib/db";
+import { jobEditPredicate } from "@/lib/dataScope";
+import { parsePositiveInt } from "@/lib/security";
 import { runSkillProfileExtractCore } from "@/lib/matchJobs/runSkillProfileExtractCore";
 
 export const runtime = "nodejs";
@@ -12,8 +15,14 @@ export async function POST(_request: Request, { params }: { params: { id: string
     const auth = await requirePermission("jobs.manage");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
     const user = auth.access;
-    const jobId = Number(params.id);
-    if (!Number.isFinite(jobId)) return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
+    const jobId = parsePositiveInt(params.id);
+    if (!jobId) return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
+
+    const jobOk = await query(
+      `SELECT id FROM jobs j WHERE j.id = $1 AND ${jobEditPredicate("j", "$2")} LIMIT 1`,
+      [jobId, user.user_id]
+    );
+    if (jobOk.rowCount === 0) return NextResponse.json({ error: "Job not found" }, { status: 404 });
 
     const result = await runSkillProfileExtractCore({ jobId, userId: user.user_id });
 

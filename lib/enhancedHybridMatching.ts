@@ -2,7 +2,8 @@
  * Production hybrid matching: No-AI Python bulk score → single AI call reranks top 10 only.
  */
 
-import { query } from "@/lib/db";
+import { pool, query } from "@/lib/db";
+import { candidateAccessPredicate } from "@/lib/dataScope";
 import { buildCompactAiCandidateProfile } from "@/lib/candidateDerivedProfile";
 import { buildCompactAiJobProfile, extractJobSkillProfile } from "@/lib/jdSkillExtraction";
 import { buildTop10RerankPayload } from "@/lib/aiMatcher/buildTop10RerankPayload";
@@ -146,9 +147,19 @@ async function insertRerankRunMeta(opts: {
  * (see prefilterCandidates). No vector similarity is used as final rank.
  */
 export async function runHybridJobMatch(jobId: number, userId: number): Promise<HybridJobMatchResult> {
-  const noAi = await runNoAiMatchForJob(jobId);
+  const noAi = await runNoAiMatchForJob(jobId, userId);
 
   const emptyTop: HybridJobMatchResult["top10ForUi"] = [];
+  const noAiByCandidate = new Map(noAi.candidates.map((c) => [c.candidateId, c]));
+  const noAiFallbackTop = noAi.top_10.map((r, i) => ({
+    candidate_id: Number(r.id),
+    match_score_no_ai: r.match_score,
+    no_ai_rank: noAiByCandidate.get(String(r.id))?.no_ai_rank ?? i + 1,
+    ai_rerank_rank: null,
+    ai_rerank_score: null,
+    ai_rerank_decision: null,
+    ai_rerank_reason: null,
+  }));
 
   if (noAi.top_10.length === 0 || !process.env.OPENAI_API_KEY) {
     const reason = !process.env.OPENAI_API_KEY ? "OPENAI_API_KEY not set" : "no candidates in top_10";
@@ -167,7 +178,7 @@ export async function runHybridJobMatch(jobId: number, userId: number): Promise<
       jobId,
       noAi,
       aiRerank: { ok: false, reason },
-      top10ForUi: emptyTop,
+      top10ForUi: noAi.top_10.length > 0 ? noAiFallbackTop : emptyTop,
     };
   }
 
@@ -229,15 +240,15 @@ export async function runHybridJobMatch(jobId: number, userId: number): Promise<
       c.normalized_title
     FROM candidates c
     WHERE c.id = ANY($1::bigint[])
+      AND ${candidateAccessPredicate("c", "$2")}
     `,
-    [topIds]
+    [topIds, userId]
   );
 
   const byId = new Map(
     (candRes.rows as Array<Record<string, unknown>>).map((r) => [Number(r.id), r])
   );
 
-  const noAiByCandidate = new Map(noAi.candidates.map((c) => [c.candidateId, c]));
   const compact: ReturnType<typeof buildCompactAiCandidateProfile>[] = [];
 
   for (const pyRow of noAi.top_10) {
@@ -304,8 +315,6 @@ export async function runHybridJobMatch(jobId: number, userId: number): Promise<
     };
   }
 
-  await clearAiRerankForJob(jobId);
-
   const persistRows = rer.rankedCandidates.map((r) => ({
     candidateId: Number(r.candidate_id),
     ai_rerank_score: r.ai_match_score,
@@ -313,7 +322,41 @@ export async function runHybridJobMatch(jobId: number, userId: number): Promise<
     ai_rerank_reason: r.reasoning,
     ai_rerank_rank: r.final_rank,
   }));
-  await persistAiRerankRows(jobId, persistRows);
+  const tx = await pool.connect();
+  try {
+    await tx.query("BEGIN");
+    await tx.query(
+      `UPDATE candidate_job_matches
+       SET ai_rerank_score = NULL, ai_rerank_decision = NULL, ai_rerank_reason = NULL, ai_rerank_rank = NULL
+       WHERE job_id = $1`,
+      [jobId]
+    );
+    if (persistRows.length > 0) {
+      await tx.query(
+        `UPDATE candidate_job_matches AS m
+         SET ai_rerank_score = v.ai_rerank_score, ai_rerank_decision = v.ai_rerank_decision,
+             ai_rerank_reason = v.ai_rerank_reason, ai_rerank_rank = v.ai_rerank_rank
+         FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::text[], $6::int[])
+           AS v(candidate_id, ai_rerank_score, ai_rerank_decision, ai_rerank_reason, ai_rerank_rank)
+         WHERE m.job_id = $1 AND m.candidate_id = v.candidate_id`,
+        [
+          jobId,
+          persistRows.map((r) => r.candidateId),
+          persistRows.map((r) => r.ai_rerank_score),
+          persistRows.map((r) => r.ai_rerank_decision),
+          persistRows.map((r) => r.ai_rerank_reason),
+          persistRows.map((r) => r.ai_rerank_rank),
+        ]
+      );
+    }
+    await tx.query("COMMIT");
+  } catch (e: unknown) {
+    await tx.query("ROLLBACK").catch(() => undefined);
+    const code = (e as { code?: string })?.code;
+    if (code !== "42703") throw e;
+  } finally {
+    tx.release();
+  }
 
   await insertRerankRunMeta({
     jobId,

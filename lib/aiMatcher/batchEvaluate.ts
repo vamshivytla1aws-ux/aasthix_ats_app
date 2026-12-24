@@ -7,6 +7,8 @@ import { matchCacheKey } from "@/lib/aiMatcher/matchCache";
 import { getRedisJson, setRedisJson } from "@/lib/services/cacheService";
 import { aiMatchingConfig } from "@/lib/config/aiMatching";
 import type { AiEvaluationResult } from "@/lib/aiMatcher/evaluateCandidate";
+import { getAiModelConfig } from "@/lib/ai/modelConfig";
+import { redactResumePiiForAi } from "@/lib/candidates/piiRedaction";
 import {
   applyPrimaryDomainGate,
   evaluatePrimaryDomainGate,
@@ -17,9 +19,8 @@ import {
 const JD_MAX = 1000;
 const RESUME_MAX = 800;
 
-/** Default: full GPT-4o for matching quality. Override with MATCH_BATCH_OPENAI_MODEL only if needed. */
 function batchModel(): string {
-  return process.env.MATCH_BATCH_OPENAI_MODEL || process.env.RESUME_MATCH_MODEL || process.env.MATCH_OPENAI_MODEL || "gpt-5.6-luna";
+  return process.env.MATCH_BATCH_OPENAI_MODEL || getAiModelConfig().resumeMatchModel;
 }
 
 export type BatchCandidateIn = {
@@ -72,7 +73,12 @@ async function hydrateFromCache(
   for (const c of inputs) {
     const key = redisKeyForCandidate(jdFull, c.resumeText);
     const hit = await getRedisJson<AiEvaluationResult>(key);
-    if (hit && hit.summary !== "AI temporarily unavailable") {
+    if (
+      hit &&
+      !hit.scoring_unavailable &&
+      hit.summary !== "AI temporarily unavailable" &&
+      hit.summary !== "Scoring unavailable. No hiring score was produced."
+    ) {
       cached.set(String(c.id), hit);
     } else {
       uncached.push(c);
@@ -93,10 +99,9 @@ function batchOutToCandidateOut(ev: AiEvaluationResult, id: string): BatchCandid
 async function callOpenAiBatch(jdTrim: string, inputs: BatchCandidateIn[]): Promise<BatchCandidateOut[]> {
   if (inputs.length === 0) return [];
 
-  const blocks = inputs.map((c, i) => {
-    const snippet = String(c.resumeText || "").slice(0, RESUME_MAX);
-    const nm = c.name ? ` name: ${c.name}` : "";
-    return `---\nCANDIDATE_ID: ${c.id}${nm}\nRESUME_SNIPPET:\n${snippet}\n`;
+  const blocks = inputs.map((c) => {
+    const safeSnippet = redactResumePiiForAi(String(c.resumeText || ""), { fullName: c.name }).slice(0, RESUME_MAX);
+    return `---\nCANDIDATE_ID: ${c.id}\nRESUME_SNIPPET:\n${safeSnippet}\n`;
   });
 
   const userPrompt = `JOB (evaluate fit against this JD):\n${jdTrim}\n\nCANDIDATES (score each independently):\n${blocks.join("\n")}\n\nReturn JSON only with shape:\n{"results":[{"id":"<same as CANDIDATE_ID>","match_score":0-100,"decision":"Proceed to Interview"|"Hold"|"Reject","summary":"one line"}]}`;
@@ -205,7 +210,7 @@ export async function evaluateBatch(jdFull: string, candidates: BatchCandidateIn
           : b.decision;
     fresh[i] = { ...b, match_score: gatedScore, decision: gatedDecision };
     const ev: AiEvaluationResult = {
-      candidate_name: String(c.name || "Unknown").trim() || "Unknown",
+      candidate_name: `Candidate #${sid}`,
       match_score: gatedScore,
       decision: gatedDecision,
       strengths: [],
@@ -216,7 +221,9 @@ export async function evaluateBatch(jdFull: string, candidates: BatchCandidateIn
       rubric_version: MATCH_RUBRIC_VERSION,
       summary: b.summary || "—",
     };
-    await setRedisJson(redisKeyForCandidate(jdFull, c.resumeText), ev, aiMatchingConfig.cacheTtlSec);
+    if (!b.scoring_unavailable) {
+      await setRedisJson(redisKeyForCandidate(jdFull, c.resumeText), ev, aiMatchingConfig.cacheTtlSec);
+    }
   }
 
   return candidates.map((c) => {

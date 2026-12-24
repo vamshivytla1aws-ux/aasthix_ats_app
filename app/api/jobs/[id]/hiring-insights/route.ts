@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { candidateAccessPredicate, jobAccessPredicate } from "@/lib/dataScope";
+import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,15 +15,24 @@ export async function GET(_request: Request, { params }: { params: { id: string 
     const auth = await requirePermission("jobs.view");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
     const user = auth.access;
-    const jobId = Number(params.id);
-    if (!Number.isFinite(jobId)) return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
+
+    const jobId = parsePositiveInt(params.id);
+    if (!jobId) return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
+
+    const jobCheck = await query(
+      `SELECT 1 FROM jobs j WHERE j.id = $1 AND ${jobAccessPredicate("j", "$2")} LIMIT 1`,
+      [jobId, user.user_id]
+    );
+    if (!jobCheck.rowCount) {
+      return NextResponse.json({ error: "Job not found" }, { status: 404 });
+    }
 
     const gapRes = await query(
-      `SELECT missing_must_have
+      `SELECT m.missing_must_have
        FROM candidate_job_matches m
-       JOIN jobs j ON j.id = m.job_id
+       JOIN candidates c ON c.id = m.candidate_id
        WHERE m.job_id = $1
-         AND j.created_by_user_id = $2
+         AND ${candidateAccessPredicate("c", "$2")}
          AND m.match_score < 60
          AND m.missing_must_have IS NOT NULL
          AND TRIM(m.missing_must_have) <> ''
@@ -49,8 +60,9 @@ export async function GET(_request: Request, { params }: { params: { id: string 
          COUNT(*) FILTER (WHERE m.match_score < 50)::int AS low,
          COUNT(*)::int AS total
        FROM candidate_job_matches m
-       JOIN jobs j ON j.id = m.job_id
-       WHERE m.job_id = $1 AND j.created_by_user_id = $2`,
+       JOIN candidates c ON c.id = m.candidate_id
+       WHERE m.job_id = $1
+         AND ${candidateAccessPredicate("c", "$2")}`,
       [jobId, user.user_id]
     );
 
@@ -58,14 +70,15 @@ export async function GET(_request: Request, { params }: { params: { id: string 
       top_missing_skills_among_weak_matches: top_gaps,
       match_distribution: dist.rows[0] ?? { high: 0, medium: 0, low: 0, total: 0 },
     });
-  } catch (error: any) {
-    if (error?.code === "42P01") {
+  } catch (error: unknown) {
+    if ((error as { code?: string })?.code === "42P01") {
       return NextResponse.json({
         top_missing_skills_among_weak_matches: [],
         match_distribution: { high: 0, medium: 0, low: 0, total: 0 },
         migration_required: true,
       });
     }
+    console.error("hiring-insights GET", error);
     return NextResponse.json({ error: "Failed to load insights" }, { status: 500 });
   }
 }

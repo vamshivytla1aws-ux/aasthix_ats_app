@@ -38,9 +38,10 @@ export async function getPublicCareersJob(jobId: number): Promise<{
       created_by_user_id
     FROM jobs
     WHERE id = $1
+      AND created_by_user_id = $2
     LIMIT 1
     `,
-    [jobId]
+    [jobId, publisherId]
   );
 
   if (res.rowCount === 0) {

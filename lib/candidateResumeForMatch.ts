@@ -36,6 +36,7 @@ export type ResolvedCandidateResumeForMatch = {
 };
 
 const MAX_CHARS = 14_000;
+const MAX_RESUME_READ_BYTES = 15 * 1024 * 1024;
 
 async function readCached(
   url: string,
@@ -45,11 +46,19 @@ async function readCached(
   if (existing) return existing;
   const p = (async () => {
     try {
-      const abs = path.join(process.cwd(), "public", url.replace(/^\//, ""));
-      const buf = await fs.readFile(abs);
-      const base = path.basename(abs);
+      const uploadsRoot = path.resolve(process.cwd(), "public", "uploads");
+      const rel = url.replace(/\\/g, "/").replace(/^\/+/, "");
+      const candidatePath = path.resolve(process.cwd(), "public", rel);
+      const realRoot = await fs.realpath(uploadsRoot).catch(() => uploadsRoot);
+      const realTarget = await fs.realpath(candidatePath).catch(() => null);
+      if (!realTarget) return "";
+      if (!realTarget.startsWith(realRoot + path.sep)) return "";
+      const stat = await fs.stat(realTarget);
+      if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_RESUME_READ_BYTES) return "";
+      const base = path.basename(realTarget);
       const ext = path.extname(base).toLowerCase();
       if (ext !== ".pdf" && ext !== ".docx") return "";
+      const buf = await fs.readFile(realTarget);
       return await extractPlainTextFromResumeBuffer(base, buf);
     } catch {
       return "";
@@ -158,20 +167,11 @@ async function recoverResumeFromFilesystem(
   row: CandidateRowForMatch,
   cache: Map<string, Promise<string>>
 ): Promise<{ resumeUrl: string; text: string } | null> {
+  // Never scan across other users' resume directories.
+  if (!row.created_by_user_id) return null;
   const uploadsBase = path.join(process.cwd(), "public", "uploads", "resumes");
-  const candidateDirs = [
-    row.created_by_user_id ? path.join(uploadsBase, "careers", String(row.created_by_user_id)) : null,
-    uploadsBase,
-  ].filter((value): value is string => Boolean(value));
-
-  const visited = new Set<string>();
-  const fileCandidates: string[] = [];
-  for (const dir of candidateDirs) {
-    if (visited.has(dir)) continue;
-    visited.add(dir);
-    const files = await collectResumeFilesRecursive(dir, 250);
-    fileCandidates.push(...files);
-  }
+  const ownerDir = path.join(uploadsBase, "careers", String(row.created_by_user_id));
+  const fileCandidates = await collectResumeFilesRecursive(ownerDir, 250);
 
   for (const absolutePath of fileCandidates) {
     const resumeUrl = fileUrlFromAbsolutePath(absolutePath);
@@ -308,7 +308,7 @@ export async function resolveCandidateResumeForMatchDetailed(
     parts.push(`SKILLS / PROFILE:\n${row.skills.trim()}`);
   }
   if (parts.length === 0) {
-    const fallback = `(No resume text on file for ${row.full_name}. Add a PDF/DOCX resume, paste an experience summary, or add skills.)`;
+    const fallback = `(No resume text on file for candidate #${row.id}. Add a PDF/DOCX resume, paste an experience summary, or add skills.)`;
     return {
       text: fallback,
       source: "none",

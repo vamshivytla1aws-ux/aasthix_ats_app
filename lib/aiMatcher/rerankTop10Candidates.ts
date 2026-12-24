@@ -1,9 +1,14 @@
 import { TOP10_RERANK_JSON_SCHEMA, type Top10RerankAiRow, type Top10RerankParsed } from "@/lib/aiMatcher/top10RerankSchema";
 import { TOP10_RERANK_PROMPT_VERSION, TOP10_RERANK_SYSTEM_PROMPT } from "@/lib/aiMatcher/top10RerankPrompt";
 import type { Top10RerankPayload } from "@/lib/aiMatcher/buildTop10RerankPayload";
+import { getAiModelConfig, isGpt56Model, isGpt5ReasoningModel } from "@/lib/ai/modelConfig";
 
-const DEFAULT_MODEL = process.env.MATCH_HYBRID_RERANK_MODEL ?? process.env.RESUME_MATCH_MODEL ?? process.env.MATCH_OPENAI_MODEL ?? "gpt-5.6-luna";
-const ESCALATION_MODEL = process.env.MATCH_HYBRID_RERANK_MODEL_ESCALATION ?? process.env.FALLBACK_REVIEW_MODEL ?? "gpt-5.6-terra";
+function defaultModel(): string {
+  return process.env.MATCH_HYBRID_RERANK_MODEL?.trim() || getAiModelConfig().resumeMatchModel;
+}
+function escalationModel(): string {
+  return process.env.MATCH_HYBRID_RERANK_MODEL_ESCALATION?.trim() || getAiModelConfig().fallbackReviewModel;
+}
 const RERANK_TIMEOUT_MS = Math.min(
   120_000,
   Math.max(15_000, Number(process.env.MATCH_HYBRID_RERANK_TIMEOUT_MS ?? 90_000))
@@ -83,10 +88,10 @@ async function openAiResponsesCall(
     ],
     text: {
       format: textFormat,
-      ...(opts.withReasoningVerbosity ? { verbosity: "low" } : {}),
+      ...(opts.withReasoningVerbosity && (isGpt56Model(model) || isGpt5ReasoningModel(model)) ? { verbosity: "low" } : {}),
     },
   };
-  if (opts.withReasoningVerbosity) {
+  if (opts.withReasoningVerbosity && (isGpt56Model(model) || isGpt5ReasoningModel(model))) {
     body.reasoning = { effort: "none" };
   }
 
@@ -159,12 +164,13 @@ export async function rerankTop10Candidates(opts: {
 
   const userPayload = JSON.stringify(opts.payload);
 
-  let result = await openAiResponsesCall(DEFAULT_MODEL, userPayload, { withReasoningVerbosity: true });
+  const baseModel = defaultModel();
+  let result = await openAiResponsesCall(baseModel, userPayload, { withReasoningVerbosity: true });
   if (!result.ok && /reasoning|verbosity|unsupported|invalid/i.test(result.err)) {
-    result = await openAiResponsesCall(DEFAULT_MODEL, userPayload, { withReasoningVerbosity: false });
+    result = await openAiResponsesCall(baseModel, userPayload, { withReasoningVerbosity: false });
   }
   if (!result.ok) {
-    result = await openAiResponsesCall(ESCALATION_MODEL, userPayload, { withReasoningVerbosity: false });
+    result = await openAiResponsesCall(escalationModel(), userPayload, { withReasoningVerbosity: false });
   }
 
   if (!result.ok) {

@@ -2,6 +2,7 @@ import { query } from "@/lib/db";
 import { createEmbedding, EMBEDDING_MODEL } from "@/lib/embeddings/openaiEmbeddings";
 import { toPgVectorLiteral } from "@/lib/embeddings/pgVector";
 import { resolveCandidateResumeTextForMatch, type CandidateRowForMatch } from "@/lib/candidateResumeForMatch";
+import { redactResumePiiForAi } from "@/lib/candidates/piiRedaction";
 
 /**
  * Recompute and store `candidates.resume_embedding` after resume/skills change.
@@ -13,18 +14,23 @@ export async function refreshResumeEmbeddingForCandidate(candidateId: number, us
   try {
     const res = await query(
       `
-      SELECT id, full_name, skills, location, resume_url, resume_text, experience_summary, skillset
+      SELECT id, full_name, email, phone, skills, location, resume_url, resume_text, experience_summary, skillset
       FROM candidates
       WHERE id = $1 AND created_by_user_id = $2
       LIMIT 1
       `,
       [candidateId, userId]
     );
-    const row = res.rows[0] as (CandidateRowForMatch & { id: number }) | undefined;
+    const row = res.rows[0] as (CandidateRowForMatch & { id: number; phone?: string | null }) | undefined;
     if (!row) return;
 
-    const text = await resolveCandidateResumeTextForMatch(row, new Map());
-    const vec = await createEmbedding(text);
+    const rawText = await resolveCandidateResumeTextForMatch(row, new Map());
+    const safeText = redactResumePiiForAi(rawText, {
+      fullName: row.full_name,
+      email: row.email,
+      phone: row.phone,
+    });
+    const vec = await createEmbedding(safeText);
     const lit = toPgVectorLiteral(vec);
 
     await query(

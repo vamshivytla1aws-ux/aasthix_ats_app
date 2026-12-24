@@ -71,6 +71,7 @@ export async function GET(
 
     return NextResponse.json({
       job_id: jobId,
+      status: String((jobCheck.rows[0] as { status?: string }).status || "Open"),
       total_applications: s.total,
       stage_counts: {
         applied: s.applied,

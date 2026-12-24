@@ -1,4 +1,5 @@
 import { createEmbeddingsBatch } from "@/lib/embeddings/openaiEmbeddings";
+import { redactResumePiiForAi } from "@/lib/candidates/piiRedaction";
 import type { AiMatchResult } from "@/lib/matchScoreAi";
 import type {
   SingleMatchCheckResultPayload,
@@ -811,7 +812,7 @@ async function computeSemanticMatches(
   const provider = embeddingProvider ?? (process.env.OPENAI_API_KEY ? createEmbeddingsBatch : null);
   if (!provider || !requirements.length || !resumeSignals.length) return new Map();
   const requirementTexts = requirements.map((requirement) => requirement.requirement);
-  const resumeTexts = resumeSignals.map((signal) => signal.line);
+  const resumeTexts = resumeSignals.map((signal) => redactResumePiiForAi(signal.line));
   try {
     const embeddings = await provider([...requirementTexts, ...resumeTexts]);
     const requirementEmbeddings = embeddings.slice(0, requirementTexts.length);

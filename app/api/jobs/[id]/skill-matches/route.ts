@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { candidateAccessPredicate, jobAccessPredicate } from "@/lib/dataScope";
+import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -9,12 +11,23 @@ export async function GET(request: Request, { params }: { params: { id: string }
   try {
     const auth = await requirePermission("jobs.view");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
-    const jobId = Number(params.id);
-    if (!Number.isFinite(jobId)) return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
+
+    const jobId = parsePositiveInt(params.id);
+    if (!jobId) return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
+
+    const jobCheck = await query(
+      `SELECT 1 FROM jobs j WHERE j.id = $1 AND ${jobAccessPredicate("j", "$2")} LIMIT 1`,
+      [jobId, auth.access.user_id]
+    );
+    if (jobCheck.rowCount === 0) {
+      return NextResponse.json({ error: "Job not found" }, { status: 404 });
+    }
 
     const url = new URL(request.url);
-    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 25)));
-    const minScore = Math.max(0, Math.min(100, Number(url.searchParams.get("min_score") || 0)));
+    const limitRaw = Number(url.searchParams.get("limit"));
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(100, Math.trunc(limitRaw)) : 25;
+    const minScoreRaw = Number(url.searchParams.get("min_score"));
+    const minScore = Number.isFinite(minScoreRaw) ? Math.max(0, Math.min(100, minScoreRaw)) : 0;
 
     const profileRes = await query(
       `SELECT
@@ -55,7 +68,9 @@ export async function GET(request: Request, { params }: { params: { id: string }
            c.notice_period
          FROM candidate_job_matches m
          JOIN candidates c ON c.id = m.candidate_id
-         WHERE m.job_id = $1 AND m.match_score >= $2
+         WHERE m.job_id = $1
+           AND m.match_score >= $2
+           AND ${candidateAccessPredicate("c", "$4")}
          ORDER BY
            m.ai_rerank_rank ASC NULLS LAST,
            m.no_ai_rank ASC NULLS LAST,
@@ -63,7 +78,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
            m.match_score DESC,
            c.full_name ASC
          LIMIT $3`,
-        [jobId, minScore, limit]
+        [jobId, minScore, limit, auth.access.user_id]
       );
     } catch (e: unknown) {
       const code = e && typeof e === "object" && "code" in e ? (e as { code?: string }).code : undefined;
@@ -88,10 +103,12 @@ export async function GET(request: Request, { params }: { params: { id: string }
            c.notice_period
          FROM candidate_job_matches m
          JOIN candidates c ON c.id = m.candidate_id
-         WHERE m.job_id = $1 AND m.match_score >= $2
+         WHERE m.job_id = $1
+           AND m.match_score >= $2
+           AND ${candidateAccessPredicate("c", "$4")}
          ORDER BY m.match_score_no_ai DESC NULLS LAST, m.match_score DESC, c.full_name ASC
          LIMIT $3`,
-        [jobId, minScore, limit]
+        [jobId, minScore, limit, auth.access.user_id]
       );
     }
 
@@ -99,8 +116,9 @@ export async function GET(request: Request, { params }: { params: { id: string }
       profile: profileRes.rows[0] ?? null,
       matches: matchesRes.rows,
     });
-  } catch (error: any) {
-    if (error?.code === "42P01") {
+  } catch (error: unknown) {
+    const code = (error as { code?: string })?.code;
+    if (code === "42P01") {
       return NextResponse.json({ profile: null, matches: [], migration_required: true });
     }
     console.error("skill-matches", error);

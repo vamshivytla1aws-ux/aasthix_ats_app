@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { getAiModelConfig } from "@/lib/ai/modelConfig";
+import { jobEditPredicate } from "@/lib/dataScope";
+import { parsePositiveInt } from "@/lib/security";
 import { getPublicCareersJob } from "@/lib/careersPublicJob";
 import { buildPublicUrl } from "@/lib/publicUrl";
 import { fetchOpenAiChatCompletions, isAbortError } from "@/lib/openaiChat";
@@ -133,7 +136,7 @@ function openAiFailureHint(status: number, detail: string): string {
     return "OpenAI rate limit hit. Wait a few minutes and try again.";
   }
   if ((status === 400 || status === 404) && (msg.includes("model") || code === "model_not_found")) {
-    return `AI model not available. Check SOCIAL_SHARE_MODEL (current: ${process.env.SOCIAL_SHARE_MODEL?.trim() || "gpt-4o-mini"}).`;
+    return `AI model not available. Check SOCIAL_SHARE_MODEL (current: ${process.env.SOCIAL_SHARE_MODEL?.trim() || getAiModelConfig().resumeMatchModel}).`;
   }
   return "AI drafting is unavailable right now.";
 }
@@ -235,18 +238,29 @@ export async function POST(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const auth = await requirePermission("jobs.view");
+    const auth = await requirePermission("jobs.manage");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
     const params = await context.params;
-    const jobId = Number(params.id);
-    if (!Number.isFinite(jobId) || jobId <= 0) {
+    const jobId = parsePositiveInt(params.id);
+    if (!jobId) {
       return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
     }
 
     const body = (await request.json().catch(() => ({}))) as DraftRequest;
     if (String(body.platform || "").trim().toLowerCase() !== "linkedin") {
       return NextResponse.json({ error: "Unsupported platform" }, { status: 400 });
+    }
+
+    const accessCheck = await query(
+      `SELECT id, title, location, employment_type, experience_requirement, description
+       FROM jobs
+       WHERE id = $1 AND ${jobEditPredicate("jobs", "$2")}
+       LIMIT 1`,
+      [jobId, auth.access.user_id]
+    );
+    if (accessCheck.rowCount === 0) {
+      return NextResponse.json({ error: "Job not found" }, { status: 404 });
     }
 
     const publicJob = await getPublicCareersJob(jobId);
@@ -257,20 +271,7 @@ export async function POST(
       return NextResponse.json({ error: "Job is no longer available for public sharing." }, { status: 404 });
     }
 
-    const jobRes = await query(
-      `
-      SELECT id, title, location, employment_type, experience_requirement, description
-      FROM jobs
-      WHERE id = $1
-      LIMIT 1
-      `,
-      [jobId]
-    );
-    if (jobRes.rowCount === 0) {
-      return NextResponse.json({ error: "Job not found" }, { status: 404 });
-    }
-
-    const job = jobRes.rows[0] as JobRow;
+    const job = accessCheck.rows[0] as JobRow;
     const shareUrl = buildPublicUrl(`/careers/job/${jobId}`);
     const draft = await generateLinkedInDraft(job, shareUrl);
     if ("error" in draft) {

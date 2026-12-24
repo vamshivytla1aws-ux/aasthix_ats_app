@@ -6,6 +6,7 @@ import type { CompactCandidateForRerank } from "@/lib/aiMatcher/buildTop10Rerank
 import type { LocalMatchRow } from "@/lib/noAiMatch/localMatcher";
 import { parseCandidateSkillsNormalized } from "@/lib/skillNormalization";
 import { scanLexicon } from "@/lib/jdSkillExtraction";
+import { redactResumePiiForAi } from "@/lib/candidates/piiRedaction";
 
 const DOMAIN_MARKERS: { tag: string; re: RegExp }[] = [
   { tag: "fintech", re: /\b(fintech|banking|payments?|trading)\b/i },
@@ -134,22 +135,20 @@ export function buildCompactAiCandidateProfile(
     row.resume_text ?? null,
     row.experience_summary ?? null
   );
-  const recent_titles = [row.normalized_title?.trim() || titleLine || ""].filter(Boolean).slice(0, 4);
-
-  const domain =
-    Array.isArray(row.domain_tags) && row.domain_tags.length > 0
-      ? String(row.domain_tags[0]).slice(0, 80)
-      : null;
+  const recent_titles = [row.normalized_title?.trim() || titleLine || ""]
+    .filter(Boolean)
+    .map((t) => redactResumePiiForAi(t).slice(0, 120))
+    .slice(0, 4);
 
   return {
     candidate_id: String(row.id),
-    recent_titles: recent_titles.map((t) => t.slice(0, 120)),
+    recent_titles,
     years_experience: years,
     skills_normalized: skills_normalized.map((s) => s.slice(0, 64)).slice(0, 40),
     matched_required_skills: py.matched_required_skills ?? [],
     missing_required_skills: py.missing_required_skills ?? [],
-    recent_experience_summary: (row.experience_summary || "").trim().slice(0, 500),
-    location: row.location?.trim().slice(0, 120) ?? null,
+    recent_experience_summary: redactResumePiiForAi((row.experience_summary || "").trim()).slice(0, 500),
+    location: null,
     work_authorization: null,
     rule_based: {
       match_score_no_ai: py.match_score,

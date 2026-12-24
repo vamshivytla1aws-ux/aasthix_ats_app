@@ -4,12 +4,14 @@
  */
 import { fetchOpenAiChatCompletions, isAbortError } from "@/lib/openaiChat";
 import { aiMatchingConfig } from "@/lib/config/aiMatching";
+import { getAiModelConfig } from "@/lib/ai/modelConfig";
+import { redactResumePiiForAi } from "@/lib/candidates/piiRedaction";
 
 const JD_MAX = 1_400;
 const SNIP_MAX = 450;
 
 function batchModel(): string {
-  return process.env.MATCH_PAIR_RERANK_MODEL || process.env.MATCH_BATCH_OPENAI_MODEL || process.env.RESUME_MATCH_MODEL || process.env.MATCH_OPENAI_MODEL || "gpt-5.6-luna";
+  return process.env.MATCH_PAIR_RERANK_MODEL || process.env.MATCH_BATCH_OPENAI_MODEL || getAiModelConfig().resumeMatchModel;
 }
 
 export type PairRerankIn = { id: number; name: string; snippet: string };
@@ -34,8 +36,8 @@ export async function pairRerankScores(jdText: string, items: PairRerankIn[], ma
   const jd = String(jdText || "").slice(0, JD_MAX);
 
   const blocks = slice.map((c) => {
-    const sn = String(c.snippet || "").slice(0, SNIP_MAX);
-    return `ID:${c.id} NAME:${(c.name || "").slice(0, 80)}\nSNIP:${sn}\n---`;
+    const sn = redactResumePiiForAi(String(c.snippet || ""), { fullName: c.name }).slice(0, SNIP_MAX);
+    return `ID:${c.id}\nSNIP:${sn}\n---`;
   });
 
   const userPrompt = `JOB:\n${jd}\n\nCANDIDATES:\n${blocks.join("\n")}\n\nReturn JSON only:\n{"scores":[{"id":<number>,"score":0-100}]}\nScore each candidate's fit to the job independently.`;
@@ -77,12 +79,9 @@ export async function pairRerankScores(jdText: string, items: PairRerankIn[], ma
     try {
       await tryParse();
     } catch {
-      for (const c of slice) out.set(c.id, 50);
+      return out;
     }
   }
 
-  for (const c of slice) {
-    if (!out.has(c.id)) out.set(c.id, 50);
-  }
   return out;
 }

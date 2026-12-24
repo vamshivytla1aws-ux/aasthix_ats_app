@@ -2,6 +2,7 @@
  * pgvector retrieval → pair rerank (1 chat) → narrative batches for top N only.
  * Falls back by throwing if prerequisites are missing (caller uses quickScore path).
  */
+import { redactResumePiiForAi } from "@/lib/candidates/piiRedaction";
 import { query } from "@/lib/db";
 import { createEmbeddingsBatch } from "@/lib/embeddings/openaiEmbeddings";
 import { toPgVectorLiteral, scoreFromCosineDistance } from "@/lib/embeddings/pgVector";
@@ -19,6 +20,7 @@ export type CandidateRowForMatch = {
   id: number;
   skills: string | null;
   full_name: string;
+  email?: string | null;
   location: string | null;
   resume_url: string | null;
   resume_text: string | null;
@@ -219,7 +221,7 @@ export async function runVectorEnhancedMatch(opts: {
   /** Ensure every candidate has a stored embedding. */
   const needEmbed: CandidateRowForMatch[] = [];
   const embCheck = await query(
-    `SELECT id, resume_embedding IS NOT NULL AS has_emb FROM candidates WHERE created_by_user_id = $1 AND id = ANY($2::int[])`,
+    `SELECT id, resume_embedding IS NOT NULL AS has_emb FROM candidates WHERE created_by_user_id = $1 AND id = ANY($2::bigint[])`,
     [userId, rows.map((r) => r.id)]
   );
   const hasEmb = new Map((embCheck.rows as { id: number; has_emb: boolean }[]).map((x) => [x.id, x.has_emb]));
@@ -228,7 +230,14 @@ export async function runVectorEnhancedMatch(opts: {
   }
 
   if (needEmbed.length > 0) {
-    const texts = await Promise.all(needEmbed.map((r) => resolveCandidateResumeTextForMatch(r, resumeCache)));
+    const texts = await Promise.all(
+      needEmbed.map(async (r) =>
+        redactResumePiiForAi(await resolveCandidateResumeTextForMatch(r, resumeCache), {
+          fullName: r.full_name,
+          email: r.email,
+        })
+      )
+    );
     const vectors = await createEmbeddingsBatch(texts);
     const model = process.env.MATCH_EMBEDDING_MODEL || "text-embedding-3-small";
     for (let i = 0; i < needEmbed.length; i++) {
@@ -248,7 +257,7 @@ export async function runVectorEnhancedMatch(opts: {
   const distRes = await query(
     `SELECT id, (resume_embedding <=> $1::vector) AS dist
      FROM candidates
-     WHERE created_by_user_id = $2 AND resume_embedding IS NOT NULL AND id = ANY($3::int[])`,
+     WHERE created_by_user_id = $2 AND resume_embedding IS NOT NULL AND id = ANY($3::bigint[])`,
     [jdLiteral, userId, rows.map((r) => r.id)]
   );
   const distById = new Map<number, number>();
@@ -281,7 +290,7 @@ export async function runVectorEnhancedMatch(opts: {
     at: new Date().toISOString(),
     top_preview: sortedByDist.slice(0, 20).map((r) => ({
       id: r.id,
-      name: r.full_name,
+      name: `Candidate #${r.id}`,
       score: scoreFromCosineDistance(distById.get(r.id) ?? 2),
     })),
   });
@@ -289,7 +298,11 @@ export async function runVectorEnhancedMatch(opts: {
   const rerankInputs: PairRerankIn[] = [];
   for (const r of rerankPool) {
     const txt = await resolveCandidateResumeTextForMatch(r, resumeCache);
-    rerankInputs.push({ id: r.id, name: r.full_name, snippet: txt.slice(0, 2_000) });
+    rerankInputs.push({
+      id: r.id,
+      name: "",
+      snippet: redactResumePiiForAi(txt, { fullName: r.full_name, email: r.email }).slice(0, 2_000),
+    });
   }
 
   const rerankScores = await pairRerankScores(jdText, rerankInputs, pairRerankTop);
@@ -302,7 +315,7 @@ export async function runVectorEnhancedMatch(opts: {
       .slice(0, 20)
       .map(([id, score]) => ({
         id,
-        name: rowById.get(id)?.full_name ?? "",
+        name: `Candidate #${id}`,
         score,
       })),
   });

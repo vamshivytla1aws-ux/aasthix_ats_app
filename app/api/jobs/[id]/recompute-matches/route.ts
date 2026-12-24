@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { jobEditPredicate } from "@/lib/dataScope";
+import { parsePositiveInt } from "@/lib/security";
 import { runHybridJobMatch } from "@/lib/enhancedHybridMatching";
 
 export const runtime = "nodejs";
@@ -21,12 +23,12 @@ export async function POST(_request: Request, { params }: { params: { id: string
     const auth = await requirePermission("jobs.manage");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
     const user = auth.access;
-    const jobId = Number(params.id);
-    if (!Number.isFinite(jobId)) return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
+    const jobId = parsePositiveInt(params.id);
+    if (!jobId) return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
 
     const jobCheckStartedAt = performance.now();
     const jobOk = await query(
-      `SELECT id FROM jobs WHERE id = $1 AND created_by_user_id = $2 LIMIT 1`,
+      `SELECT id FROM jobs j WHERE j.id = $1 AND ${jobEditPredicate("j", "$2")} LIMIT 1`,
       [jobId, user.user_id]
     );
     timings.job_check_ms = Math.round(performance.now() - jobCheckStartedAt);

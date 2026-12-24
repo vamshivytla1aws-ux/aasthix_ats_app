@@ -19,7 +19,15 @@ export type AuditAction =
   | "application.bulk_assigned"
   | "application.bulk_created"
   | "application.deleted"
-  | "candidate.deleted";
+  | "candidate.deleted"
+  | "job.created"
+  | "job.updated"
+  | "job.status_changed"
+  | "job.deleted"
+  | "job.bulk_deleted"
+  | "job.cloned"
+  | "job.team_updated"
+  | "job.jd_sent";
 
 export async function writeAuditLog(params: {
   actorUserId: number | null;

@@ -84,7 +84,6 @@ function StandardJobsView() {
     } catch {
       // ignore
     }
-    void apiFetchJson(`/api/jobs/${job.id}/skill-profile/extract`, { method: "POST" }).catch(() => {});
   }
 
   function onUpdated(job: Job) {
@@ -93,7 +92,6 @@ function StandardJobsView() {
       { revalidate: true }
     );
     setToast({ message: "Job updated.", variant: "success" });
-    void apiFetchJson(`/api/jobs/${job.id}/skill-profile/extract`, { method: "POST" }).catch(() => {});
   }
 
   async function handleDelete(job: Job) {

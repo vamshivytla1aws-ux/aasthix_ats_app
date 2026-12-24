@@ -19,6 +19,7 @@ import {
   MATCH_SCORING_POLICY_VERSION,
 } from "@/lib/singleMatch/domainGate";
 import type { SingleMatchDomainGate } from "@/lib/singleMatch/domainGate";
+import { redactResumePiiForAi } from "@/lib/candidates/piiRedaction";
 
 export type { AiCategoryScores, ParsedMatchProfile } from "@/lib/matchPipeline/types";
 
@@ -282,11 +283,12 @@ export async function scoreCandidatesBatchWithOpenAI(input: {
 
   const candBlock = input.candidates
     .map((c) => {
-      const resume =
+      const rawResume =
         (c.resumeText && c.resumeText.trim().length >= 40
           ? c.resumeText
           : c.skills || "Not specified") || "Not specified";
-      return `CANDIDATE_ID ${c.id} | ${c.full_name}\nLocation: ${c.location || "Not specified"}\nFULL RESUME / PROFILE TEXT:\n${resume.slice(0, resumeMaxChars)}`;
+      const safeResume = redactResumePiiForAi(rawResume, { fullName: c.full_name });
+      return `CANDIDATE_ID ${c.id}\nFULL RESUME / PROFILE TEXT:\n${safeResume.slice(0, resumeMaxChars)}`;
     })
     .join("\n\n---\n\n");
   const candidateById = new Map(input.candidates.map((candidate) => [candidate.id, candidate]));
