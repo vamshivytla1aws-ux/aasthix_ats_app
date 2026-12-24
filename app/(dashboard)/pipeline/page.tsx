@@ -2,25 +2,25 @@
 
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { useListSearchParam } from "@/lib/useListSearchParam";
 import useSWR from "swr";
-import { ChevronDown, ChevronUp, SlidersHorizontal, UserPlus } from "lucide-react";
+import { CheckSquare, Plus, RefreshCw, Search, X } from "lucide-react";
+import { useListSearchParam } from "@/lib/useListSearchParam";
 import AssignApplicationForm from "@/components/AssignApplicationForm";
 import PipelineBoard from "@/components/PipelineBoard";
+import {
+  KANBAN_ORDER,
+  STAGES,
+  type ApplicationRow,
+  type PipelineSort,
+  type PipelineView,
+  type Stage,
+} from "@/components/pipeline/types";
 import { apiFetchJson, ApiError } from "@/lib/apiClient";
 import { dashboardFetcher } from "@/lib/swrFetcher";
-import { UI } from "@/lib/ui";
-import { useDensity } from "@/lib/useDensity";
-import DensityToggle from "@/components/ui/DensityToggle";
 import AccessGate from "@/components/AccessGate";
-import ModulePageFrame from "@/components/enterprise/ModulePageFrame";
 import ContextualCopilotPanel from "@/components/enterprise/ContextualCopilotPanel";
-import FilterDrawer from "@/components/enterprise/FilterDrawer";
 import OperationResultBanner from "@/components/enterprise/OperationResultBanner";
-import NextBestActionStrip from "@/components/enterprise/NextBestActionStrip";
-
-type Stage = "Applied" | "Screening" | "Screening Failed" | "Interview" | "Selected" | "Rejected";
-const STAGES: Stage[] = ["Applied", "Screening", "Screening Failed", "Interview", "Selected", "Rejected"];
+import ViewportPortal from "@/components/ui/ViewportPortal";
 
 type Job = {
   id: number;
@@ -28,59 +28,45 @@ type Job = {
   company?: string | null;
 };
 
-type ApplicationRow = {
-  id: number;
-  candidate_id: number;
-  job_id: number;
-  stage: Stage;
-  updated_at: string;
-  candidate_full_name: string;
-  candidate_email?: string | null;
-  candidate_phone?: string | null;
-  job_title: string;
-  job_company?: string | null;
-  job_location?: string | null;
-  interview_datetime?: string | null;
-  can_edit?: boolean;
-  assigned_recruiter_user_id?: number | null;
-  assigned_recruiter_name?: string | null;
-  current_interview_round_order?: number | null;
-  current_interview_round_label?: string | null;
-  interview_round_total?: number | null;
-  interview_round_status?: string | null;
-  rejected_in_round_order?: number | null;
-  selected_after_rounds?: number | null;
-  interview_round_history?: Array<{
-    previous_round_order?: number | null;
-    new_round_order?: number | null;
-    previous_round_label?: string | null;
-    new_round_label?: string | null;
-    event_type?: string | null;
-    audience?: string | null;
-    created_at?: string | null;
-  }> | null;
-};
-
 type RecruiterOption = { id: number; full_name: string; email?: string | null };
+
+const SORT_OPTIONS: Array<{ value: PipelineSort; label: string }> = [
+  { value: "recent", label: "Most recent" },
+  { value: "stale", label: "Most stale" },
+  { value: "upcoming_interview", label: "Next interview" },
+  { value: "name", label: "Name A–Z" },
+];
 
 function PipelinePageContent() {
   const searchParams = useSearchParams();
   const appFromUrl = useMemo(() => {
-    const raw = searchParams.get("app") ?? searchParams.get("application"); 
+    const raw = searchParams.get("app") ?? searchParams.get("application");
     const n = raw ? Number(raw) : NaN;
     return Number.isFinite(n) && n > 0 ? n : null;
   }, [searchParams]);
 
-  const { density, setDensity } = useDensity("ats:pipeline-density", "compact");
   const [error, setError] = useState<string | null>(null);
+  const [focusAppId, setFocusAppId] = useState<number | null>(appFromUrl);
+
+  useEffect(() => {
+    if (appFromUrl) setFocusAppId(appFromUrl);
+  }, [appFromUrl]);
 
   const [q, setQ] = useListSearchParam<string>("q", "");
   const [stage, setStage] = useListSearchParam<string>("stage", "", STAGES);
   const [jobId, setJobId] = useListSearchParam<string>("job_id", "");
   const [company, setCompany] = useListSearchParam<string>("company", "");
   const [aging, setAging] = useListSearchParam<string>("aging", "", ["1"]);
-  /** "" = all owners, "me" = my queue (assigned_recruiter = current user) */
-  const [assignedTo, setAssignedTo] = useListSearchParam<string>("assigned_to", "", ["me"]);
+  const [assignedTo, setAssignedTo] = useListSearchParam<string>("assigned_to", "");
+  const [sort, setSort] = useListSearchParam<PipelineSort>("sort", "recent", [
+    "recent",
+    "stale",
+    "upcoming_interview",
+    "name",
+  ]);
+  const [view, setView] = useListSearchParam<PipelineView>("view", "kanban", ["kanban", "table"]);
+  const [showRejected, setShowRejected] = useState(false);
+
   const [bulkSelectMode, setBulkSelectMode] = useState(false);
   const [selectedAppIds, setSelectedAppIds] = useState<Set<number>>(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -89,10 +75,10 @@ function PipelinePageContent() {
   const [bulkStage, setBulkStage] = useState<Stage | "">("");
   const [bulkDispositionId, setBulkDispositionId] = useState<string>("");
   const [bulkAssignUserId, setBulkAssignUserId] = useState<string>("");
+  const [bulkAssignMode, setBulkAssignMode] = useState<"idle" | "owner" | "stage">("idle");
 
   const [debouncedQ, setDebouncedQ] = useState(q);
-  const [assignOpen, setAssignOpen] = useState(false);
-  const [filterDrawer, setFilterDrawer] = useState(false);
+  const [addModalOpen, setAddModalOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -114,17 +100,18 @@ function PipelinePageContent() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // Keep stage filtering client-side so live counts on all pills and Show Rejected (N) stay accurate.
   const applicationsKey = useMemo(() => {
     const params = new URLSearchParams();
     if (debouncedQ.trim().length > 0) params.set("q", debouncedQ.trim());
-    if (stage) params.set("stage", stage);
     if (jobId) params.set("job_id", jobId);
     if (company) params.set("company", company);
     if (aging) params.set("aging", aging);
-    if (assignedTo === "me") params.set("assigned_to", "me");
+    if (assignedTo) params.set("assigned_to", assignedTo);
+    if (sort && sort !== "recent") params.set("sort", sort);
     const qs = params.toString();
     return `/api/applications${qs ? `?${qs}` : ""}`;
-  }, [debouncedQ, stage, jobId, company, assignedTo, aging]);
+  }, [debouncedQ, jobId, company, assignedTo, aging, sort]);
 
   const {
     data: applications = [],
@@ -179,6 +166,7 @@ function PipelinePageContent() {
     { refreshInterval: 120_000 }
   );
 
+  // Opt-in WIP warnings only when explicitly configured on a filtered job.
   const wipLimitsOverride = useMemo(() => {
     const raw = activeJob?.pipeline_wip_limits;
     if (!raw || typeof raw !== "object") return undefined;
@@ -190,12 +178,56 @@ function PipelinePageContent() {
     return Object.keys(out).length ? out : undefined;
   }, [activeJob?.pipeline_wip_limits]);
 
-  const { data: pipeAnalytics } = useSWR<{
-    bottlenecks: Array<{ stage: string; reason: string; severity: string }>;
-    avg_time_in_stage: Record<string, number>;
-  }>("/api/analytics/pipeline", dashboardFetcher, { refreshInterval: 120_000 });
-
   const loading = isLoading && applications.length === 0;
+
+  const stageCounts = useMemo(() => {
+    const counts: Record<Stage, number> = {
+      Applied: 0,
+      Screening: 0,
+      "Screening Failed": 0,
+      Interview: 0,
+      Selected: 0,
+      Rejected: 0,
+    };
+    for (const a of applications) {
+      if (a.stage in counts) counts[a.stage] += 1;
+    }
+    return counts;
+  }, [applications]);
+
+  const rejectedCount = stageCounts.Rejected;
+  const activeCount = Math.max(0, applications.length - rejectedCount);
+  const showRejectedEffective = showRejected || stage === "Rejected";
+
+  const companyOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const values: string[] = [];
+    for (const job of jobs) {
+      const value = String(job.company ?? "").trim();
+      if (!value) continue;
+      const key = value.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      values.push(value);
+    }
+    return values.sort((a, b) => a.localeCompare(b));
+  }, [jobs]);
+
+  const ownerFilterOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of recruiters) {
+      map.set(String(r.id), r.full_name);
+    }
+    for (const a of applications) {
+      if (a.assigned_recruiter_user_id != null && a.assigned_recruiter_name) {
+        const key = String(a.assigned_recruiter_user_id);
+        if (!map.has(key)) map.set(key, a.assigned_recruiter_name);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [applications, recruiters]);
 
   const toggleAppSelect = useCallback(
     (id: number) => {
@@ -210,6 +242,17 @@ function PipelinePageContent() {
     },
     [applications]
   );
+
+  const toggleSelectAllVisible = useCallback((ids: number[], selectAll: boolean) => {
+    setSelectedAppIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) {
+        if (selectAll) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  }, []);
 
   function handleStageUpdated(updated: ApplicationRow) {
     void mutateApplications(
@@ -239,6 +282,7 @@ function PipelinePageContent() {
       setBulkToast(`Updated owner on ${selectedAppIds.size} card(s).`);
       setBulkToastTone("success");
       setSelectedAppIds(new Set());
+      setBulkAssignMode("idle");
       void mutateApplications();
     } catch (e: any) {
       const msg = e instanceof ApiError && e.status === 403 ? `${e.message} — pipeline.manage required.` : e?.message || "Failed";
@@ -258,24 +302,30 @@ function PipelinePageContent() {
     setBulkBusy(true);
     setBulkToast(null);
     try {
-      const result = await apiFetchJson<{ updated: number; errors: Array<{ id: number; error: string }> }>("/api/applications/bulk-stage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          application_ids: Array.from(selectedAppIds),
-          stage: bulkStage,
-          disposition_reason_id: bulkStage === "Rejected" ? Number(bulkDispositionId) : undefined,
-        }),
-      });
+      const result = await apiFetchJson<{ updated: number; errors: Array<{ id: number; error: string }> }>(
+        "/api/applications/bulk-stage",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            application_ids: Array.from(selectedAppIds),
+            stage: bulkStage,
+            disposition_reason_id: bulkStage === "Rejected" ? Number(bulkDispositionId) : undefined,
+          }),
+        }
+      );
       const failures = result.errors ?? [];
-      setBulkToast(failures.length
-        ? `Moved ${result.updated}. ${failures.map(item => `Application #${item.id} · ${item.error}`).join(" / ")}`
-        : `Moved ${result.updated} application(s).`);
-      setBulkToastTone(failures.length ? result.updated ? "partial" : "blocked" : "success");
-      setSelectedAppIds(new Set(failures.map(item => item.id)));
+      setBulkToast(
+        failures.length
+          ? `Moved ${result.updated}. ${failures.map((item) => `#${item.id}: ${item.error}`).join(" / ")}`
+          : `Moved ${result.updated} application(s) to ${bulkStage}.`
+      );
+      setBulkToastTone(failures.length ? (result.updated ? "partial" : "blocked") : "success");
+      setSelectedAppIds(new Set(failures.map((item) => item.id)));
       if (!failures.length) {
         setBulkStage("");
         setBulkDispositionId("");
+        setBulkAssignMode("idle");
       }
       void mutateApplications();
     } catch (e: any) {
@@ -286,54 +336,83 @@ function PipelinePageContent() {
     }
   }
 
-  const companyOptions = useMemo(() => {
-    const seen = new Set<string>();
-    const values: string[] = [];
-    for (const job of jobs) {
-      const value = String(job.company ?? "").trim();
-      if (!value) continue;
-      const key = value.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      values.push(value);
-    }
-    return values.sort((a, b) => a.localeCompare(b));
-  }, [jobs]);
+  const hasActiveFilters = Boolean(q || stage || jobId || company || aging || assignedTo || sort !== "recent");
 
   return (
     <AccessGate permissionKey="pipeline.view">
-      <FilterDrawer
-        open={filterDrawer}
-        onClose={() => setFilterDrawer(false)}
-        title="Pipeline filters"
-        onApply={() => setFilterDrawer(false)}
-        onReset={() => {
-          setQ("");
-          setStage("");
-          setJobId("");
-          setCompany("");
-          setAging("");
-          setAssignedTo("");
-          setFilterDrawer(false);
-        }}
-      >
-        <div className="space-y-4 text-sm">
+      <div className="mx-auto w-full max-w-[1680px] space-y-4 px-4 py-5 sm:px-6">
+        {/* Clean compact header */}
+        <header className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <label className="mb-1 block font-medium text-slate-700 dark:text-slate-300">Search candidate</label>
-            <input
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 dark:border-slate-600 dark:bg-slate-800"
-              placeholder="Name contains…"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-            />
-            <p className="mt-1 text-xs text-slate-500">Updates the board after a short pause.</p>
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900">Pipeline</h1>
+            <p className="mt-0.5 text-sm text-slate-500">
+              {swrError ? (
+                <span className="text-rose-600">{(swrError as Error).message}</span>
+              ) : loading ? (
+                "Loading applications…"
+              ) : showRejectedEffective ? (
+                `${applications.length} total applications`
+              ) : (
+                `${activeCount} active applications`
+              )}
+            </p>
           </div>
-          <div>
-            <label className="mb-1 block font-medium text-slate-700 dark:text-slate-300">Job</label>
+
+          <div className="flex items-center gap-2">
+            {canManage ? (
+              <button
+                type="button"
+                onClick={() => setAddModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#0f766e] px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-[#0d5f59]"
+              >
+                <Plus className="h-4 w-4" aria-hidden />
+                Add candidate
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => {
+                void mutateApplications();
+                void mutateJobs();
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isValidating ? "animate-spin" : ""}`} aria-hidden />
+              Refresh
+            </button>
+          </div>
+        </header>
+
+        {!canManage ? (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-900">
+            <strong className="font-semibold">View-only mode.</strong> Drag/drop and stage updates require{" "}
+            <code className="rounded bg-amber-100 px-1 py-0.5 text-xs">pipeline.manage</code>.
+          </div>
+        ) : null}
+
+        {appFromUrl ? (
+          <ContextualCopilotPanel scope="application" entityId={appFromUrl} subtitle={`Application #${appFromUrl}`} />
+        ) : null}
+
+        {/* Single sticky toolbar */}
+        <div className="sticky top-[4.25rem] z-30 rounded-2xl border border-slate-200/90 bg-white/95 p-3 shadow-sm backdrop-blur">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[210px] flex-1">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden />
+              <input
+                ref={searchInputRef}
+                className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-[#0f766e] focus:ring-2 focus:ring-[#0f766e]/20"
+                placeholder="Search name, email, phone, job…"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+              />
+            </div>
+
             <select
-              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-600 dark:bg-slate-800"
+              className="max-w-[200px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 outline-none focus:border-[#0f766e]"
               value={jobId}
               onChange={(e) => setJobId(e.target.value)}
+              aria-label="Filter by job"
             >
               <option value="">All jobs</option>
               {jobs.map((j) => (
@@ -343,13 +422,12 @@ function PipelinePageContent() {
                 </option>
               ))}
             </select>
-          </div>
-          <div>
-            <label className="mb-1 block font-medium text-slate-700 dark:text-slate-300">Company</label>
+
             <select
-              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-600 dark:bg-slate-800"
+              className="max-w-[175px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 outline-none focus:border-[#0f766e]"
               value={company}
               onChange={(e) => setCompany(e.target.value)}
+              aria-label="Filter by company"
             >
               <option value="">All companies</option>
               {companyOptions.map((c) => (
@@ -358,477 +436,462 @@ function PipelinePageContent() {
                 </option>
               ))}
             </select>
-          </div>
-          <div>
-            <label className="mb-1 block font-medium text-slate-700 dark:text-slate-300">Stage</label>
+
             <select
-              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-600 dark:bg-slate-800"
-              value={stage}
-              onChange={(e) => setStage(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 outline-none focus:border-[#0f766e]"
+              value={assignedTo}
+              onChange={(e) => setAssignedTo(e.target.value)}
+              aria-label="Filter by owner"
             >
-              <option value="">All stages (board shows all columns)</option>
-              {STAGES.map((s) => (
-                <option key={s} value={s}>
-                  {s}
+              <option value="">Owner: All</option>
+              <option value="me">Owner: My queue</option>
+              <option value="unassigned">Owner: Unassigned</option>
+              {ownerFilterOptions.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.name}
                 </option>
               ))}
             </select>
-            <p className="mt-1 text-xs text-slate-500">Restricts which applications load; columns stay the same.</p>
-          </div>
-          <div>
-            <label className="mb-1 block font-medium text-slate-700 dark:text-slate-300">Owner (recruiter)</label>
+
+            <button
+              type="button"
+              onClick={() => setAging(aging === "1" ? "" : "1")}
+              className={[
+                "inline-flex items-center gap-1 rounded-xl border px-3 py-2 text-sm font-medium transition",
+                aging === "1"
+                  ? "border-amber-300 bg-amber-50 text-amber-900"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50",
+              ].join(" ")}
+            >
+              Stale &gt;7d
+              {aging === "1" ? <X className="h-3.5 w-3.5" aria-hidden /> : null}
+            </button>
+
             <select
-              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-600 dark:bg-slate-800"
-              value={assignedTo}
-              onChange={(e) => setAssignedTo(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 outline-none focus:border-[#0f766e]"
+              value={sort}
+              onChange={(e) => setSort(e.target.value as PipelineSort)}
+              aria-label="Sort applications"
             >
-              <option value="">All owners</option>
-              <option value="me">My queue only</option>
+              {SORT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  Sort: {opt.label}
+                </option>
+              ))}
             </select>
-            <p className="mt-1 text-xs text-slate-500">
-              Filter by <strong className="font-semibold text-slate-700">assigned recruiter</strong> (accountable owner on the card). Requires{" "}
-              <code className="rounded bg-slate-100 px-1 text-[11px] dark:bg-slate-700">pipeline.manage</code> to change owners on cards.
-            </p>
-          </div>
-        </div>
-      </FilterDrawer>
 
-      <ModulePageFrame
-        title="Pipeline"
-        subtitle="Add applications, then drag across stages or use card actions for interviews and stage moves."
-        metrics={
-          swrError ? (
-            <span className="text-red-600 dark:text-red-400">{(swrError as Error).message}</span>
-          ) : loading ? (
-            <span className="text-slate-500">Loading applications…</span>
-          ) : (
-            <span className="flex flex-wrap gap-2">
-              <span className="font-semibold text-slate-800 dark:text-slate-200">{applications.length}</span>
-              <span className="text-slate-500 dark:text-slate-400">applications on board</span>
-              <span className="text-slate-400">·</span>
-              <span className="text-slate-600 dark:text-slate-300">
-                Scope: <span className="font-medium text-slate-800 dark:text-slate-100">{company || "All companies"}</span>
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 hover:bg-slate-50">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={showRejectedEffective}
+                onClick={() => {
+                  const next = !showRejectedEffective;
+                  setShowRejected(next);
+                  if (!next && stage === "Rejected") setStage("");
+                }}
+                className={[
+                  "relative inline-flex h-5 w-9 shrink-0 rounded-full transition",
+                  showRejectedEffective ? "bg-[#0f766e]" : "bg-slate-200",
+                ].join(" ")}
+              >
+                <span
+                  className={[
+                    "inline-block h-4 w-4 translate-y-0.5 rounded-full bg-white shadow transition",
+                    showRejectedEffective ? "translate-x-4" : "translate-x-0.5",
+                  ].join(" ")}
+                />
+              </button>
+              <span className="whitespace-nowrap font-medium">
+                Show Rejected <span className="tabular-nums text-slate-500">({rejectedCount})</span>
               </span>
-            </span>
-          )
-        }
-        actions={
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => setFilterDrawer(true)}
-              className={UI.secondaryButton + " py-2 text-xs"}
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              Filters
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                void mutateApplications();
-                void mutateJobs();
-              }}
-              className={UI.secondaryButton + " py-2 text-xs"}
-            >
-              Refresh board
-            </button>
-          </div>
-        }
-        banner={
-          !canManage || (swrError && applications.length === 0) ? (
-            <div className="space-y-3">
-              {!canManage ? (
-                <div className="text-sm text-amber-900 dark:text-amber-100">
-                  <strong className="font-semibold">View-only mode.</strong> Drag/drop and stage updates require{" "}
-                  <code className="rounded bg-amber-100 px-1 py-0.5 text-xs dark:bg-amber-900/50">pipeline.manage</code> (or admin).
-                </div>
-              ) : null}
-              {swrError && applications.length === 0 ? (
-                <div className="flex flex-col gap-2 text-sm text-rose-900 dark:text-rose-100 sm:flex-row sm:items-center sm:justify-between">
-                  <span>
-                    <strong className="font-semibold">Unable to load applications.</strong>{" "}
-                    {(swrError as Error).message || "Request failed."}
-                  </span>
-                  <button
-                    type="button"
-                    className={UI.secondaryButton + " shrink-0 py-1.5 text-xs"}
-                    onClick={() => void mutateApplications()}
-                  >
-                    Retry
-                  </button>
-                </div>
-              ) : null}
+            </label>
+
+            <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5">
+              <button
+                type="button"
+                onClick={() => setView("kanban")}
+                className={[
+                  "rounded-lg px-3 py-1.5 text-sm font-semibold transition",
+                  view === "kanban" ? "bg-[#0f766e] text-white shadow-sm" : "text-slate-600 hover:text-slate-900",
+                ].join(" ")}
+              >
+                Kanban
+              </button>
+              <button
+                type="button"
+                onClick={() => setView("table")}
+                className={[
+                  "rounded-lg px-3 py-1.5 text-sm font-semibold transition",
+                  view === "table" ? "bg-[#0f766e] text-white shadow-sm" : "text-slate-600 hover:text-slate-900",
+                ].join(" ")}
+              >
+                Table
+              </button>
             </div>
-          ) : null
-        }
-      >
-      <div className="space-y-4">
-      <NextBestActionStrip
-        actions={[
-          { label: "Add candidate to board", href: "#assign-application" },
-          { label: "Open interviews desk", href: "/interviews" },
-          { label: "Review candidate trail", href: "/candidates" },
-        ]}
-      />
-      {aging ? <div className="flex items-center gap-3 text-sm">
-        <span>Open applications with no update for more than 7 days</span>
-        <button type="button" className={UI.secondaryButton} onClick={() => setAging("")}>Clear aging filter</button>
-      </div> : null}
-      {appFromUrl ? (
-        <ContextualCopilotPanel scope="application" entityId={appFromUrl} subtitle={`Application #${appFromUrl}`} />
-      ) : null}
 
-      <div id="assign-application" className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-md shadow-slate-200/40 ring-1 ring-slate-100">
-        <button
-          type="button"
-          onClick={() => setAssignOpen((p) => !p)}
-          className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left transition hover:bg-slate-50/90 sm:px-6"
-          aria-expanded={assignOpen}
-        >
-          <span className="flex min-w-0 items-center gap-3">
-            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white shadow-lg shadow-blue-600/25">
-              <UserPlus className="h-5 w-5" aria-hidden />
-            </span>
-            <span className="min-w-0">
-              <span className="flex flex-wrap items-center gap-2">
-                <span className="rounded-md bg-blue-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-blue-800">
-                  Step 1
-                </span>
-                <span className="text-base font-bold text-slate-900">Add candidate to the board</span>
-              </span>
-              <span className="mt-0.5 block text-sm text-slate-600">
-                Link an existing candidate to a job — creates an application in <strong className="font-semibold text-slate-800">Applied</strong>.
-              </span>
-            </span>
-          </span>
-          <span className="flex shrink-0 items-center gap-1.5 text-sm font-bold text-blue-700">
-            {assignOpen ? (
-              <>
-                Collapse <ChevronUp className="h-5 w-5" aria-hidden />
-              </>
-            ) : (
-              <>
-                Expand <ChevronDown className="h-5 w-5" aria-hidden />
-              </>
-            )}
-          </span>
-        </button>
-        {assignOpen ? (
-          <div className="border-t border-slate-100 bg-slate-50/50 px-4 py-5 sm:px-6 sm:py-6">
-            <AssignApplicationForm onAssigned={() => void mutateApplications()} embedded />
-          </div>
-        ) : null}
-      </div>
+            {canManage ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkSelectMode((v) => !v);
+                  setSelectedAppIds(new Set());
+                  setBulkAssignMode("idle");
+                }}
+                className={[
+                  "inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-sm font-semibold transition",
+                  bulkSelectMode
+                    ? "border-[#0f766e] bg-teal-50 text-[#0f766e]"
+                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50",
+                ].join(" ")}
+              >
+                <CheckSquare className="h-3.5 w-3.5" aria-hidden />
+                {bulkSelectMode ? "Done" : "Bulk"}
+              </button>
+            ) : null}
 
-      <p className="text-sm text-slate-600 dark:text-slate-400">
-        <span className="font-semibold text-slate-800 dark:text-slate-200">Step 2:</span> Drag cards between columns or reorder within a column; use the
-        row ⋮ menu for interview scheduling and stage moves.
-      </p>
-
-      <div className="sticky top-[5.5rem] z-30 rounded-xl border border-slate-200/90 bg-white p-3 shadow-sm dark:border-slate-700 dark:bg-slate-900/90 sm:top-[5.75rem] lg:top-[7.25rem]">
-        {pipeAnalytics?.bottlenecks && pipeAnalytics.bottlenecks.length > 0 ? (
-          <div className="mb-2 rounded-lg border border-amber-200/90 bg-amber-50/90 px-3 py-2 text-xs text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-100">
-            <span className="font-semibold">Pipeline signals: </span>
-            {pipeAnalytics.bottlenecks.slice(0, 2).map((b) => b.reason).join(" · ")}
-            {typeof pipeAnalytics.avg_time_in_stage?.Interview === "number" ? (
-              <span className="ml-1 opacity-90">
-                · Interview avg {pipeAnalytics.avg_time_in_stage.Interview.toFixed(1)}d in stage
-              </span>
+            {hasActiveFilters ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setQ("");
+                  setStage("");
+                  setJobId("");
+                  setCompany("");
+                  setAging("");
+                  setAssignedTo("");
+                  setSort("recent");
+                }}
+                className="rounded-xl px-2.5 py-2 text-xs font-semibold text-slate-500 hover:text-slate-800"
+              >
+                Reset
+              </button>
             ) : null}
           </div>
-        ) : null}
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            ref={searchInputRef}
-            className="min-w-[240px] flex-1 rounded-xl border border-gray-200 px-4 py-2.5 text-sm outline-none transition focus:ring-2 focus:ring-indigo-500/30"
-            placeholder="Quick search (press /)"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-          />
-          <select
-            className="rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-sm outline-none transition focus:ring-2 focus:ring-indigo-500/30"
-            value={jobId}
-            onChange={(e) => setJobId(e.target.value)}
-          >
-            <option value="">All jobs</option>
-            {jobs.map((j) => (
-              <option key={j.id} value={String(j.id)}>
-                {j.title}
-                {j.company ? ` — ${j.company}` : ""}
-              </option>
-            ))}
-          </select>
-          <DensityToggle density={density} onChange={setDensity} />
-          <button
-            type="button"
-            className={[
-              "rounded-xl border px-3 py-2 text-sm font-medium transition",
-              assignedTo === "me"
-                ? "border-blue-500 bg-blue-50 text-blue-800"
-                : "border-gray-200 bg-white text-slate-700 hover:bg-gray-50",
-            ].join(" ")}
-            onClick={() => setAssignedTo(assignedTo === "me" ? "" : "me")}
-            title="Show only cards where you are the assigned recruiter"
-          >
-            My queue
-          </button>
-          <button
-            type="button"
-            className={[
-              "rounded-xl border px-3 py-2 text-sm font-medium transition",
-              bulkSelectMode
-                ? "border-blue-500 bg-blue-50 text-blue-800"
-                : "border-gray-200 bg-white text-slate-700 hover:bg-gray-50",
-            ].join(" ")}
-            onClick={() => {
-              setBulkSelectMode((v) => !v);
-              setSelectedAppIds(new Set());
-            }}
-          >
-            {bulkSelectMode ? "Exit bulk select" : "Bulk select"}
-          </button>
-          <button
-            type="button"
-            className="rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-gray-50"
-            onClick={() => {
-              setQ("");
-              setStage("");
-              setJobId("");
-              setCompany("");
-              setAging("");
-              setAssignedTo("");
-            }}
-          >
-            Clear
-          </button>
         </div>
-        {company || stage || assignedTo === "me" ? (
-          <div className="mt-2 inline-flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] text-slate-700">
-            <span className="font-semibold text-slate-800">Working set:</span>
-            {company ? <span className="rounded bg-white px-1.5 py-0.5">Company: {company}</span> : null}
-            {stage ? <span className="rounded bg-white px-1.5 py-0.5">Stage: {stage}</span> : null}
-            {assignedTo === "me" ? <span className="rounded bg-white px-1.5 py-0.5">Owner: My queue</span> : null}
-          </div>
-        ) : null}
-        {bulkToast ? (
-          <div className="mt-2">
-            <OperationResultBanner
-              tone={bulkToastTone}
-              message={bulkToast}
-              hint={
-                bulkToastTone === "success"
-                  ? "Next action: open candidate profile summary and validate the latest timeline event."
-                  : bulkToastTone === "blocked"
-                    ? "Action blocked. Fix required input or permissions and retry."
-                    : null
-              }
-            />
-          </div>
-        ) : null}
-        <div className="mt-2 flex flex-wrap items-center gap-2">
+
+        {/* Stage filter pills with live counts */}
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setStage("")}
             className={[
-              "rounded-lg px-2.5 py-1 text-xs font-semibold transition",
-              stage === "" ? "bg-blue-50 text-blue-700" : "bg-slate-100 text-slate-700 hover:bg-slate-200",
+              "inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold transition",
+              stage === ""
+                ? "border-[#0f766e] bg-[#0f766e] text-white"
+                : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50",
             ].join(" ")}
           >
-            All stages
-          </button>
-          {STAGES.map((s) => (
-            <button
-              key={s}
-              type="button"
-              onClick={() => setStage(s)}
+            All
+            <span
               className={[
-                "rounded-lg px-2.5 py-1 text-xs font-semibold transition",
-                stage === s ? "bg-blue-50 text-blue-700" : "bg-slate-100 text-slate-700 hover:bg-slate-200",
+                "rounded-full px-1.5 py-0.5 text-[10px] tabular-nums",
+                stage === "" ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600",
               ].join(" ")}
             >
-              {s}
-            </button>
-          ))}
-        </div>
-      </div>
+              {showRejectedEffective ? applications.length : activeCount}
+            </span>
+          </button>
 
-      {(error || swrError) && (
-        <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-200">
-          {(error || (swrError as Error)?.message || "Request failed") as string}
-        </div>
-      )}
-
-      {companyOptions.length > 0 ? (
-        <div className="rounded-xl border border-slate-200 bg-white/90 px-3 py-2 shadow-sm">
-          <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Company list</div>
-          <div className="flex flex-wrap gap-2">
-            {companyOptions.map((name) => (
+          {KANBAN_ORDER.map((s) => {
+            if (s === "Screening Failed" && stageCounts[s] === 0 && stage !== s) return null;
+            const active = stage === s;
+            return (
               <button
-                key={name}
+                key={s}
                 type="button"
-                onClick={() => setCompany(name)}
+                onClick={() => {
+                  if (active) {
+                    setStage("");
+                  } else {
+                    setStage(s);
+                    if (s === "Rejected") setShowRejected(true);
+                  }
+                }}
                 className={[
-                  "rounded-lg border px-2.5 py-1 text-xs font-semibold transition",
-                  company === name
-                    ? "border-indigo-300 bg-indigo-50 text-indigo-800"
-                    : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100",
+                  "inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold transition",
+                  active
+                    ? "border-[#0f766e] bg-teal-50 text-[#0f766e]"
+                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50",
                 ].join(" ")}
               >
-                {name}
+                {s}
+                <span
+                  className={[
+                    "rounded-full px-1.5 py-0.5 text-[10px] tabular-nums",
+                    active ? "bg-teal-100 text-[#0f766e]" : "bg-slate-100 text-slate-600",
+                  ].join(" ")}
+                >
+                  {stageCounts[s]}
+                </span>
               </button>
-            ))}
+            );
+          })}
+        </div>
+
+        {bulkToast ? (
+          <OperationResultBanner
+            tone={bulkToastTone}
+            message={bulkToast}
+            hint={
+              bulkToastTone === "blocked"
+                ? "Fix the required input or permissions and retry."
+                : null
+            }
+          />
+        ) : null}
+
+        {(error || swrError) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-800">
+            <span>{(error || (swrError as Error)?.message || "Request failed") as string}</span>
             <button
               type="button"
-              onClick={() => setCompany("")}
-              className={[
-                "rounded-lg border px-2.5 py-1 text-xs font-semibold transition",
-                company === ""
-                  ? "border-indigo-300 bg-indigo-50 text-indigo-800"
-                  : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100",
-              ].join(" ")}
+              className="rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+              onClick={() => void mutateApplications()}
             >
-              All companies
+              Retry
             </button>
           </div>
-        </div>
-      ) : null}
+        )}
 
-      {loading ? (
-        <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-950/50">
-          <div className="grid min-w-[1080px] grid-cols-3 gap-3 md:min-w-[1200px]">
-            {Array.from({ length: 6 }).map((_, i) => (
+        {loading ? (
+          <div className="flex gap-3 overflow-x-auto pb-2">
+            {Array.from({ length: 4 }).map((_, i) => (
               <div
                 key={i}
-                className="rounded-2xl border border-slate-200 bg-slate-50/50 p-3 dark:border-slate-700 dark:bg-slate-900/40"
+                className="min-w-[285px] flex-1 basis-[290px] rounded-2xl border border-slate-200 bg-slate-50/70 p-3"
               >
-                <div className="h-10 rounded-lg bg-slate-200/90 animate-pulse dark:bg-slate-700" />
+                <div className="h-6 w-28 animate-pulse rounded bg-slate-200" />
                 <div className="mt-3 space-y-2">
-                  {Array.from({ length: 2 }).map((__, j) => (
-                    <div key={j} className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-600 dark:bg-slate-800/80">
-                      <div className="h-3 w-32 rounded bg-slate-200 animate-pulse dark:bg-slate-600" />
-                      <div className="mt-2 h-3 w-24 rounded bg-slate-200 animate-pulse dark:bg-slate-600" />
-                      <div className="mt-3 h-8 w-8 rounded-lg bg-slate-200 animate-pulse dark:bg-slate-600" />
+                  {Array.from({ length: 3 }).map((__, j) => (
+                    <div key={j} className="rounded-xl border border-slate-200 bg-white p-3">
+                      <div className="h-3.5 w-32 animate-pulse rounded bg-slate-200" />
+                      <div className="mt-2 h-3 w-24 animate-pulse rounded bg-slate-100" />
+                      <div className="mt-3 h-5 w-20 animate-pulse rounded bg-slate-100" />
                     </div>
                   ))}
                 </div>
               </div>
             ))}
           </div>
-          <p className="mt-2 text-center text-xs text-slate-500 dark:text-slate-400">Loading pipeline…</p>
-        </div>
-      ) : (
-        <>
-          {!loading && applications.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-blue-200/80 bg-blue-50/40 px-4 py-3 text-center text-sm text-slate-700 dark:border-blue-900/40 dark:bg-blue-950/30 dark:text-slate-200">
-              <span className="font-semibold text-slate-900 dark:text-slate-100">Board is empty.</span> Use{" "}
-              <span className="font-semibold text-blue-800 dark:text-blue-300">Step 1</span> above to add your first application — cards will appear in{" "}
-              <strong>Applied</strong>.
-              {debouncedQ || stage || jobId || company || assignedTo ? (
-                <span className="mt-2 block text-slate-600 dark:text-slate-400">Or clear filters — the current query may match nothing.</span>
+        ) : applications.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
+            <div className="text-base font-bold text-slate-900">No applications found</div>
+            <p className="mt-1 text-sm text-slate-500">
+              {hasActiveFilters
+                ? "Try clearing your search or filters to see more applications."
+                : "Add your first candidate to start tracking them across stages."}
+            </p>
+            <div className="mt-4 flex justify-center gap-2">
+              {canManage ? (
+                <button
+                  type="button"
+                  onClick={() => setAddModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0f766e] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0d5f59]"
+                >
+                  <Plus className="h-4 w-4" aria-hidden />
+                  Add candidate
+                </button>
+              ) : null}
+              {hasActiveFilters ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQ("");
+                    setStage("");
+                    setJobId("");
+                    setCompany("");
+                    setAging("");
+                    setAssignedTo("");
+                    setSort("recent");
+                  }}
+                  className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Clear filters
+                </button>
               ) : null}
             </div>
-          ) : null}
-          {selectedAppIds.size > 0 && canManage ? (
-            <div className="rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-sm shadow-sm dark:border-amber-900/50 dark:bg-amber-950/40">
-              <div className="font-semibold text-amber-950 dark:text-amber-100">
-                {selectedAppIds.size} selected — bulk actions
-              </div>
-              <div className="mt-3 flex flex-wrap items-end gap-2">
-                <div>
-                  <label className="block text-[10px] font-bold uppercase text-amber-800/80 dark:text-amber-300/90">Assign owner</label>
+          </div>
+        ) : (
+          <PipelineBoard
+            applications={applications}
+            onStageUpdated={handleStageUpdated}
+            onRefreshRequested={() => void mutateApplications()}
+            onApplicationRemoved={() => void mutateApplications()}
+            canManage={canManage}
+            recruiters={recruiters}
+            currentUserId={currentUserId}
+            bulkSelectMode={bulkSelectMode}
+            selectedApplicationIds={selectedAppIds}
+            onToggleApplicationSelected={toggleAppSelect}
+            onToggleSelectAllVisible={toggleSelectAllVisible}
+            wipLimitsOverride={wipLimitsOverride}
+            staleDaysThreshold={7}
+            isRefreshing={Boolean(isValidating && applications.length > 0)}
+            view={view}
+            activeStage={stage as Stage | ""}
+            showRejected={showRejectedEffective}
+            sort={sort}
+            onOpenAddCandidate={() => setAddModalOpen(true)}
+            focusApplicationId={focusAppId}
+            onFocusHandled={() => setFocusAppId(null)}
+          />
+        )}
+
+        {/* Floating sticky bottom bulk bar */}
+        {selectedAppIds.size > 0 && canManage ? (
+          <div className="fixed inset-x-0 bottom-5 z-40 flex justify-center px-4 pointer-events-none">
+            <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-2xl bg-[#0d3b38] px-4 py-2.5 text-sm text-white shadow-2xl">
+              <span className="border-r border-white/20 pr-3 font-semibold tabular-nums">
+                {selectedAppIds.size} selected
+              </span>
+
+              {bulkAssignMode === "owner" ? (
+                <div className="flex flex-wrap items-center gap-2">
                   <select
-                    className="rounded-lg border border-amber-200/80 bg-white px-2 py-1.5 text-xs dark:border-amber-800 dark:bg-slate-900"
+                    className="rounded-lg border border-white/20 bg-white/10 px-2.5 py-1 text-xs text-white outline-none"
                     value={bulkAssignUserId}
                     onChange={(e) => setBulkAssignUserId(e.target.value)}
                   >
-                    <option value="">Clear owner</option>
+                    <option value="" className="text-slate-900">Clear owner</option>
                     {recruiters.map((r) => (
-                      <option key={r.id} value={String(r.id)}>
+                      <option key={r.id} value={String(r.id)} className="text-slate-900">
                         {r.full_name}
                       </option>
                     ))}
                   </select>
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={() => void runBulkAssign()}
+                    className="rounded-lg bg-[#0f766e] px-3 py-1 text-xs font-semibold text-white hover:bg-[#149188] disabled:opacity-50"
+                  >
+                    Apply
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBulkAssignMode("idle")}
+                    className="px-2 py-1 text-xs text-white/75 hover:text-white"
+                  >
+                    Back
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  disabled={bulkBusy}
-                  className={UI.primaryButton + " py-1.5 text-xs"}
-                  onClick={() => void runBulkAssign()}
-                >
-                  Apply owner
-                </button>
-                <div>
-                  <label className="block text-[10px] font-bold uppercase text-amber-800/80 dark:text-amber-300/90">Move to stage</label>
+              ) : bulkAssignMode === "stage" ? (
+                <div className="flex flex-wrap items-center gap-2">
                   <select
-                    className="rounded-lg border border-amber-200/80 bg-white px-2 py-1.5 text-xs dark:border-amber-800 dark:bg-slate-900"
+                    className="rounded-lg border border-white/20 bg-white/10 px-2.5 py-1 text-xs text-white outline-none"
                     value={bulkStage}
                     onChange={(e) => setBulkStage((e.target.value || "") as Stage | "")}
                   >
-                    <option value="">Choose…</option>
+                    <option value="" className="text-slate-900">Stage…</option>
                     {STAGES.map((s) => (
-                      <option key={s} value={s}>
+                      <option key={s} value={s} className="text-slate-900">
                         {s}
                       </option>
                     ))}
                   </select>
-                </div>
-                {bulkStage === "Rejected" ? (
-                  <div>
-                    <label className="block text-[10px] font-bold uppercase text-amber-800/80">Reason</label>
+                  {bulkStage === "Rejected" ? (
                     <select
-                      className="rounded-lg border border-amber-200/80 bg-white px-2 py-1.5 text-xs dark:border-amber-800 dark:bg-slate-900"
+                      className="rounded-lg border border-white/20 bg-white/10 px-2.5 py-1 text-xs text-white outline-none"
                       value={bulkDispositionId}
                       onChange={(e) => setBulkDispositionId(e.target.value)}
                     >
-                      <option value="">Select…</option>
+                      <option value="" className="text-slate-900">Reason…</option>
                       {rejectReasonRows.map((r) => (
-                        <option key={r.id} value={String(r.id)}>
+                        <option key={r.id} value={String(r.id)} className="text-slate-900">
                           {r.label}
                         </option>
                       ))}
                     </select>
+                  ) : null}
+                  <button
+                    type="button"
+                    disabled={bulkBusy || !bulkStage}
+                    onClick={() => void runBulkStage()}
+                    className="rounded-lg bg-[#0f766e] px-3 py-1 text-xs font-semibold text-white hover:bg-[#149188] disabled:opacity-50"
+                  >
+                    Apply
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBulkAssignMode("idle")}
+                    className="px-2 py-1 text-xs text-white/75 hover:text-white"
+                  >
+                    Back
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setBulkAssignMode("owner")}
+                    className="rounded-lg border border-white/25 bg-white/10 px-3 py-1 text-xs font-semibold hover:bg-white/20"
+                  >
+                    Assign owner
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBulkAssignMode("stage")}
+                    className="rounded-lg border border-white/25 bg-white/10 px-3 py-1 text-xs font-semibold hover:bg-white/20"
+                  >
+                    Move stage
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedAppIds(new Set());
+                  setBulkAssignMode("idle");
+                }}
+                className="pl-2 text-xs font-semibold text-white/80 hover:text-white"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Compact + Add candidate modal */}
+        {addModalOpen ? (
+          <ViewportPortal onClose={() => setAddModalOpen(false)}>
+            <div className="fixed inset-0 z-[var(--ats-layer-dialog,50)] flex items-center justify-center p-4">
+              <button
+                type="button"
+                className="absolute inset-0 bg-black/40"
+                aria-label="Close"
+                data-viewport-close
+              />
+              <div className="relative z-10 w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+                <div className="mb-4 flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+                  <div>
+                    <h2 className="text-lg font-bold text-slate-900">Add candidate to pipeline</h2>
+                    <p className="mt-0.5 text-sm text-slate-500">
+                      Link an existing candidate to a job opening. Duplicates are blocked safely.
+                    </p>
                   </div>
-                ) : null}
-                <button
-                  type="button"
-                  disabled={bulkBusy || !bulkStage}
-                  className={UI.primaryButton + " py-1.5 text-xs"}
-                  onClick={() => void runBulkStage()}
-                >
-                  Apply stage
-                </button>
-                <button
-                  type="button"
-                  className={UI.secondaryButton + " py-1.5 text-xs"}
-                  onClick={() => setSelectedAppIds(new Set())}
-                >
-                  Clear selection
-                </button>
+                  <button
+                    type="button"
+                    data-viewport-close
+                    className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50"
+                    aria-label="Close"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <AssignApplicationForm
+                  embedded
+                  onAssigned={() => {
+                    void mutateApplications();
+                    setAddModalOpen(false);
+                  }}
+                />
               </div>
             </div>
-          ) : null}
-          {applications.length > 0 ? (
-            <PipelineBoard
-              density={density}
-              applications={applications}
-              onStageUpdated={handleStageUpdated}
-              onRefreshRequested={() => void mutateApplications()}
-              onApplicationRemoved={() => void mutateApplications()}
-              canManage={canManage}
-              recruiters={recruiters}
-              currentUserId={currentUserId}
-              bulkSelectMode={bulkSelectMode}
-              selectedApplicationIds={selectedAppIds}
-              onToggleApplicationSelected={toggleAppSelect}
-              wipLimitsOverride={wipLimitsOverride}
-              staleDaysThreshold={7}
-              isRefreshing={Boolean(isValidating && applications.length > 0)}
-            />
-          ) : null}
-        </>
-      )}
+          </ViewportPortal>
+        ) : null}
       </div>
-      </ModulePageFrame>
     </AccessGate>
   );
 }
@@ -838,7 +901,7 @@ export default function PipelinePage() {
     <Suspense
       fallback={
         <AccessGate permissionKey="pipeline.view">
-          <div className="p-6 text-sm text-slate-500 dark:text-slate-400">Loading pipeline…</div>
+          <div className="p-6 text-sm text-slate-500">Loading pipeline…</div>
         </AccessGate>
       }
     >

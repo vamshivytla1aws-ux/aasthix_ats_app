@@ -1,7 +1,54 @@
 import { ATS_TIMEZONE } from "@/lib/timezones";
 
 export const STAGES = ["Applied", "Screening", "Screening Failed", "Interview", "Selected", "Rejected"] as const;
+export const KANBAN_ORDER: readonly Stage[] = ["Applied", "Screening", "Screening Failed", "Interview", "Selected", "Rejected"];
 export type Stage = (typeof STAGES)[number];
+export type PipelineSort = "recent" | "stale" | "upcoming_interview" | "name";
+export type PipelineView = "kanban" | "table";
+
+export const stagePillStyles: Record<Stage, string> = {
+  Applied: "border-slate-200 bg-slate-100 text-slate-700",
+  Screening: "border-amber-200 bg-amber-50 text-amber-800",
+  "Screening Failed": "border-orange-200 bg-orange-50 text-orange-800",
+  Interview: "border-sky-200 bg-sky-50 text-sky-800",
+  Selected: "border-emerald-200 bg-emerald-50 text-emerald-800",
+  Rejected: "border-rose-200 bg-rose-50 text-rose-800",
+};
+
+export function sortApplications(rows: ApplicationRow[], sort: PipelineSort): ApplicationRow[] {
+  const copy = [...rows];
+  copy.sort((a, b) => {
+    if (sort === "name") {
+      return (a.candidate_full_name || "").localeCompare(b.candidate_full_name || "") || a.id - b.id;
+    }
+    if (sort === "stale") {
+      const ta = new Date(a.updated_at || 0).getTime() || 0;
+      const tb = new Date(b.updated_at || 0).getTime() || 0;
+      return ta - tb || a.id - b.id;
+    }
+    if (sort === "upcoming_interview") {
+      const now = Date.now();
+      const rank = (row: ApplicationRow) => {
+        if (!row.interview_datetime) return 2;
+        const t = new Date(row.interview_datetime).getTime();
+        if (!Number.isFinite(t)) return 2;
+        return t >= now ? 0 : 1;
+      };
+      const ra = rank(a);
+      const rb = rank(b);
+      if (ra !== rb) return ra - rb;
+      if (ra !== 2) {
+        const ta = new Date(a.interview_datetime!).getTime();
+        const tb = new Date(b.interview_datetime!).getTime();
+        if (ta !== tb) return ta - tb;
+      }
+    }
+    const ta = new Date(a.updated_at || 0).getTime() || 0;
+    const tb = new Date(b.updated_at || 0).getTime() || 0;
+    return tb - ta || b.id - a.id;
+  });
+  return copy;
+}
 export type InterviewActionState = "idle" | "saving" | "creating_google_event" | "sent" | "failed";
 export type InterviewFlow = "no_slot" | "upcoming" | "awaiting";
 

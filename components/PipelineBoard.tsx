@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { DragDropContext, Droppable, type DropResult } from "@hello-pangea/dnd";
-import { Calendar, ClipboardList, Mail } from "lucide-react";
+import { Calendar, ClipboardList, Mail, Plus } from "lucide-react";
 import { apiFetchJson, ApiError } from "@/lib/apiClient";
 import type { Density } from "@/lib/useDensity";
 import type { RowActionItem } from "@/components/enterprise/RowActionsMenu";
@@ -15,17 +15,21 @@ import OnboardingLinkModal from "@/components/pipeline/OnboardingLinkModal";
 import ScheduleInterviewModal from "@/components/pipeline/ScheduleInterviewModal";
 import InterviewDecisionModal from "@/components/pipeline/InterviewDecisionModal";
 import PipelineCard from "@/components/pipeline/PipelineCard";
+import PipelineTableView from "@/components/pipeline/PipelineTableView";
 import {
-  PIPELINE_WIP_DEFAULTS,
+  KANBAN_ORDER,
   STAGES,
   STAGE_EMPTY_COPY,
   STAGE_HINTS,
   canEditCard,
   isStage,
   nextStages,
+  sortApplications,
   stageStyles,
   type ApplicationRow,
   type CalendarConnectionStatus,
+  type PipelineSort,
+  type PipelineView,
   type ScreeningTestSummary,
   type Stage,
 } from "@/components/pipeline/types";
@@ -46,9 +50,17 @@ export default function PipelineBoard({
   bulkSelectMode = false,
   selectedApplicationIds,
   onToggleApplicationSelected,
+  onToggleSelectAllVisible,
   wipLimitsOverride,
   staleDaysThreshold = 7,
   isRefreshing = false,
+  view = "kanban",
+  activeStage = "",
+  showRejected = false,
+  sort = "recent",
+  onOpenAddCandidate,
+  focusApplicationId = null,
+  onFocusHandled,
 }: {
   applications: ApplicationRow[];
   onStageUpdated: (updated: ApplicationRow) => void;
@@ -61,9 +73,18 @@ export default function PipelineBoard({
   bulkSelectMode?: boolean;
   selectedApplicationIds?: Set<number>;
   onToggleApplicationSelected?: (applicationId: number) => void;
+  onToggleSelectAllVisible?: (ids: number[], selectAll: boolean) => void;
+  /** Opt-in only: WIP warnings appear only when explicitly configured on a job. */
   wipLimitsOverride?: Partial<Record<Stage, number>>;
   staleDaysThreshold?: number;
   isRefreshing?: boolean;
+  view?: PipelineView;
+  activeStage?: Stage | "";
+  showRejected?: boolean;
+  sort?: PipelineSort;
+  onOpenAddCandidate?: () => void;
+  focusApplicationId?: number | null;
+  onFocusHandled?: () => void;
 }) {
   const [busyId, setBusyId] = useState<number | null>(null);
   const [localApplications, setLocalApplications] = useState<ApplicationRow[]>(applications);
@@ -102,12 +123,13 @@ export default function PipelineBoard({
   const [emailModalApp, setEmailModalApp] = useState<ApplicationRow | null>(null);
   const [drawerApp, setDrawerApp] = useState<ApplicationRow | null>(null);
   const [onboardingApp, setOnboardingApp] = useState<ApplicationRow | null>(null);
+  const lastFocusedRef = useRef<number | null>(null);
 
   const showError = useCallback((message: string) => {
     setToast({ message, variant: toToastTone("error"), autoHideMs: toastMsForTone("error") });
   }, []);
 
-  const showSuccess = useCallback((message: string, undo?: { applicationId: number; stage: Stage; onUndo: () => void }) => {
+  const showSuccess = useCallback((message: string, undo?: { onUndo: () => void }) => {
     setToast({
       message,
       variant: toToastTone("success"),
@@ -138,6 +160,25 @@ export default function PipelineBoard({
     return false;
   }, []);
 
+  // Auto-open drawer when linked from e.g. 409 "Open existing card"
+  useEffect(() => {
+    if (!focusApplicationId || lastFocusedRef.current === focusApplicationId) return;
+    const match = localApplications.find((a) => a.id === focusApplicationId);
+    if (match) {
+      lastFocusedRef.current = focusApplicationId;
+      setDrawerApp(match);
+      onFocusHandled?.();
+    }
+  }, [focusApplicationId, localApplications, onFocusHandled]);
+
+  // Keep drawerApp in sync when localApplications updates (e.g. stage or owner change from drawer)
+  useEffect(() => {
+    if (!drawerApp) return;
+    const fresh = localApplications.find((a) => a.id === drawerApp.id);
+    if (fresh && fresh !== drawerApp) setDrawerApp(fresh);
+    if (!fresh) setDrawerApp(null);
+  }, [drawerApp, localApplications]);
+
   const dndDisabled =
     !canManage ||
     busyId !== null ||
@@ -147,30 +188,45 @@ export default function PipelineBoard({
     drawerApp !== null ||
     bulkSelectMode;
 
-  const boardMinWidth = density === "comfortable" ? "min-w-[1200px]" : density === "compact" ? "min-w-[1100px]" : "min-w-[980px]";
-  const columnPad = density === "comfortable" ? "p-4" : density === "compact" ? "p-3" : "p-2.5";
-  const cardPad = density === "comfortable" ? "p-3.5" : density === "compact" ? "p-3" : "p-2.5";
-  const columnGap = density === "comfortable" ? "gap-4" : density === "compact" ? "gap-3" : "gap-2.5";
-  const cardGap = density === "comfortable" ? "space-y-3" : density === "compact" ? "space-y-2.5" : "space-y-2";
+  const columnPad = density === "comfortable" ? "p-3.5" : "p-3";
+  const cardPad = density === "comfortable" ? "p-3.5" : "p-3";
+  const cardGap = density === "comfortable" ? "space-y-2.5" : "space-y-2";
   const cardTitleClass = density === "ultra" ? "text-xs font-semibold text-slate-900 truncate" : "text-sm font-semibold text-slate-900 truncate";
   const cardSubClass = density === "ultra" ? "text-[11px] text-slate-600 truncate" : "text-xs text-slate-600 truncate";
-  const wipEffective = useMemo(() => ({ ...PIPELINE_WIP_DEFAULTS, ...(wipLimitsOverride ?? {}) }), [wipLimitsOverride]);
+  const wipEffective = useMemo(() => wipLimitsOverride ?? {}, [wipLimitsOverride]);
+
+  const sortedApplications = useMemo(() => sortApplications(localApplications, sort), [localApplications, sort]);
 
   const grouped = useMemo(() => {
     const map: Record<Stage, ApplicationRow[]> = {
       Applied: [],
       Screening: [],
-      Interview: [],
       "Screening Failed": [],
+      Interview: [],
       Selected: [],
       Rejected: [],
     };
-    for (const a of localApplications) {
+    for (const a of sortedApplications) {
       const stage = isStage(a.stage) ? a.stage : "Applied";
       map[stage].push(a);
     }
     return map;
-  }, [localApplications]);
+  }, [sortedApplications]);
+
+  const visibleColumns = useMemo(() => {
+    if (activeStage) return [activeStage];
+    return KANBAN_ORDER.filter((stage) => {
+      if (stage === "Rejected" && !showRejected) return false;
+      if (stage === "Screening Failed" && grouped["Screening Failed"].length === 0) return false;
+      return true;
+    });
+  }, [activeStage, grouped, showRejected]);
+
+  const tableRows = useMemo(() => {
+    if (activeStage) return sortedApplications.filter((a) => a.stage === activeStage);
+    if (!showRejected) return sortedApplications.filter((a) => a.stage !== "Rejected");
+    return sortedApplications;
+  }, [activeStage, showRejected, sortedApplications]);
 
   const reconcileLocalApplication = useCallback((updated: ApplicationRow) => {
     setLocalApplications((prev) => {
@@ -181,7 +237,7 @@ export default function PipelineBoard({
   }, []);
 
   const surfacePatchFeedback = useCallback(
-    (updated: ApplicationRow, okMessage: string, undo?: { applicationId: number; stage: Stage; onUndo: () => void }) => {
+    (updated: ApplicationRow, okMessage: string, undo?: { onUndo: () => void }) => {
       if (updated.operation_status === "partial" || updated.partial_error) {
         showPartial(
           updated.user_message || "Update saved, but some follow-up actions failed. Refresh to confirm latest state."
@@ -202,9 +258,7 @@ export default function PipelineBoard({
     flushSync(() => {
       setLocalApplications((prev) =>
         prev.map((row) =>
-          row.id === applicationId
-            ? { ...row, ...patch, stage: (patch.stage ?? row.stage) as Stage }
-            : row
+          row.id === applicationId ? { ...row, ...patch, stage: (patch.stage ?? row.stage) as Stage } : row
         )
       );
     });
@@ -341,6 +395,7 @@ export default function PipelineBoard({
       showError("This application is read-only for your account.");
       return;
     }
+    if (app.stage === stage) return;
     if (stage === "Rejected") {
       setPendingReject({ kind: "stage", app });
       return;
@@ -359,7 +414,9 @@ export default function PipelineBoard({
       reconcileLocalApplication(updated);
       onStageUpdated(updated);
       onRefreshRequested?.();
-      surfacePatchFeedback(updated, `Moved to ${stage}.`);
+      surfacePatchFeedback(updated, `Moved to ${stage}.`, {
+        onUndo: () => void revertStageMove(id, app.stage),
+      });
     } catch (err: any) {
       flushSync(() => setLocalApplications(previousApplications));
       onStageUpdated(app);
@@ -392,7 +449,8 @@ export default function PipelineBoard({
       }
       const { destination, source, draggableId } = result;
       if (!destination) return;
-      if (destination.droppableId === source.droppableId && destination.index === source.index) return;
+      // Same-column vertical drag disabled — ordering is controlled by the Sort dropdown.
+      if (destination.droppableId === source.droppableId) return;
       if (dndDisabled) return;
 
       const dest = destination.droppableId;
@@ -408,30 +466,6 @@ export default function PipelineBoard({
         showError("This application is read-only for your account.");
         return;
       }
-
-      if (src === dest) {
-        const buckets: Record<Stage, ApplicationRow[]> = {
-          Applied: [],
-          Screening: [],
-          Interview: [],
-          "Screening Failed": [],
-          Selected: [],
-          Rejected: [],
-        };
-        for (const a of localApplications) {
-          const s = isStage(a.stage) ? a.stage : "Applied";
-          buckets[s].push(a);
-        }
-        const list = buckets[src];
-        const fromIndex = list.findIndex((x) => x.id === appId);
-        if (fromIndex < 0) return;
-        const [moved] = list.splice(fromIndex, 1);
-        if (!moved) return;
-        list.splice(destination.index, 0, moved);
-        flushSync(() => setLocalApplications(STAGES.flatMap((s) => buckets[s])));
-        return;
-      }
-
       if (app.stage === dest) return;
       if (dest === "Rejected") {
         setPendingReject({ kind: "drag", app });
@@ -439,31 +473,14 @@ export default function PipelineBoard({
       }
 
       const prevLocalApps = localApplications;
-      const prevByStage: Record<Stage, number[]> = {
-        Applied: [],
-        Screening: [],
-        Interview: [],
-        "Screening Failed": [],
-        Selected: [],
-        Rejected: [],
-      };
-      for (const a of localApplications) {
-        const s = isStage(a.stage) ? a.stage : "Applied";
-        prevByStage[s].push(a.id);
-      }
-      const fromIndex = prevByStage[src].findIndex((x) => x === appId);
-      if (fromIndex < 0) return;
-      prevByStage[src].splice(fromIndex, 1);
-      prevByStage[dest].splice(destination.index, 0, appId);
-
-      const appMap = new Map(localApplications.map((x) => [x.id, x]));
-      const movedApp: ApplicationRow = { ...appMap.get(appId)!, stage: dest };
-      const nextApps = STAGES.flatMap((s) => prevByStage[s].map((id) => (id === appId ? movedApp : appMap.get(id)!)));
-
       dragInFlightRef.current = true;
       lastOptimisticMoveAtRef.current = Date.now();
       setBusyId(appId);
-      flushSync(() => setLocalApplications(nextApps));
+      flushSync(() =>
+        setLocalApplications((prev) =>
+          prev.map((row) => (row.id === appId ? { ...row, stage: dest, updated_at: new Date().toISOString() } : row))
+        )
+      );
 
       void (async () => {
         try {
@@ -478,8 +495,6 @@ export default function PipelineBoard({
             prev.map((row) => (row.id === updated.id ? { ...row, ...updated, stage: dest } : row))
           );
           surfacePatchFeedback(updated, `Moved to ${dest}.`, {
-            applicationId: appId,
-            stage: src,
             onUndo: () => void revertStageMove(appId, src),
           });
           if (dest === "Interview" && !app.interview_datetime) {
@@ -530,7 +545,6 @@ export default function PipelineBoard({
           : "Candidate marked as no-show."
       );
       setDecisionApp(null);
-      setDrawerApp(null);
     } catch (err: any) {
       if (!notifyForbidden(err)) showError(err.message || "Failed to update interview status");
     } finally {
@@ -770,7 +784,6 @@ export default function PipelineBoard({
           application={onboardingApp}
           onClose={() => setOnboardingApp(null)}
           onSent={() => {
-            // Keep modal open so recruiter can copy the generated link or open preview.
             onRefreshRequested?.();
             showSuccess("Onboarding link sent. Copy the link before closing.");
           }}
@@ -790,8 +803,19 @@ export default function PipelineBoard({
       <PipelineApplicationDrawer
         app={drawerApp}
         currentUserId={currentUserId}
+        recruiters={recruiters}
+        screeningSummary={drawerApp ? screeningByApplication[drawerApp.id] : null}
+        screeningUnavailable={screeningFetchError}
+        riskScore={drawerApp ? riskByApplicationId[drawerApp.id] : undefined}
+        busy={drawerApp ? busyId === drawerApp.id : false}
         readOnly={drawerApp ? !canEditCard(drawerApp, canManage) : false}
         onClose={() => setDrawerApp(null)}
+        onStageChange={(stage) => {
+          if (drawerApp) void updateStage(drawerApp.id, stage);
+        }}
+        onOwnerChange={(uid) => {
+          if (drawerApp) void patchAssignedRecruiter(drawerApp, uid);
+        }}
         onSchedule={() => {
           if (drawerApp) setScheduleModal({ mode: "schedule", app: drawerApp });
         }}
@@ -813,6 +837,9 @@ export default function PipelineBoard({
         }}
         onEmail={() => {
           if (drawerApp) setEmailModalApp(drawerApp);
+        }}
+        onOnboarding={() => {
+          if (drawerApp) setOnboardingApp(drawerApp);
         }}
       />
       <DispositionReasonModal
@@ -857,7 +884,7 @@ export default function PipelineBoard({
                 </button>
                 <button
                   type="button"
-                  className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  className="rounded-xl bg-[#0f766e] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0d5f59] disabled:opacity-50"
                   disabled={busyId === changeRecruiterApp.id}
                   onClick={() =>
                     void patchAssignedRecruiter(
@@ -942,116 +969,149 @@ export default function PipelineBoard({
         />
       ) : null}
 
-      <DragDropContext onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
-        <div
-          className={[
-            "overflow-x-auto overflow-y-visible rounded-2xl border border-gray-200 bg-white p-4 shadow-sm touch-pan-y dark:border-slate-700 dark:bg-slate-950/40",
-            "max-md:snap-x max-md:snap-mandatory",
-            isRefreshing ? "opacity-[0.97]" : "",
-          ].join(" ")}
-        >
-          <div className={["grid grid-cols-1 md:grid-cols-3 items-stretch", boardMinWidth, columnGap].join(" ")}>
-            {STAGES.map((stage) => (
-              <div
-                key={stage}
-                className={[
-                  "rounded-2xl border border-slate-200 bg-white h-full flex flex-col max-md:snap-start max-md:min-h-[min(420px,70vh)] dark:border-slate-700 dark:bg-slate-900/50",
-                  columnPad,
-                  stage === "Applied"
-                    ? "md:col-start-1 md:row-start-1"
-                    : stage === "Screening"
-                      ? "md:col-start-2 md:row-start-1"
-                      : stage === "Screening Failed"
-                        ? "md:col-start-1 md:row-start-2"
-                        : stage === "Interview"
-                          ? "md:col-start-3 md:row-start-1"
-                          : stage === "Selected"
-                            ? "md:col-start-2 md:row-start-2"
-                            : "md:col-start-3 md:row-start-2",
-                ].join(" ")}
-              >
-                {typeof wipEffective[stage] === "number" && grouped[stage].length > (wipEffective[stage] as number) ? (
-                  <div className="mb-2 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700">
-                    Over WIP limit ({grouped[stage].length}/{wipEffective[stage]})
-                  </div>
-                ) : null}
-                <div className={["sticky top-0 z-10 rounded-xl p-3", stageStyles[stage].headerBg].join(" ")}>
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold text-slate-900">{stage}</div>
-                      <div className="mt-0.5 text-[11px] font-medium text-slate-600/90 leading-snug">{STAGE_HINTS[stage]}</div>
-                    </div>
-                    <div
-                      className={[
-                        "text-xs font-semibold px-2 py-1 rounded-full shrink-0",
-                        stageStyles[stage].badgeBg,
-                        stageStyles[stage].badgeText,
-                      ].join(" ")}
-                    >
-                      {grouped[stage].length}
-                    </div>
-                  </div>
-                </div>
+      {view === "table" ? (
+        <div className={isRefreshing ? "opacity-[0.97]" : ""}>
+          <PipelineTableView
+            applications={tableRows}
+            canManage={canManage}
+            bulkSelectMode={bulkSelectMode}
+            selectedApplicationIds={selectedApplicationIds}
+            onToggleApplicationSelected={onToggleApplicationSelected}
+            onToggleSelectAllVisible={onToggleSelectAllVisible}
+            currentUserId={currentUserId}
+            staleDaysThreshold={staleDaysThreshold}
+            screeningByApplication={screeningByApplication}
+            screeningUnavailable={screeningFetchError}
+            busyId={busyId}
+            buildActionItems={buildCardActionItems}
+            onOpenDetails={(row) => setDrawerApp(row)}
+            onSchedule={(row) => setScheduleModal({ mode: row.interview_datetime ? "reschedule" : "schedule", app: row })}
+            onDecision={(row) => {
+              setDecisionApp(row);
+              setDecisionAudience("client");
+              setDecisionSendEmail(false);
+            }}
+            onEmail={(row) => setEmailModalApp(row)}
+            onOnboarding={(row) => setOnboardingApp(row)}
+          />
+        </div>
+      ) : (
+        <DragDropContext onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
+          <div
+            className={[
+              "overflow-x-auto pb-2 touch-pan-y max-md:snap-x max-md:snap-mandatory",
+              isRefreshing ? "opacity-[0.97]" : "",
+            ].join(" ")}
+          >
+            <div className="flex items-stretch gap-3">
+              {visibleColumns.map((stage) => {
+                const isSingle = visibleColumns.length === 1;
+                const count = grouped[stage].length;
+                const wip = wipEffective[stage];
+                return (
+                  <div
+                    key={stage}
+                    className={[
+                      "flex flex-col rounded-2xl border border-slate-200 bg-slate-50/70 max-md:snap-start dark:border-slate-700 dark:bg-slate-900/50",
+                      columnPad,
+                      isSingle ? "w-full max-w-xl" : "min-w-[285px] flex-1 basis-[290px]",
+                    ].join(" ")}
+                  >
+                    {typeof wip === "number" && count > wip ? (
+                      <div className="mb-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700">
+                        Over WIP limit ({count}/{wip})
+                      </div>
+                    ) : null}
 
-                <Droppable droppableId={stage} ignoreContainerClipping>
-                  {(provided) => (
-                    <div
-                      ref={provided.innerRef}
-                      {...provided.droppableProps}
-                      className={[
-                        "mt-3 min-h-[180px] max-h-[58vh] flex-1 overflow-y-auto overscroll-y-contain pr-1 touch-pan-y",
-                        cardGap,
-                      ].join(" ")}
-                    >
-                      {grouped[stage].map((a, index) => (
-                        <PipelineCard
-                          key={a.id}
-                          app={a}
-                          index={index}
-                          stage={stage}
-                          canManage={canManage}
-                          dndDisabled={dndDisabled}
-                          bulkSelectMode={bulkSelectMode}
-                          selected={Boolean(selectedApplicationIds?.has(a.id))}
-                          onToggleSelected={onToggleApplicationSelected}
-                          busy={busyId === a.id}
-                          cardPad={cardPad}
-                          cardTitleClass={cardTitleClass}
-                          cardSubClass={cardSubClass}
-                          staleDaysThreshold={staleDaysThreshold}
-                          riskScore={riskByApplicationId[a.id]}
-                          screeningSummary={screeningByApplication[a.id]}
-                          screeningUnavailable={screeningFetchError}
-                          currentUserId={currentUserId}
-                          actionItems={buildCardActionItems(a, stage)}
-                          onOpenDetails={(row) => setDrawerApp(row)}
-                        />
-                      ))}
+                    <div className="flex items-center justify-between gap-2 pb-2.5">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">{stage}</span>
+                        <span
+                          className={[
+                            "shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums",
+                            stageStyles[stage].badgeBg,
+                            stageStyles[stage].badgeText,
+                          ].join(" ")}
+                        >
+                          {count}
+                        </span>
+                      </div>
+                      {onOpenAddCandidate && canManage && stage !== "Rejected" ? (
+                        <button
+                          type="button"
+                          onClick={onOpenAddCandidate}
+                          title={`Add candidate (${STAGE_HINTS[stage]})`}
+                          aria-label={`Add candidate to ${stage}`}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 transition hover:bg-white hover:text-[#0f766e]"
+                        >
+                          <Plus className="h-4 w-4" aria-hidden />
+                        </button>
+                      ) : null}
+                    </div>
 
-                      {grouped[stage].length === 0 && (
-                        <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/80 p-5 text-center dark:border-slate-600 dark:bg-slate-800/40">
-                          <div className="text-sm font-semibold text-slate-800 dark:text-slate-100">{STAGE_EMPTY_COPY[stage].title}</div>
-                          <div className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">{STAGE_EMPTY_COPY[stage].hint}</div>
+                    <Droppable droppableId={stage} ignoreContainerClipping>
+                      {(provided) => (
+                        <div
+                          ref={provided.innerRef}
+                          {...provided.droppableProps}
+                          className={[
+                            "min-h-[220px] max-h-[68vh] flex-1 overflow-y-auto overscroll-y-contain pr-0.5 touch-pan-y",
+                            cardGap,
+                          ].join(" ")}
+                        >
+                          {grouped[stage].map((a, index) => (
+                            <PipelineCard
+                              key={a.id}
+                              app={a}
+                              index={index}
+                              stage={stage}
+                              canManage={canManage}
+                              dndDisabled={dndDisabled}
+                              bulkSelectMode={bulkSelectMode}
+                              selected={Boolean(selectedApplicationIds?.has(a.id))}
+                              onToggleSelected={onToggleApplicationSelected}
+                              busy={busyId === a.id}
+                              cardPad={cardPad}
+                              cardTitleClass={cardTitleClass}
+                              cardSubClass={cardSubClass}
+                              staleDaysThreshold={staleDaysThreshold}
+                              riskScore={riskByApplicationId[a.id]}
+                              screeningSummary={screeningByApplication[a.id]}
+                              screeningUnavailable={screeningFetchError}
+                              currentUserId={currentUserId}
+                              actionItems={buildCardActionItems(a, stage)}
+                              onOpenDetails={(row) => setDrawerApp(row)}
+                              onSchedule={(row) =>
+                                setScheduleModal({ mode: row.interview_datetime ? "reschedule" : "schedule", app: row })
+                              }
+                              onDecision={(row) => {
+                                setDecisionApp(row);
+                                setDecisionAudience("client");
+                                setDecisionSendEmail(false);
+                              }}
+                            />
+                          ))}
+
+                          {count === 0 && (
+                            <div className="rounded-xl border border-dashed border-slate-200 bg-white/80 p-5 text-center">
+                              <div className="text-xs font-semibold text-slate-700">{STAGE_EMPTY_COPY[stage].title}</div>
+                              <div className="mt-1 text-[11px] leading-relaxed text-slate-500">
+                                {STAGE_EMPTY_COPY[stage].hint}
+                              </div>
+                            </div>
+                          )}
+
+                          {provided.placeholder}
                         </div>
                       )}
-
-                      {provided.placeholder}
-                    </div>
-                  )}
-                </Droppable>
-              </div>
-            ))}
+                    </Droppable>
+                  </div>
+                );
+              })}
+            </div>
           </div>
-        </div>
-      </DragDropContext>
-
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/80 px-4 py-3 text-sm text-slate-600">
-        <p className="max-w-3xl">
-          <span className="font-semibold text-slate-800">Drag &amp; drop:</span> drag the <strong>card</strong> (not only the grip) to move across
-          stages or reorder in a column. Stage changes save to the server; column order is local until refresh. Use the row ⋮ menu for scheduling and
-          decisions without starting a drag.
-        </p>
-      </div>
+        </DragDropContext>
+      )}
     </div>
   );
 }
