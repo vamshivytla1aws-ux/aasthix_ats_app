@@ -31,7 +31,7 @@ export async function navigateAfterAuthSession(): Promise<void> {
     };
     const role = (me.user?.role || "user").toLowerCase();
     if (role === "employee") {
-      window.location.assign("/hrms");
+      window.location.assign(next && next.startsWith("/hrms") ? next : "/hrms");
       return;
     }
     if (next) {

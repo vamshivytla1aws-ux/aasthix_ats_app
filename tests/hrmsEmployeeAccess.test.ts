@@ -81,7 +81,7 @@ describe("employee HRMS access", () => {
   });
   it("does not include company-wide attendance in a self-service request", async () => {
     state.access.permissions["attendance.view_self"] = true;
-    expect((await attendanceMe()).status).toBe(200);
+    expect((await attendanceMe(new Request("http://localhost/api/attendance/me"))).status).toBe(200);
     expect(getTodayAttendanceForUser).toHaveBeenCalledWith(12);
     expect(getAttendanceSummary).not.toHaveBeenCalled();
   });

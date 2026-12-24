@@ -22,24 +22,29 @@ const MAX_MESSAGE_LEN = 4000;
 const RATE_MAX = 45;
 const RATE_WINDOW_MS = 15 * 60 * 1000;
 
+function isElevatedRole(role: string | undefined | null) {
+  const r = String(role || "").toLowerCase();
+  return r === "admin" || r === "workspace_owner" || r === "owner";
+}
+
 function canQueryEntity(access: NonNullable<Awaited<ReturnType<typeof getAuthAccess>>>, entity: HrEntity | null) {
-  if (access.role === "admin") return true;
-  if (!entity || entity === "analytics") return access.permissions["dashboard.view"] !== false;
-  if (entity === "candidates") return access.permissions["candidates.view"] !== false;
-  if (entity === "jobs") return access.permissions["jobs.view"] !== false;
+  if (isElevatedRole(access.role)) return true;
+  if (!entity || entity === "analytics") return access.permissions["dashboard.view"] === true;
+  if (entity === "candidates") return access.permissions["candidates.view"] === true;
+  if (entity === "jobs") return access.permissions["jobs.view"] === true;
   if (entity === "applications" || entity === "interviews" || entity === "offers") {
-    return access.permissions["pipeline.view"] !== false;
+    return access.permissions["pipeline.view"] === true;
   }
-  return true;
+  return false;
 }
 
 function canRunAction(access: NonNullable<Awaited<ReturnType<typeof getAuthAccess>>>, action: HrDirectAction) {
-  if (access.role === "admin") return true;
+  if (isElevatedRole(access.role)) return true;
   if (action.type === "move_stage" || action.type === "schedule_interview") {
-    return access.permissions["pipeline.manage"] !== false;
+    return access.permissions["pipeline.manage"] === true;
   }
   if (action.type === "update_job_status" || action.type === "add_job_team_member") {
-    return access.permissions["jobs.manage"] !== false;
+    return access.permissions["jobs.manage"] === true;
   }
   return false;
 }
@@ -253,7 +258,7 @@ export async function POST(request: Request) {
         "That query could not be completed against the database. If this persists, check server logs and ensure migrations are applied.";
       await persistMessage(access.user_id, "assistant", { text, plan: effectivePlan });
       return NextResponse.json({
-        reply: { text, plan: effectivePlan, error: String((qe as Error)?.message || qe), quickActions: [] },
+        reply: { text, plan: effectivePlan, error: "Database query failed.", quickActions: [] },
       });
     }
   } catch (e) {

@@ -21,9 +21,18 @@ export async function PUT(request: Request) {
   try {
     const access = await getAuthAccess();
     if (!access) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    const body = await request.json().catch(() => ({}));
-    const modules = body?.modules ?? {};
-    const dashboard = body?.dashboard ?? { widgets: [], hidden_widgets: [] };
+    const raw = await request.json().catch(() => null);
+    const body = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+    const modules = body.modules && typeof body.modules === "object" && !Array.isArray(body.modules)
+      ? (body.modules as Record<string, unknown>)
+      : {};
+    const rawDash = body.dashboard && typeof body.dashboard === "object" && !Array.isArray(body.dashboard)
+      ? (body.dashboard as { widgets?: unknown; hidden_widgets?: unknown })
+      : {};
+    const dashboard = {
+      widgets: Array.isArray(rawDash.widgets) ? (rawDash.widgets as string[]) : [],
+      hidden_widgets: Array.isArray(rawDash.hidden_widgets) ? (rawDash.hidden_widgets as string[]) : [],
+    };
     const layout = await updateWorkspaceLayout(access.user_id, modules, dashboard);
     return NextResponse.json({ layout });
   } catch (error) {

@@ -8,6 +8,11 @@ export function checkHrAssistantRateLimit(
   opts: { max: number; windowMs: number }
 ): { ok: true } | { ok: false; retryAfterSec: number } {
   const now = Date.now();
+  if (buckets.size > 500) {
+    for (const [key, bucket] of buckets.entries()) {
+      if (now >= bucket.resetAt) buckets.delete(key);
+    }
+  }
   let b = buckets.get(userId);
   if (!b || now >= b.resetAt) {
     b = { count: 0, resetAt: now + opts.windowMs };

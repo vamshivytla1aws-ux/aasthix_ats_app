@@ -1,21 +1,31 @@
 import { query } from "@/lib/db";
 import type { AuthAccess } from "@/lib/rbac";
 
-let jobTeamCache: boolean | null = null;
+let jobTeamCache: { value: boolean; expiresAt: number } | null = null;
+const JOB_TEAM_TRUE_TTL_MS = 60_000;
+const JOB_TEAM_MISSING_TTL_MS = 15_000;
 
 export async function hasJobTeamTable(): Promise<boolean> {
-  if (jobTeamCache !== null) return jobTeamCache;
+  const now = Date.now();
+  if (jobTeamCache && now < jobTeamCache.expiresAt) return jobTeamCache.value;
   try {
     await query(`SELECT 1 FROM job_team LIMIT 0`, []);
-    jobTeamCache = true;
-  } catch {
-    jobTeamCache = false;
+    jobTeamCache = { value: true, expiresAt: now + JOB_TEAM_TRUE_TTL_MS };
+    return true;
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code;
+    if (code === "42P01") {
+      jobTeamCache = { value: false, expiresAt: now + JOB_TEAM_MISSING_TTL_MS };
+    } else {
+      console.error("hrAssistant hasJobTeamTable check failed", error);
+    }
+    return false;
   }
-  return jobTeamCache;
 }
 
 export function isAdmin(access: AuthAccess) {
-  return access.role === "admin";
+  const role = String(access.role || "").toLowerCase();
+  return role === "admin" || role === "workspace_owner" || role === "owner";
 }
 
 export async function applicationsScopeSql(access: AuthAccess, params: unknown[]) {

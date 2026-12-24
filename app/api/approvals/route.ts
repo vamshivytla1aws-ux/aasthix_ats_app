@@ -21,15 +21,27 @@ type ApprovalRow = {
   approver_email?: string;
 };
 
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" };
+
+const VALID_APPROVAL_STATUSES = new Set(["pending", "approved", "rejected", "cancelled"]);
+
 export async function GET(request: Request) {
   try {
     const auth = await requirePermission("jobs.view");
-    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status, headers: NO_STORE_HEADERS });
     const user = auth.access;
 
     const { searchParams } = new URL(request.url);
     const jobIdRaw = searchParams.get("job_id");
     const statusFilter = searchParams.get("status");
+    const actionableOnly = ["1", "true", "yes"].includes((searchParams.get("actionable") || "").toLowerCase());
+
+    if (actionableOnly && user.permissions["approvals.manage"] !== true) {
+      return NextResponse.json({ approvals: [] }, { headers: NO_STORE_HEADERS });
+    }
 
     const vals: unknown[] = [user.user_id];
     const wheres: string[] = [
@@ -39,41 +51,54 @@ export async function GET(request: Request) {
     if (jobIdRaw !== null && jobIdRaw.trim() !== "") {
       const parsedJobId = parsePositiveInt(jobIdRaw);
       if (!parsedJobId) {
-        return NextResponse.json({ error: "Invalid job_id" }, { status: 400 });
+        return NextResponse.json({ error: "Invalid job_id" }, { status: 400, headers: NO_STORE_HEADERS });
       }
       vals.push(parsedJobId);
       wheres.push(`ar.job_id = $${vals.length}`);
     }
-    if (statusFilter && ["pending", "approved", "rejected", "cancelled"].includes(statusFilter)) {
-      vals.push(statusFilter);
+    if (statusFilter !== null && statusFilter.trim() !== "") {
+      const normalizedStatus = statusFilter.trim().toLowerCase();
+      if (!VALID_APPROVAL_STATUSES.has(normalizedStatus)) {
+        return NextResponse.json(
+          { error: "status must be one of: pending, approved, rejected, cancelled" },
+          { status: 400, headers: NO_STORE_HEADERS },
+        );
+      }
+      vals.push(normalizedStatus);
       wheres.push(`ar.status = $${vals.length}`);
     }
+    if (actionableOnly) {
+      const roleLower = String(user.role || "").toLowerCase();
+      const isAdminOrOwner = roleLower === "admin" || roleLower === "workspace_owner" || roleLower === "owner";
+      vals.push(isAdminOrOwner);
+      wheres.push(`ar.status = 'pending'`);
+      wheres.push(`ar.requester_id <> $1::bigint`);
+      wheres.push(`(ar.approver_id IS NULL OR ar.approver_id = $1::bigint OR $${vals.length}::boolean)`);
+    }
 
+    const selectEmails = actionableOnly ? "" : ",\n        req.email AS requester_email,\n        appr.email AS approver_email";
     const res = await query(
       `
       SELECT
         ar.id, ar.job_id, ar.requester_id, ar.approver_id,
         ar.status, ar.notes, ar.decided_at, ar.created_at, ar.updated_at,
-        j.title AS job_title, j.status AS job_status,
-        req.email AS requester_email,
-        appr.email AS approver_email
+        j.title AS job_title, j.status AS job_status${selectEmails}
       FROM approval_requests ar
       JOIN jobs j ON j.id = ar.job_id
-      JOIN users req ON req.id = ar.requester_id
-      LEFT JOIN users appr ON appr.id = ar.approver_id
+      ${actionableOnly ? "" : "JOIN users req ON req.id = ar.requester_id\n      LEFT JOIN users appr ON appr.id = ar.approver_id"}
       WHERE ${wheres.join(" AND ")}
       ORDER BY ar.created_at DESC
       LIMIT 200
       `,
       vals
     );
-    return NextResponse.json({ approvals: res.rows });
+    return NextResponse.json({ approvals: res.rows }, { headers: NO_STORE_HEADERS });
   } catch (e: unknown) {
     if ((e as { code?: string })?.code === "42P01") {
-      return NextResponse.json({ approvals: [] });
+      return NextResponse.json({ approvals: [] }, { headers: NO_STORE_HEADERS });
     }
     console.error("Error listing approvals", e);
-    return NextResponse.json({ error: "Failed to list approvals" }, { status: 500 });
+    return NextResponse.json({ error: "Failed to list approvals" }, { status: 500, headers: NO_STORE_HEADERS });
   }
 }
 
@@ -157,8 +182,8 @@ export async function POST(request: Request) {
     await client.query("ROLLBACK").catch(() => undefined);
     if ((e as { code?: string })?.code === "42P01") {
       return NextResponse.json(
-        { error: "approval_requests table not found — run migration 0039_approval_requests.sql" },
-        { status: 500 }
+        { error: "Approval workflows are temporarily unavailable. Please contact an administrator." },
+        { status: 503 }
       );
     }
     console.error("Error submitting approval", e);
@@ -295,8 +320,8 @@ export async function PATCH(request: Request) {
     await client.query("ROLLBACK").catch(() => undefined);
     if ((e as { code?: string })?.code === "42P01") {
       return NextResponse.json(
-        { error: "approval_requests table not found — run migration 0039_approval_requests.sql" },
-        { status: 500 }
+        { error: "Approval workflows are temporarily unavailable. Please contact an administrator." },
+        { status: 503 }
       );
     }
     console.error("Error updating approval", e);

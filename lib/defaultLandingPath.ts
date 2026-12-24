@@ -3,9 +3,10 @@
  * Recruiter/coordinator → pipeline; hiring manager → requisitions (approvals) or interviews.
  */
 export function resolveDefaultLandingPath(role: string, permissions: Record<string, boolean>): string {
-  if (role === "employee" || role === "hr") return "/hrms";
-  const admin = role === "admin";
-  const ok = (key: string) => admin || permissions[key] !== false;
+  const normalized = String(role || "").toLowerCase();
+  if (normalized === "employee" || normalized === "hr") return "/hrms";
+  const admin = normalized === "admin" || normalized === "workspace_owner" || normalized === "owner";
+  const ok = (key: string) => permissions[key] === true;
 
   if (admin) return "/dashboard";
 

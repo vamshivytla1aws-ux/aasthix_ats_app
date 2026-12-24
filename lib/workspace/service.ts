@@ -3,6 +3,9 @@ import { normalizeRole } from "@/lib/rbac";
 import type { WorkspaceDefaults, WorkspaceLayout, WorkspacePreference } from "@/lib/workspace/types";
 
 const DEFAULT_DENSITY = "compact";
+const MAX_JSON_BYTES = 4096;
+const MAX_LIST_ITEMS = 50;
+const MAX_ITEM_LENGTH = 80;
 
 type PrefRow = {
   user_id: number;
@@ -15,23 +18,48 @@ type PrefRow = {
   updated_at: string | null;
 };
 
+function isMissingTableError(error: unknown): boolean {
+  return (error as { code?: string } | null)?.code === "42P01";
+}
+
 function normalizeDensity(value: string | null | undefined) {
   if (value === "comfortable" || value === "compact" || value === "ultra") return value;
   return DEFAULT_DENSITY;
 }
 
+function sanitizeLandingPath(value: unknown): string {
+  if (typeof value !== "string") return "/dashboard";
+  const trimmed = value.trim();
+  if (!trimmed || !trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.includes("\\")) {
+    return "/dashboard";
+  }
+  if (Array.from(trimmed).some((ch) => ch.charCodeAt(0) <= 32 || ch.charCodeAt(0) === 127)) {
+    return "/dashboard";
+  }
+  return trimmed.slice(0, 200);
+}
+
 function asStringList(value: unknown[] | null | undefined): string[] {
   if (!Array.isArray(value)) return [];
-  return value.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+  return value
+    .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+    .map((item) => item.trim().slice(0, MAX_ITEM_LENGTH))
+    .slice(0, MAX_LIST_ITEMS);
 }
 
 function normalizeObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const obj = value as Record<string, unknown>;
+  try {
+    return JSON.stringify(obj).length <= MAX_JSON_BYTES ? obj : {};
+  } catch {
+    return {};
+  }
 }
 
 function rowToPreference(row: PrefRow | null): WorkspacePreference {
   return {
-    default_landing: row?.default_landing ?? null,
+    default_landing: row?.default_landing ? sanitizeLandingPath(row.default_landing) : null,
     density: normalizeDensity(row?.density),
     scope: normalizeObject(row?.scope),
     filters: normalizeObject(row?.filters),
@@ -54,72 +82,115 @@ function rowToLayout(row: PrefRow | null): WorkspaceLayout {
 }
 
 export async function getWorkspacePreferences(userId: number): Promise<WorkspacePreference> {
-  const res = await query(
-    `SELECT user_id, default_landing, density, scope, filters, widget_pins, layout, updated_at
-     FROM workspace_user_preferences
-     WHERE user_id = $1
-     LIMIT 1`,
-    [userId]
-  );
-  const row = (res.rows[0] as PrefRow | undefined) ?? null;
-  return rowToPreference(row);
+  try {
+    const res = await query(
+      `SELECT user_id, default_landing, density, scope, filters, widget_pins, layout, updated_at
+       FROM workspace_user_preferences
+       WHERE user_id = $1
+       LIMIT 1`,
+      [userId]
+    );
+    const row = (res.rows[0] as PrefRow | undefined) ?? null;
+    return rowToPreference(row);
+  } catch (error) {
+    if (isMissingTableError(error)) return rowToPreference(null);
+    throw error;
+  }
 }
 
 export async function updateWorkspacePreferences(userId: number, patch: Partial<WorkspacePreference>) {
-  const existing = await getWorkspacePreferences(userId);
-  const next = {
-    default_landing: patch.default_landing ?? existing.default_landing ?? "/dashboard",
-    density: normalizeDensity(patch.density ?? existing.density),
-    scope: normalizeObject(patch.scope ?? existing.scope),
-    filters: normalizeObject(patch.filters ?? existing.filters),
-    widget_pins: Array.isArray(patch.widget_pins) ? patch.widget_pins : existing.widget_pins,
-  };
-  const res = await query(
-    `INSERT INTO workspace_user_preferences (user_id, default_landing, density, scope, filters, widget_pins, updated_at)
-     VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, NOW())
-     ON CONFLICT (user_id) DO UPDATE SET
-      default_landing = EXCLUDED.default_landing,
-      density = EXCLUDED.density,
-      scope = EXCLUDED.scope,
-      filters = EXCLUDED.filters,
-      widget_pins = EXCLUDED.widget_pins,
-      updated_at = NOW()
-     RETURNING user_id, default_landing, density, scope, filters, widget_pins, layout, updated_at`,
-    [userId, next.default_landing, next.density, JSON.stringify(next.scope), JSON.stringify(next.filters), JSON.stringify(next.widget_pins)]
-  );
-  return rowToPreference(res.rows[0] as PrefRow);
+  const hasLanding = patch.default_landing !== undefined;
+  const hasDensity = patch.density !== undefined;
+  const hasScope = patch.scope !== undefined;
+  const hasFilters = patch.filters !== undefined;
+  const hasPins = patch.widget_pins !== undefined;
+
+  const defaultLanding = hasLanding ? sanitizeLandingPath(patch.default_landing) : null;
+  const density = hasDensity ? normalizeDensity(patch.density) : null;
+  const scope = hasScope ? JSON.stringify(normalizeObject(patch.scope)) : null;
+  const filters = hasFilters ? JSON.stringify(normalizeObject(patch.filters)) : null;
+  const widgetPins = hasPins ? JSON.stringify(asStringList(Array.isArray(patch.widget_pins) ? patch.widget_pins : [])) : null;
+
+  try {
+    const res = await query(
+      `INSERT INTO workspace_user_preferences (user_id, default_landing, density, scope, filters, widget_pins, updated_at)
+       VALUES (
+         $1,
+         COALESCE($2, '/dashboard'),
+         COALESCE($3, $7),
+         COALESCE($4::jsonb, '{}'::jsonb),
+         COALESCE($5::jsonb, '{}'::jsonb),
+         COALESCE($6::jsonb, '[]'::jsonb),
+         NOW()
+       )
+       ON CONFLICT (user_id) DO UPDATE SET
+        default_landing = COALESCE($2, workspace_user_preferences.default_landing),
+        density = COALESCE($3, workspace_user_preferences.density),
+        scope = COALESCE($4::jsonb, workspace_user_preferences.scope),
+        filters = COALESCE($5::jsonb, workspace_user_preferences.filters),
+        widget_pins = COALESCE($6::jsonb, workspace_user_preferences.widget_pins),
+        updated_at = NOW()
+       RETURNING user_id, default_landing, density, scope, filters, widget_pins, layout, updated_at`,
+      [userId, defaultLanding, density, scope, filters, widgetPins, DEFAULT_DENSITY]
+    );
+    return rowToPreference(res.rows[0] as PrefRow);
+  } catch (error) {
+    if (isMissingTableError(error)) return rowToPreference(null);
+    throw error;
+  }
 }
 
 export async function getWorkspaceLayout(userId: number): Promise<WorkspaceLayout> {
-  const res = await query(
-    `SELECT user_id, default_landing, density, scope, filters, widget_pins, layout, updated_at
-     FROM workspace_user_preferences
-     WHERE user_id = $1
-     LIMIT 1`,
-    [userId]
-  );
-  const row = (res.rows[0] as PrefRow | undefined) ?? null;
-  return rowToLayout(row);
+  try {
+    const res = await query(
+      `SELECT user_id, default_landing, density, scope, filters, widget_pins, layout, updated_at
+       FROM workspace_user_preferences
+       WHERE user_id = $1
+       LIMIT 1`,
+      [userId]
+    );
+    const row = (res.rows[0] as PrefRow | undefined) ?? null;
+    return rowToLayout(row);
+  } catch (error) {
+    if (isMissingTableError(error)) return rowToLayout(null);
+    throw error;
+  }
 }
 
-export async function updateWorkspaceLayout(userId: number, layout: WorkspaceLayout["modules"], dashboard: WorkspaceLayout["dashboard"]) {
+export async function updateWorkspaceLayout(
+  userId: number,
+  layout: WorkspaceLayout["modules"],
+  dashboard: Partial<WorkspaceLayout["dashboard"]> | null | undefined,
+) {
+  const safeDashboard = dashboard && typeof dashboard === "object" && !Array.isArray(dashboard) ? dashboard : {};
   const mergedLayout = {
     modules: normalizeObject(layout),
     dashboard: {
-      widgets: asStringList(dashboard.widgets),
-      hidden_widgets: asStringList(dashboard.hidden_widgets),
+      widgets: asStringList(safeDashboard.widgets),
+      hidden_widgets: asStringList(safeDashboard.hidden_widgets),
     },
   };
-  const res = await query(
-    `INSERT INTO workspace_user_preferences (user_id, layout, updated_at)
-     VALUES ($1, $2::jsonb, NOW())
-     ON CONFLICT (user_id) DO UPDATE SET
-      layout = EXCLUDED.layout,
-      updated_at = NOW()
-     RETURNING user_id, default_landing, density, scope, filters, widget_pins, layout, updated_at`,
-    [userId, JSON.stringify(mergedLayout)]
-  );
-  return rowToLayout(res.rows[0] as PrefRow);
+  try {
+    const res = await query(
+      `INSERT INTO workspace_user_preferences (user_id, layout, updated_at)
+       VALUES ($1, $2::jsonb, NOW())
+       ON CONFLICT (user_id) DO UPDATE SET
+        layout = EXCLUDED.layout,
+        updated_at = NOW()
+       RETURNING user_id, default_landing, density, scope, filters, widget_pins, layout, updated_at`,
+      [userId, JSON.stringify(mergedLayout)]
+    );
+    return rowToLayout(res.rows[0] as PrefRow);
+  } catch (error) {
+    if (isMissingTableError(error)) {
+      return {
+        modules: mergedLayout.modules,
+        dashboard: mergedLayout.dashboard,
+        updated_at: null,
+      };
+    }
+    throw error;
+  }
 }
 
 export async function getWorkspaceDefaults(roleRaw: string): Promise<WorkspaceDefaults> {

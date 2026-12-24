@@ -11,7 +11,7 @@ export default function EmployeeWorkspaceBoundary({ children }: { children: Reac
   const pathname = usePathname();
   const router = useRouter();
   const { data: me, error } = useAuthSession();
-  const employee = me?.user?.role === "employee" || me?.user?.role === "recruiter";
+  const employee = me?.user?.role === "employee";
   React.useEffect(() => { if (employee && pathname === "/dashboard") router.replace("/hrms"); }, [employee, pathname, router]);
   if (!me) return <p className="p-4 text-sm">{error ? "Unable to load your access. Please sign in again." : "Loading your workspace…"}</p>;
   if (employee && pathname === "/dashboard") return <p className="p-4">Opening My HRMS…</p>;

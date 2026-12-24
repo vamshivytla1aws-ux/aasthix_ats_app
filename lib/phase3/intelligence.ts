@@ -1,6 +1,8 @@
 import { query } from "@/lib/db";
 import type { RiskInsight } from "@/lib/phase3/types";
 import { ATS_TIMEZONE } from "@/lib/timezones";
+import { jobAccessPredicate } from "@/lib/dataScope";
+import { applicationAccessPredicate, hasJobTeamTable } from "@/lib/applicationVisibility";
 
 const MODEL_VERSION = "heuristic-v1";
 
@@ -150,79 +152,169 @@ export async function recomputeJobRisks(limit = 500) {
   }
 }
 
-export async function getApplicationRisks(applicationId?: number): Promise<RiskInsight[]> {
-  const res = await query(
-    `SELECT application_id, risk_type, risk_score, confidence_band, reason_codes, model_version, generated_at
-     FROM application_risk_insights
-     ${applicationId ? "WHERE application_id = $1" : ""}
-     ORDER BY generated_at DESC
-     LIMIT 500`,
-    applicationId ? [applicationId] : []
-  );
-  return res.rows.map((row: any) => ({
-    entity_type: "application",
-    entity_id: Number(row.application_id),
-    risk_type: String(row.risk_type),
-    risk_score: Number(row.risk_score),
-    confidence_band: row.confidence_band,
-    reason_codes: Array.isArray(row.reason_codes) ? row.reason_codes : [],
-    model_version: String(row.model_version || MODEL_VERSION),
-    generated_at: row.generated_at ? new Date(row.generated_at).toISOString() : new Date().toISOString(),
-    verification: {
-      verified: true,
-      definition_used: "Application risk based on stage/interview signals and freshness (heuristic-v1)",
-      timezone_used: ATS_TIMEZONE,
-      sample_ids: [Number(row.application_id)].filter(Number.isFinite),
+export async function getApplicationRisks(applicationId?: number, viewerUserId?: number): Promise<RiskInsight[]> {
+  try {
+    const hasTeam = viewerUserId ? await hasJobTeamTable() : false;
+    const params: unknown[] = [];
+    const wheres: string[] = [];
+    if (applicationId) {
+      params.push(applicationId);
+      wheres.push(`ari.application_id = $${params.length}`);
+    }
+    if (viewerUserId) {
+      params.push(viewerUserId);
+      wheres.push(applicationAccessPredicate("a", `$${params.length}`, hasTeam));
+    }
+    const whereSql = wheres.length ? `WHERE ${wheres.join(" AND ")}` : "";
+    const joinSql = viewerUserId ? "JOIN applications a ON a.id = ari.application_id" : "";
+    const res = await query(
+      `SELECT ari.application_id, ari.risk_type, ari.risk_score, ari.confidence_band, ari.reason_codes, ari.model_version, ari.generated_at
+       FROM application_risk_insights ari
+       ${joinSql}
+       ${whereSql}
+       ORDER BY ari.risk_score DESC, ari.generated_at DESC
+       LIMIT 200`,
+      params
+    );
+    return res.rows.map((row: any) => ({
+      entity_type: "application",
+      entity_id: Number(row.application_id),
+      risk_type: String(row.risk_type),
+      risk_score: Number(row.risk_score),
+      confidence_band: row.confidence_band,
+      reason_codes: Array.isArray(row.reason_codes) ? row.reason_codes : [],
+      model_version: String(row.model_version || MODEL_VERSION),
       generated_at: row.generated_at ? new Date(row.generated_at).toISOString() : new Date().toISOString(),
-    },
-  }));
+      verification: {
+        verified: true,
+        definition_used: "Application risk based on stage/interview signals and freshness (heuristic-v1)",
+        timezone_used: ATS_TIMEZONE,
+        sample_ids: [Number(row.application_id)].filter(Number.isFinite),
+        generated_at: row.generated_at ? new Date(row.generated_at).toISOString() : new Date().toISOString(),
+      },
+    }));
+  } catch (error: unknown) {
+    if ((error as { code?: string })?.code === "42P01") return [];
+    throw error;
+  }
 }
 
-export async function getJobRisks(jobId?: number): Promise<RiskInsight[]> {
-  const res = await query(
-    `SELECT job_id, risk_type, risk_score, confidence_band, reason_codes, model_version, generated_at
-     FROM job_risk_insights
-     ${jobId ? "WHERE job_id = $1" : ""}
-     ORDER BY generated_at DESC
-     LIMIT 500`,
-    jobId ? [jobId] : []
-  );
-  return res.rows.map((row: any) => ({
-    entity_type: "job",
-    entity_id: Number(row.job_id),
-    risk_type: String(row.risk_type),
-    risk_score: Number(row.risk_score),
-    confidence_band: row.confidence_band,
-    reason_codes: Array.isArray(row.reason_codes) ? row.reason_codes : [],
-    model_version: String(row.model_version || MODEL_VERSION),
-    generated_at: row.generated_at ? new Date(row.generated_at).toISOString() : new Date().toISOString(),
-    verification: {
-      verified: true,
-      definition_used: "Job fill-delay risk based on volume/interview/selection/staleness signals (heuristic-v1)",
-      timezone_used: ATS_TIMEZONE,
-      sample_ids: [Number(row.job_id)].filter(Number.isFinite),
+export async function getJobRisks(jobId?: number, viewerUserId?: number): Promise<RiskInsight[]> {
+  try {
+    const params: unknown[] = [];
+    const wheres: string[] = [];
+    if (jobId) {
+      params.push(jobId);
+      wheres.push(`jri.job_id = $${params.length}`);
+    }
+    if (viewerUserId) {
+      params.push(viewerUserId);
+      wheres.push(jobAccessPredicate("j", `$${params.length}`));
+    }
+    const whereSql = wheres.length ? `WHERE ${wheres.join(" AND ")}` : "";
+    const joinSql = viewerUserId ? "JOIN jobs j ON j.id = jri.job_id" : "";
+    const res = await query(
+      `SELECT jri.job_id, jri.risk_type, jri.risk_score, jri.confidence_band, jri.reason_codes, jri.model_version, jri.generated_at
+       FROM job_risk_insights jri
+       ${joinSql}
+       ${whereSql}
+       ORDER BY jri.risk_score DESC, jri.generated_at DESC
+       LIMIT 200`,
+      params
+    );
+    return res.rows.map((row: any) => ({
+      entity_type: "job",
+      entity_id: Number(row.job_id),
+      risk_type: String(row.risk_type),
+      risk_score: Number(row.risk_score),
+      confidence_band: row.confidence_band,
+      reason_codes: Array.isArray(row.reason_codes) ? row.reason_codes : [],
+      model_version: String(row.model_version || MODEL_VERSION),
       generated_at: row.generated_at ? new Date(row.generated_at).toISOString() : new Date().toISOString(),
-    },
-  }));
+      verification: {
+        verified: true,
+        definition_used: "Job fill-delay risk based on volume/interview/selection/staleness signals (heuristic-v1)",
+        timezone_used: ATS_TIMEZONE,
+        sample_ids: [Number(row.job_id)].filter(Number.isFinite),
+        generated_at: row.generated_at ? new Date(row.generated_at).toISOString() : new Date().toISOString(),
+      },
+    }));
+  } catch (error: unknown) {
+    if ((error as { code?: string })?.code === "42P01") return [];
+    throw error;
+  }
 }
 
-export async function getIntelligenceSummary() {
-  const [appRisks, jobRisks] = await Promise.all([getApplicationRisks(), getJobRisks()]);
-  const topApplication = [...appRisks].sort((a, b) => b.risk_score - a.risk_score).slice(0, 10);
-  const topJob = [...jobRisks].sort((a, b) => b.risk_score - a.risk_score).slice(0, 10);
+export async function getIntelligenceSummary(opts?: { viewerUserId?: number; includeApplicationRisks?: boolean }) {
+  const viewerUserId = opts?.viewerUserId;
+  const includeApplicationRisks = opts?.includeApplicationRisks !== false;
+  const hasTeam = viewerUserId && includeApplicationRisks ? await hasJobTeamTable() : false;
+
+  let tableMissing = false;
+  const countAppRisks = async () => {
+    if (!includeApplicationRisks) return { total: 0, high: 0 };
+    try {
+      const params: unknown[] = viewerUserId ? [viewerUserId] : [];
+      const res = await query(
+        `SELECT
+           COUNT(DISTINCT ari.application_id)::int AS total,
+           COUNT(DISTINCT ari.application_id) FILTER (WHERE ari.risk_score >= 75)::int AS high
+         FROM application_risk_insights ari
+         ${viewerUserId ? `JOIN applications a ON a.id = ari.application_id WHERE ${applicationAccessPredicate("a", "$1", hasTeam)}` : ""}`,
+        params
+      );
+      return { total: Number(res.rows[0]?.total ?? 0), high: Number(res.rows[0]?.high ?? 0) };
+    } catch (error: unknown) {
+      if ((error as { code?: string })?.code === "42P01") {
+        tableMissing = true;
+        return { total: 0, high: 0 };
+      }
+      throw error;
+    }
+  };
+
+  const countJobRisks = async () => {
+    try {
+      const params: unknown[] = viewerUserId ? [viewerUserId] : [];
+      const res = await query(
+        `SELECT
+           COUNT(DISTINCT jri.job_id)::int AS total,
+           COUNT(DISTINCT jri.job_id) FILTER (WHERE jri.risk_score >= 75)::int AS high
+         FROM job_risk_insights jri
+         ${viewerUserId ? `JOIN jobs j ON j.id = jri.job_id WHERE ${jobAccessPredicate("j", "$1")}` : ""}`,
+        params
+      );
+      return { total: Number(res.rows[0]?.total ?? 0), high: Number(res.rows[0]?.high ?? 0) };
+    } catch (error: unknown) {
+      if ((error as { code?: string })?.code === "42P01") {
+        tableMissing = true;
+        return { total: 0, high: 0 };
+      }
+      throw error;
+    }
+  };
+
+  const [appRisks, jobRisks, appCounts, jobCounts] = await Promise.all([
+    includeApplicationRisks ? getApplicationRisks(undefined, viewerUserId) : Promise.resolve([]),
+    getJobRisks(undefined, viewerUserId),
+    countAppRisks(),
+    countJobRisks(),
+  ]);
+  const topApplication = appRisks.slice(0, 10);
+  const topJob = jobRisks.slice(0, 10);
   return {
     verification: {
-      verified: true,
-      definition_used: "Top risks are derived from latest persisted insights (application_risk_insights/job_risk_insights)",
+      verified: !tableMissing,
+      definition_used: "Distinct scoped entities with persisted risk insights (application_risk_insights/job_risk_insights)",
       timezone_used: ATS_TIMEZONE,
       sample_ids: topApplication.slice(0, 5).map((item) => item.entity_id),
       generated_at: new Date().toISOString(),
     },
     totals: {
-      application_risks: appRisks.length,
-      job_risks: jobRisks.length,
-      high_risk_applications: appRisks.filter((item) => item.risk_score >= 75).length,
-      high_risk_jobs: jobRisks.filter((item) => item.risk_score >= 75).length,
+      application_risks: appCounts.total,
+      job_risks: jobCounts.total,
+      high_risk_applications: appCounts.high,
+      high_risk_jobs: jobCounts.high,
     },
     top_application_risks: topApplication,
     top_job_risks: topJob,

@@ -19,7 +19,9 @@ function isStage(s: string) {
 }
 
 function canViewBoard(access: AuthAccess, permissionKey: string) {
-  return access.role === "admin" || access.permissions[permissionKey] !== false;
+  const role = String(access.role || "").toLowerCase();
+  if (role === "admin" || role === "workspace_owner" || role === "owner") return true;
+  return access.permissions[permissionKey] === true;
 }
 
 function isSelectedStage(stage: string | null | undefined) {
@@ -530,8 +532,11 @@ async function runAnalytics(access: AuthAccess, plan: HrAssistantPlan): Promise<
       params.push(filters.date_to);
       where.push(`a.created_at <= $${params.length}::timestamptz`);
     }
+    const reportTz = getHrAssistantReportingTimezone();
+    params.push(reportTz);
+    const tzParam = `$${params.length}`;
     const sql = `
-      SELECT date_trunc('week', a.created_at AT TIME ZONE 'UTC')::date AS week_start,
+      SELECT date_trunc('week', a.created_at AT TIME ZONE ${tzParam})::date AS week_start,
              COUNT(*)::int AS applications_count
       FROM applications a
       WHERE ${where.join(" AND ")}

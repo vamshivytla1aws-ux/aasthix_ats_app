@@ -13,8 +13,11 @@ import { buildCandidateEmailTemplate } from "@/lib/candidateEmailTemplate";
 import { syncInterviewMeeting } from "@/lib/services/googleCalendar";
 import { ATS_TIMEZONE_LABEL, formatInAtsTimezone } from "@/lib/timezones";
 import { recordStageTransition } from "@/lib/recruitmentIntelligence/stageHistory";
+import { getSlaSettings } from "@/lib/slaSettings";
+import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 const STAGES = ["Applied", "Screening", "Screening Failed", "Interview", "Selected", "Rejected"] as const;
 type Stage = (typeof STAGES)[number];
@@ -489,7 +492,11 @@ export async function GET(request: Request) {
 
     // Recruiters see all applications; can_edit reflects applicationAccessPredicate so UI locks others.
     if (agingParam === "1") {
-      where.push("a.stage NOT IN ('Selected', 'Rejected') AND a.updated_at < NOW() - INTERVAL '7 days'");
+      const sla = await getSlaSettings();
+      params.push(sla.stale_in_stage_days);
+      where.push(
+        `a.stage NOT IN ('Selected', 'Rejected', 'Screening Failed') AND LOWER(COALESCE(j.status, 'Open')) NOT IN ('closed', 'filled', 'on hold', 'draft') AND a.updated_at < NOW() - ($${params.length}::int * INTERVAL '1 day')`
+      );
     }
 
     if (q.length > 0) {
@@ -516,9 +523,9 @@ export async function GET(request: Request) {
     }
 
     if (jobIdParam.length > 0) {
-      const jobId = Number(jobIdParam);
-      if (!Number.isFinite(jobId) || jobId <= 0) {
-        return NextResponse.json({ error: "job_id must be a positive number" }, { status: 400 });
+      const jobId = parsePositiveInt(jobIdParam);
+      if (!jobId) {
+        return NextResponse.json({ error: "job_id must be a positive integer" }, { status: 400 });
       }
       params.push(jobId);
       where.push(`a.job_id = $${params.length}`);
@@ -535,10 +542,10 @@ export async function GET(request: Request) {
         where.push(`a.assigned_recruiter_user_id IS NULL`);
       } else {
         const mine = normalized === "me";
-        const uid = mine ? user.user_id : Number(assignedToParam);
-        if (!mine && (!Number.isFinite(uid) || uid <= 0)) {
+        const uid = mine ? user.user_id : parsePositiveInt(assignedToParam);
+        if (!mine && !uid) {
           return NextResponse.json(
-            { error: "assigned_to must be 'me', 'all', 'unassigned', or a numeric user id" },
+            { error: "assigned_to must be 'me', 'all', 'unassigned', or a positive integer user id" },
             { status: 400 }
           );
         }
@@ -574,7 +581,7 @@ export async function GET(request: Request) {
     }
 
     const hasTeam = await hasJobTeamTable();
-    const canManagePipeline = user.permissions["pipeline.manage"] !== false;
+    const canManagePipeline = user.permissions["pipeline.manage"] === true;
 
     const result = await fetchApplicationsRows({
       whereClause: `${whereSql} ${orderBySql}${paginationSql}`,
@@ -584,7 +591,9 @@ export async function GET(request: Request) {
       canManagePipeline,
     });
 
-    const response = NextResponse.json(result.rows);
+    const response = NextResponse.json(result.rows, {
+      headers: { "Cache-Control": "private, no-store" },
+    });
     if (totalCount !== null) {
       response.headers.set("X-Total-Count", String(totalCount));
     }

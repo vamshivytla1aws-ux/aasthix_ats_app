@@ -1,10 +1,25 @@
 import { query } from "@/lib/db";
 
+let jobTeamTableCache: { value: boolean; expiresAt: number } | null = null;
+const JOB_TEAM_TRUE_TTL_MS = 60_000;
+const JOB_TEAM_MISSING_TTL_MS = 15_000;
+
 export async function hasJobTeamTable(): Promise<boolean> {
+  const now = Date.now();
+  if (jobTeamTableCache && now < jobTeamTableCache.expiresAt) {
+    return jobTeamTableCache.value;
+  }
   try {
     await query(`SELECT 1 FROM job_team LIMIT 0`, []);
+    jobTeamTableCache = { value: true, expiresAt: now + JOB_TEAM_TRUE_TTL_MS };
     return true;
-  } catch {
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code;
+    if (code === "42P01") {
+      jobTeamTableCache = { value: false, expiresAt: now + JOB_TEAM_MISSING_TTL_MS };
+    } else {
+      console.error("hasJobTeamTable check failed", error);
+    }
     return false;
   }
 }

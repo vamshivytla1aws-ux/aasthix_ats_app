@@ -21,8 +21,9 @@ export async function PUT(request: Request) {
   try {
     const access = await getAuthAccess();
     if (!access) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    const body = await request.json().catch(() => ({}));
-    const preferences = await updateWorkspacePreferences(access.user_id, body ?? {});
+    const raw = await request.json().catch(() => null);
+    const body = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    const preferences = await updateWorkspacePreferences(access.user_id, body);
     return NextResponse.json({ preferences });
   } catch (error) {
     console.error("PUT /api/workspace/preferences", error);
