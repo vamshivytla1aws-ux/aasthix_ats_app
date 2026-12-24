@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { parseResumeBuffer, sanitizeParsedLocation } from "@/lib/resumeParser";
+import { validateResumeFile } from "@/lib/candidates/piiRedaction";
 
 export const runtime = "nodejs";
 
@@ -9,7 +10,6 @@ export async function POST(request: Request) {
   try {
     const auth = await requirePermission("candidates.manage");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
-    const user = auth.access;
 
     const form = await request.formData();
     const files = form.getAll("files").filter((x): x is File => x instanceof File);
@@ -21,6 +21,7 @@ export async function POST(request: Request) {
     }
 
     const rows: Array<{
+      row_index: number;
       row_id: string;
       file_name: string;
       parse_ok: boolean;
@@ -56,22 +57,44 @@ export async function POST(request: Request) {
     for (let i = 0; i < files.length; i += 1) {
       const file = files[i];
       const file_name = file.name || `resume-${i + 1}`;
-      const row_id = `${i + 1}-${file_name}`;
+      const row_id = `${i}-${file_name}`;
+      const check = validateResumeFile(file);
+      if (!check.ok) {
+        rows.push({
+          row_index: i,
+          row_id,
+          file_name,
+          parse_ok: false,
+          full_name: null,
+          email: null,
+          phone: null,
+          location: null,
+          linkedin_url: null,
+          skills: null,
+          resume_url: null,
+          confidence: { full_name: 0, email: 0, phone: 0, location: 0, linkedin_url: 0, skills: 0, overall: 0 },
+          duplicate_match: { by_email: false, by_phone: false, existing: [] },
+          parse_error: check.error,
+        });
+        continue;
+      }
+
       try {
         const parsed = await parseResumeBuffer(file_name, Buffer.from(await file.arrayBuffer()));
+        const phoneDigits = parsed.phone ? parsed.phone.replace(/\D/g, "") : "";
+        const normalizedPhone = phoneDigits.length >= 7 ? phoneDigits.slice(-10) : null;
+
+        // Org-wide duplicate detection so teammates spot existing profiles.
         const duplicateCandidates = await query(
           `
           SELECT id, full_name, email, phone
           FROM candidates
-          WHERE created_by_user_id = $1
-            AND (
-              ($2::text IS NOT NULL AND lower(email) = lower($2::text))
-              OR ($3::text IS NOT NULL AND phone = $3::text)
-            )
+          WHERE ($1::text IS NOT NULL AND lower(trim(email)) = lower(trim($1::text)))
+             OR ($2::text IS NOT NULL AND right(regexp_replace(COALESCE(phone, ''), '\\D', '', 'g'), 10) = $2::text)
           ORDER BY updated_at DESC NULLS LAST, id DESC
           LIMIT 5
           `,
-          [user.user_id, parsed.email ?? null, parsed.phone ?? null]
+          [parsed.email ?? null, normalizedPhone]
         );
         const existing = (duplicateCandidates.rows || []).map((r: any) => ({
           id: Number(r.id),
@@ -81,12 +104,19 @@ export async function POST(request: Request) {
         }));
         const byEmail =
           Boolean(parsed.email) &&
-          existing.some((x: { email: string | null }) => (x.email || "").toLowerCase() === (parsed.email || "").toLowerCase());
+          existing.some(
+            (x: { email: string | null }) =>
+              (x.email || "").trim().toLowerCase() === (parsed.email || "").trim().toLowerCase()
+          );
         const byPhone =
-          Boolean(parsed.phone) &&
-          existing.some((x: { phone: string | null }) => (x.phone || "") === (parsed.phone || ""));
+          Boolean(normalizedPhone) &&
+          existing.some(
+            (x: { phone: string | null }) =>
+              (x.phone || "").replace(/\D/g, "").slice(-10) === normalizedPhone
+          );
 
         rows.push({
+          row_index: i,
           row_id,
           file_name,
           parse_ok: true,
@@ -98,14 +128,11 @@ export async function POST(request: Request) {
           skills: parsed.skills,
           resume_url: parsed.resume_url,
           confidence: parsed.confidence,
-          duplicate_match: {
-            by_email: byEmail,
-            by_phone: byPhone,
-            existing,
-          },
+          duplicate_match: { by_email: byEmail, by_phone: byPhone, existing },
         });
       } catch (e: any) {
         rows.push({
+          row_index: i,
           row_id,
           file_name,
           parse_ok: false,
@@ -116,20 +143,8 @@ export async function POST(request: Request) {
           linkedin_url: null,
           skills: null,
           resume_url: null,
-          confidence: {
-            full_name: 0,
-            email: 0,
-            phone: 0,
-            location: 0,
-            linkedin_url: 0,
-            skills: 0,
-            overall: 0,
-          },
-          duplicate_match: {
-            by_email: false,
-            by_phone: false,
-            existing: [],
-          },
+          confidence: { full_name: 0, email: 0, phone: 0, location: 0, linkedin_url: 0, skills: 0, overall: 0 },
+          duplicate_match: { by_email: false, by_phone: false, existing: [] },
           parse_error: e?.message || "Failed to parse",
         });
       }

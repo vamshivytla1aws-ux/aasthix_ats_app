@@ -42,6 +42,7 @@ type CandidateProfile = {
   /** Latest application by updated_at — compare with pipeline row for same candidate */
   latest_application_id: number | null;
   onboarding_status?: string | null;
+  can_edit?: boolean;
   ai_resume_analysis?: any;
 };
 
@@ -171,6 +172,10 @@ export async function GET(
 
     sqlParams.push(auth.access.user_id);
     const userScopeParam = `$${sqlParams.length}`;
+    const canManageRole =
+      ["admin", "workspace_owner", "owner"].includes((auth.access.role || "").toLowerCase()) ||
+      auth.access.permissions["candidates.manage"] === true;
+    const canEditExpr = canManageRole ? candidateAccessPredicate("c", userScopeParam) : "FALSE";
 
     const candidateRes = await query(
       `
@@ -192,6 +197,7 @@ export async function GET(
         c.experience_summary,
         c.ai_resume_analysis,
         COALESCE(c.source, 'UI') AS source,
+        ${canEditExpr} AS can_edit,
         CASE
           WHEN EXISTS (
             SELECT 1
@@ -242,7 +248,6 @@ export async function GET(
         WHERE jr.job_id = latest.job_id
       ) jrc ON true
       WHERE c.id = $1
-        AND ${candidateAccessPredicate("c", userScopeParam)}
       LIMIT 1
       `,
       sqlParams
@@ -252,6 +257,7 @@ export async function GET(
     if (!candidate) {
       return NextResponse.json({ error: "Candidate not found" }, { status: 404 });
     }
+    candidate.can_edit = canManageRole ? Boolean(candidate.can_edit) : false;
 
     candidate.interview_round_total = Number(candidate.interview_round_total ?? 0);
     if (candidate.current_interview_round_order != null) {
@@ -548,8 +554,80 @@ export async function GET(
       }
     }
 
+    let applications: Array<{
+      id: number;
+      job_id: number;
+      job_title: string | null;
+      job_company: string | null;
+      stage: string;
+      updated_at: string;
+      interview_datetime: string | null;
+      interview_substatus: string | null;
+      current_interview_round_order: number | null;
+      current_interview_round_label: string | null;
+      interview_round_total: number;
+      meet_link: string | null;
+      calendar_sync_status: string | null;
+      assigned_recruiter_user_id: number | null;
+      assigned_recruiter_name: string | null;
+    }> = [];
+    try {
+      const appsRes = await query(
+        `
+        SELECT
+          a.id,
+          a.job_id,
+          j.title AS job_title,
+          j.company AS job_company,
+          a.stage,
+          a.updated_at,
+          a.interview_datetime,
+          a.interview_substatus,
+          a.current_interview_round_order,
+          jir.round_label AS current_interview_round_label,
+          COALESCE(jrc.round_count, 0) AS interview_round_total,
+          a.meet_link,
+          a.calendar_sync_status,
+          a.assigned_recruiter_user_id,
+          ru.full_name AS assigned_recruiter_name
+        FROM applications a
+        LEFT JOIN jobs j ON j.id = a.job_id
+        LEFT JOIN users ru ON ru.id = a.assigned_recruiter_user_id
+        LEFT JOIN job_interview_rounds jir ON jir.id = a.current_interview_round_id
+        LEFT JOIN LATERAL (
+          SELECT COUNT(*)::int AS round_count
+          FROM job_interview_rounds jr
+          WHERE jr.job_id = a.job_id
+        ) jrc ON true
+        WHERE a.candidate_id = $1
+        ORDER BY a.updated_at DESC NULLS LAST, a.id DESC
+        `,
+        [candidateId]
+      );
+      applications = appsRes.rows.map((row: any) => ({
+        id: Number(row.id),
+        job_id: Number(row.job_id),
+        job_title: row.job_title ? String(row.job_title) : null,
+        job_company: row.job_company ? String(row.job_company) : null,
+        stage: String(row.stage || "Applied"),
+        updated_at: String(row.updated_at || ""),
+        interview_datetime: row.interview_datetime ? String(row.interview_datetime) : null,
+        interview_substatus: row.interview_substatus ? String(row.interview_substatus) : null,
+        current_interview_round_order: row.current_interview_round_order != null ? Number(row.current_interview_round_order) : null,
+        current_interview_round_label: row.current_interview_round_label ? String(row.current_interview_round_label) : null,
+        interview_round_total: Number(row.interview_round_total ?? 0),
+        meet_link: row.meet_link ? String(row.meet_link) : null,
+        calendar_sync_status: row.calendar_sync_status ? String(row.calendar_sync_status) : null,
+        assigned_recruiter_user_id: row.assigned_recruiter_user_id != null ? Number(row.assigned_recruiter_user_id) : null,
+        assigned_recruiter_name: row.assigned_recruiter_name ? String(row.assigned_recruiter_name) : null,
+      }));
+    } catch {
+      applications = [];
+    }
+
     return NextResponse.json({
       candidate,
+      applications,
       timeline: (timelineRes.rows.length > 0 ? timelineRes.rows : fallbackTimelineRes.rows) as TimelineItem[],
       notes: notesRes.rows as NoteItem[],
       onboarding_packets: onboardingPackets,

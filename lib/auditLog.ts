@@ -17,7 +17,9 @@ export type AuditAction =
   | "admin.password_reset"
   | "application.assigned"
   | "application.bulk_assigned"
-  | "application.deleted";
+  | "application.bulk_created"
+  | "application.deleted"
+  | "candidate.deleted";
 
 export async function writeAuditLog(params: {
   actorUserId: number | null;

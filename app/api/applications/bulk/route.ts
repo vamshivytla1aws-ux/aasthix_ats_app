@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { isActiveAssignableUser } from "@/lib/applicationVisibility";
+import { notifyApplicationsAssigned } from "@/lib/applicationLifecycle";
+import { writeAuditLog } from "@/lib/auditLog";
+import { recordStageTransition } from "@/lib/recruitmentIntelligence/stageHistory";
+import { jobAccessPredicate } from "@/lib/dataScope";
 
 export const runtime = "nodejs";
 
@@ -14,7 +19,11 @@ export async function POST(request: Request) {
     const user = auth.access;
 
     const body = await request.json();
-    const { candidate_ids, job_id } = body as { candidate_ids?: unknown; job_id?: unknown };
+    const { candidate_ids, job_id, assigned_recruiter_user_id } = body as {
+      candidate_ids?: unknown;
+      job_id?: unknown;
+      assigned_recruiter_user_id?: unknown;
+    };
 
     const jid = typeof job_id === "number" ? job_id : Number(job_id);
     if (!Number.isFinite(jid) || jid <= 0) {
@@ -30,12 +39,25 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Too many candidates (max 200)" }, { status: 400 });
     }
 
+    const ownerId =
+      assigned_recruiter_user_id === null
+        ? null
+        : assigned_recruiter_user_id !== undefined && Number.isFinite(Number(assigned_recruiter_user_id))
+          ? Number(assigned_recruiter_user_id)
+          : user.user_id;
+    if (ownerId !== null) {
+      const validOwner = await isActiveAssignableUser(ownerId);
+      if (!validOwner) {
+        return NextResponse.json({ error: "assigned_recruiter_user_id must be an active user" }, { status: 400 });
+      }
+    }
+
     const jobCheck = await query(
-      `SELECT id FROM jobs WHERE id = $1 LIMIT 1`,
-      [jid]
+      `SELECT j.id FROM jobs j WHERE j.id = $1 AND ${jobAccessPredicate("j", "$2")} LIMIT 1`,
+      [jid, user.user_id]
     );
     if (jobCheck.rowCount === 0) {
-      return NextResponse.json({ error: "Job not found" }, { status: 404 });
+      return NextResponse.json({ error: "Job not found or access denied" }, { status: 404 });
     }
 
     const result = await query(
@@ -47,24 +69,60 @@ export async function POST(request: Request) {
         status,
         updated_at,
         created_by_user_id,
+        assigned_recruiter_user_id,
         source,
         current_interview_round_id,
         current_interview_round_order,
         interview_round_status
       )
-      SELECT u.cid, $1, 'Applied', 'Applied', NOW(), $2, 'bulk', NULL, NULL, 'not_started'
-      FROM unnest($3::bigint[]) AS u(cid)
+      SELECT c.id, $1, 'Applied', 'Applied', NOW(), $2, $4, 'bulk', NULL, NULL, 'not_started'
+      FROM candidates c
+      WHERE c.id = ANY($3::bigint[])
       ON CONFLICT (candidate_id, job_id) DO NOTHING
       RETURNING id, candidate_id
       `,
-      [jid, user.user_id, ids]
+      [jid, user.user_id, ids, ownerId]
     );
+
+    const createdRows = result.rows as Array<{ id: number; candidate_id: number }>;
+    const createdIds = createdRows.map((r) => Number(r.id));
+
+    for (const appId of createdIds) {
+      await recordStageTransition({
+        applicationId: appId,
+        fromStage: null,
+        toStage: "Applied",
+        changedByUserId: Number(user.user_id),
+        source: "applications_bulk",
+      });
+    }
+
+    if (createdIds.length > 0) {
+      await writeAuditLog({
+        actorUserId: Number(user.user_id),
+        action: "application.bulk_created",
+        metadata: {
+          job_id: jid,
+          application_ids: createdIds,
+          owner_id: ownerId,
+          skipped_count: ids.length - createdIds.length,
+        },
+      });
+      if (ownerId !== null) {
+        await notifyApplicationsAssigned({
+          applicationIds: createdIds,
+          assigneeUserId: ownerId,
+          actorUserId: Number(user.user_id),
+        });
+      }
+    }
 
     return NextResponse.json({
       ok: true,
       job_id: jid,
-      created_or_touched: result.rows.length,
-      rows: result.rows,
+      created_or_touched: createdRows.length,
+      skipped_existing: Math.max(0, ids.length - createdRows.length),
+      rows: createdRows,
     });
   } catch (error) {
     console.error("applications/bulk POST", error);

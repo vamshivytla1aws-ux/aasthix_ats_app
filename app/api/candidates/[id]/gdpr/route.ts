@@ -4,9 +4,24 @@ import { requirePermission } from "@/lib/rbac";
 import { writeAuditLog } from "@/lib/auditLog";
 import { candidateAccessPredicate } from "@/lib/dataScope";
 import { parsePositiveInt } from "@/lib/security";
+import { parseInterviewAttendeeEmails } from "@/lib/applicationLifecycle";
+import { syncInterviewMeeting } from "@/lib/services/googleCalendar";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+function isMissingTable(error: unknown): boolean {
+  return (error as { code?: string } | null)?.code === "42P01";
+}
+
+async function optionalTableQuery(sql: string, params: unknown[]) {
+  try {
+    return await query(sql, params);
+  } catch (error) {
+    if (isMissingTable(error)) return { rows: [], rowCount: 0 };
+    throw error;
+  }
+}
 
 /**
  * GDPR-style data export (JSON) and erasure for a candidate record.
@@ -42,22 +57,35 @@ export async function GET(_request: Request, { params }: { params: { id: string 
         `,
         [candidateId]
       ),
-      query(
+      optionalTableQuery(
         `SELECT id, note, created_at FROM candidate_notes WHERE candidate_id = $1 ORDER BY id`,
         [candidateId]
-      ).catch(() => ({ rows: [] })),
-      query(
-        `SELECT id, action, details, created_at FROM candidate_activity WHERE candidate_id = $1 ORDER BY id`,
+      ),
+      optionalTableQuery(
+        `SELECT id, type, description, created_at FROM candidate_activity WHERE candidate_id = $1 ORDER BY id`,
         [candidateId]
-      ).catch(() => ({ rows: [] })),
-      query(
+      ),
+      optionalTableQuery(
         `SELECT id, application_id, status, score, submitted_at, created_at FROM screening_tests WHERE candidate_id = $1 ORDER BY id`,
         [candidateId]
-      ).catch(() => ({ rows: [] })),
-      query(
-        `SELECT id, application_id, reason_label, notes, created_at FROM disposition_events WHERE candidate_id = $1 ORDER BY id`,
+      ),
+      optionalTableQuery(
+        `
+        SELECT
+          de.id,
+          de.entity_id AS application_id,
+          dr.label AS reason_label,
+          de.notes,
+          de.created_at
+        FROM disposition_events de
+        JOIN disposition_reasons dr ON dr.id = de.disposition_reason_id
+        JOIN applications a ON a.id = de.entity_id
+        WHERE de.entity_type = 'application'
+          AND a.candidate_id = $1
+        ORDER BY de.id
+        `,
         [candidateId]
-      ).catch(() => ({ rows: [] })),
+      ),
     ]);
 
     const payload = {
@@ -78,8 +106,8 @@ export async function GET(_request: Request, { params }: { params: { id: string 
         `,
         [candidateId, user.user_id, JSON.stringify({ format: "json" })]
       );
-    } catch {
-      /* table may not exist pre-migration */
+    } catch (e) {
+      if (!isMissingTable(e)) throw e;
     }
 
     await writeAuditLog({
@@ -122,16 +150,55 @@ export async function POST(request: Request, { params }: { params: { id: string 
       return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
 
+    let linkedMeetings: Array<{
+      id: number;
+      interview_datetime: string | null;
+      interview_attendee_emails: unknown;
+      external_calendar_event_id: string | null;
+      meet_link: string | null;
+      candidate_full_name: string | null;
+      candidate_email: string | null;
+      job_title: string | null;
+    }> = [];
+    try {
+      const meetRes = await query(
+        `
+        SELECT
+          a.id,
+          a.interview_datetime,
+          a.interview_attendee_emails,
+          a.external_calendar_event_id,
+          a.meet_link,
+          c.full_name AS candidate_full_name,
+          c.email AS candidate_email,
+          j.title AS job_title
+        FROM applications a
+        LEFT JOIN candidates c ON c.id = a.candidate_id
+        LEFT JOIN jobs j ON j.id = a.job_id
+        WHERE a.candidate_id = $1
+          AND a.external_calendar_event_id IS NOT NULL
+        `,
+        [candidateId]
+      );
+      linkedMeetings = meetRes.rows as typeof linkedMeetings;
+    } catch {
+      linkedMeetings = [];
+    }
+
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      await client
-        .query(
+      await client.query("SAVEPOINT sp_gdpr_log");
+      try {
+        await client.query(
           `INSERT INTO gdpr_candidate_requests (candidate_id, requested_by_user_id, kind, status, metadata)
            VALUES ($1, $2, 'erase', 'completed', '{}'::jsonb)`,
           [candidateId, user.user_id]
-        )
-        .catch(() => {});
+        );
+        await client.query("RELEASE SAVEPOINT sp_gdpr_log");
+      } catch {
+        await client.query("ROLLBACK TO SAVEPOINT sp_gdpr_log");
+      }
       await client.query(`DELETE FROM applications WHERE candidate_id = $1`, [candidateId]);
       const del = await client.query(`DELETE FROM candidates WHERE id = $1 RETURNING id`, [candidateId]);
       if (del.rowCount === 0) {
@@ -146,13 +213,38 @@ export async function POST(request: Request, { params }: { params: { id: string 
       client.release();
     }
 
+    let cancelledEvents = 0;
+    for (const meeting of linkedMeetings) {
+      if (!meeting.external_calendar_event_id) continue;
+      try {
+        const res = await syncInterviewMeeting({
+          action: "cancel",
+          applicationId: Number(meeting.id),
+          title: meeting.job_title || "Interview",
+          candidateName: meeting.candidate_full_name || "Candidate",
+          candidateEmail: meeting.candidate_email || null,
+          interviewDatetime: meeting.interview_datetime,
+          internalAttendeeEmails: parseInterviewAttendeeEmails(meeting.interview_attendee_emails),
+          existingEventId: meeting.external_calendar_event_id,
+          existingMeetLink: meeting.meet_link,
+        });
+        if (res.status === "calendar_event_cancelled") cancelledEvents += 1;
+      } catch (err) {
+        console.error("gdpr POST cancel calendar event failed", err);
+      }
+    }
+
     await writeAuditLog({
       actorUserId: user.user_id,
       action: "candidates.gdpr.erase",
-      metadata: { candidate_id: candidateId },
+      metadata: { candidate_id: candidateId, cancelled_calendar_events: cancelledEvents },
     });
 
-    return NextResponse.json({ ok: true, erased_candidate_id: candidateId });
+    return NextResponse.json({
+      ok: true,
+      erased_candidate_id: candidateId,
+      cancelled_calendar_events: cancelledEvents,
+    });
   } catch (e) {
     console.error("gdpr POST", e);
     return NextResponse.json({ error: "Erasure failed" }, { status: 500 });

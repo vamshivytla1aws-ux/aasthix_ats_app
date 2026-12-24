@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { candidateAccessPredicate } from "@/lib/dataScope";
 
 export const runtime = "nodejs";
 
@@ -34,32 +35,18 @@ export async function POST(request: Request) {
     if (ids.length > 200) return NextResponse.json({ error: "Too many candidates" }, { status: 400 });
     if (tags.length === 0) return NextResponse.json({ error: "add_tags required" }, { status: 400 });
 
-    const isAdmin = user.role === "admin";
-
-    const upd = isAdmin
-      ? await query(
-          `
-          UPDATE candidates c
-          SET domain_tags = ARRAY(
-            SELECT DISTINCT unnest(COALESCE(c.domain_tags, ARRAY[]::text[]) || $1::text[])
-          ),
-          updated_at = NOW()
-          WHERE c.id = ANY($2::bigint[])
-          `,
-          [tags, ids]
-        )
-      : await query(
-          `
-          UPDATE candidates c
-          SET domain_tags = ARRAY(
-            SELECT DISTINCT unnest(COALESCE(c.domain_tags, ARRAY[]::text[]) || $1::text[])
-          ),
-          updated_at = NOW()
-          WHERE c.id = ANY($3::bigint[])
-            AND c.created_by_user_id = $2
-          `,
-          [tags, user.user_id, ids]
-        );
+    const upd = await query(
+      `
+      UPDATE candidates c
+      SET domain_tags = ARRAY(
+        SELECT DISTINCT unnest(COALESCE(c.domain_tags, ARRAY[]::text[]) || $1::text[])
+      ),
+      updated_at = NOW()
+      WHERE c.id = ANY($2::bigint[])
+        AND ${candidateAccessPredicate("c", "$3")}
+      `,
+      [tags, ids, user.user_id]
+    );
 
     return NextResponse.json({ ok: true, updated: upd.rowCount ?? 0 });
   } catch (e: any) {

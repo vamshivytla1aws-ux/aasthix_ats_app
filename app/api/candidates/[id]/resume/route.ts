@@ -7,6 +7,7 @@ import { refreshResumeEmbeddingForCandidate } from "@/lib/candidates/refreshResu
 import { persistCandidateDerivedProfile } from "@/lib/candidateDerivedProfileDb";
 import { candidateAccessPredicate } from "@/lib/dataScope";
 import { parsePositiveInt } from "@/lib/security";
+import { validateResumeFile } from "@/lib/candidates/piiRedaction";
 
 export const runtime = "nodejs";
 
@@ -31,6 +32,10 @@ export async function POST(request: Request, { params }: { params: { id: string 
     const file = form.get("resume_file");
     if (!(file instanceof File)) {
       return NextResponse.json({ error: "resume_file is required" }, { status: 400 });
+    }
+    const validation = validateResumeFile(file);
+    if (!validation.ok) {
+      return NextResponse.json({ error: validation.error }, { status: 400 });
     }
 
     const bytes = Buffer.from(await file.arrayBuffer());
