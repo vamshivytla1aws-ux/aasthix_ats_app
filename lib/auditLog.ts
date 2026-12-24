@@ -36,7 +36,10 @@ export type AuditAction =
   | "client.placement_fee.deleted"
   | "client.portal_invite.created"
   | "client.portal_invite.revoked"
-  | "client.renewal_alerts.run";
+  | "client.renewal_alerts.run"
+  | "sticky_note.created"
+  | "sticky_note.deleted"
+  | "candidate_note.created";
 
 export async function writeAuditLog(params: {
   actorUserId: number | null;

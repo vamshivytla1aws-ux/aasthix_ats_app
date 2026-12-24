@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { writeAuditLog } from "@/lib/auditLog";
 import { patchStickyNoteSchema } from "@/lib/pipelineStickyNotes/validation";
 import { parsePositiveInt } from "@/lib/security";
 
@@ -8,8 +9,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 type NoteRow = {
-  id: number;
-  author_user_id: number;
+  id: number | string;
+  author_user_id: number | string;
   visibility: string;
 };
 
@@ -21,15 +22,15 @@ async function loadNote(noteId: number): Promise<NoteRow | null> {
   return (r.rows[0] as NoteRow | undefined) ?? null;
 }
 
-function canMutateNote(user: { user_id: number; role: string }, note: NoteRow): boolean {
-  if (note.author_user_id === user.user_id) return true;
-  const role = String(user.role || "").toLowerCase();
-  return role === "admin" || role === "workspace_owner";
+function isElevatedNoteAdmin(role: string): boolean {
+  const normalized = String(role || "").trim().toLowerCase();
+  return normalized === "admin" || normalized === "workspace_owner" || normalized === "owner";
 }
 
-function isElevatedNoteAdmin(role: string): boolean {
-  const normalized = String(role || "").toLowerCase();
-  return normalized === "admin" || normalized === "workspace_owner";
+function canMutateNote(user: { user_id: number; role: string }, note: NoteRow): boolean {
+  if (Number(note.author_user_id) === Number(user.user_id)) return true;
+  if (note.visibility === "private") return false;
+  return isElevatedNoteAdmin(user.role);
 }
 
 export async function PATCH(request: Request, context: { params: { noteId: string } }) {
@@ -48,7 +49,7 @@ export async function PATCH(request: Request, context: { params: { noteId: strin
       return NextResponse.json({ error: "Note not found" }, { status: 404 });
     }
 
-    if (note.visibility === "private" && note.author_user_id !== user.user_id) {
+    if (note.visibility === "private" && Number(note.author_user_id) !== Number(user.user_id)) {
       return NextResponse.json({ error: "Note not found" }, { status: 404 });
     }
 
@@ -56,7 +57,10 @@ export async function PATCH(request: Request, context: { params: { noteId: strin
       return NextResponse.json({ error: "Only the note author or an admin can edit this note." }, { status: 403 });
     }
 
-    const raw = await request.json().catch(() => ({}));
+    const raw = await request.json().catch(() => null);
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+      return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+    }
     const parsed = patchStickyNoteSchema.safeParse(raw);
     if (!parsed.success) {
       return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
@@ -134,10 +138,21 @@ export async function PATCH(request: Request, context: { params: { noteId: strin
       return NextResponse.json({ error: "Note not found" }, { status: 404 });
     }
 
-    const nameRes = await query(`SELECT full_name FROM users WHERE id = $1`, [row.author_user_id]);
-    const author_name = (nameRes.rows[0] as { full_name?: string } | undefined)?.full_name ?? "";
+    const nameRes = await query(
+      `SELECT COALESCE(NULLIF(TRIM(full_name), ''), email) AS author_name FROM users WHERE id = $1`,
+      [row.author_user_id]
+    );
+    const author_name = (nameRes.rows[0] as { author_name?: string } | undefined)?.author_name ?? "Unknown";
 
-    return NextResponse.json({ note: { ...row, author_name } });
+    return NextResponse.json({
+      note: {
+        ...row,
+        id: Number(row.id),
+        author_user_id: Number(row.author_user_id),
+        author_name,
+        can_edit: true,
+      },
+    });
   } catch (e) {
     console.error("PATCH /api/pipeline/sticky-notes/[noteId]", e);
     return NextResponse.json({ error: "Failed to update note" }, { status: 500 });
@@ -160,7 +175,7 @@ export async function DELETE(_request: Request, context: { params: { noteId: str
       return NextResponse.json({ error: "Note not found" }, { status: 404 });
     }
 
-    if (note.visibility === "private" && note.author_user_id !== user.user_id) {
+    if (note.visibility === "private" && Number(note.author_user_id) !== Number(user.user_id)) {
       return NextResponse.json({ error: "Note not found" }, { status: 404 });
     }
 
@@ -173,12 +188,22 @@ export async function DELETE(_request: Request, context: { params: { noteId: str
       `DELETE FROM pipeline_board_sticky_notes
        WHERE id = $1
          AND (author_user_id = $2 OR ($3::boolean AND visibility <> 'private'))
-       RETURNING id`,
+       RETURNING id, author_user_id, visibility`,
       [noteId, user.user_id, isAdmin]
     );
     if (del.rowCount === 0) {
       return NextResponse.json({ error: "Note not found" }, { status: 404 });
     }
+
+    await writeAuditLog({
+      actorUserId: user.user_id,
+      action: "sticky_note.deleted",
+      metadata: {
+        note_id: noteId,
+        author_user_id: Number(note.author_user_id),
+        visibility: note.visibility,
+      },
+    });
 
     return NextResponse.json({ ok: true, id: noteId });
   } catch (e) {

@@ -1,22 +1,31 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { writeAuditLog } from "@/lib/auditLog";
 import { createStickyNoteSchema } from "@/lib/pipelineStickyNotes/validation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+function isElevatedNoteAdmin(role: string): boolean {
+  const normalized = String(role || "").trim().toLowerCase();
+  return normalized === "admin" || normalized === "workspace_owner" || normalized === "owner";
+}
+
 export async function GET() {
   try {
     const auth = await requirePermission("pipeline.view");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+    const user = auth.access;
+    const isAdmin = isElevatedNoteAdmin(user.role);
+    const canManage = isAdmin || user.permissions?.["pipeline.manage"] === true;
 
     const res = await query(
       `
       SELECT
         n.id,
         n.author_user_id,
-        u.full_name AS author_name,
+        COALESCE(NULLIF(TRIM(u.full_name), ''), u.email) AS author_name,
         n.content,
         n.color,
         n.pos_x,
@@ -40,10 +49,22 @@ export async function GET() {
         n.is_pinned DESC,
         n.updated_at DESC
       `,
-      [auth.access.user_id]
+      [user.user_id]
     );
 
-    return NextResponse.json({ notes: res.rows });
+    const notes = (res.rows as Array<Record<string, unknown>>).map((row) => {
+      const isAuthor = Number(row.author_user_id) === Number(user.user_id);
+      const isPrivate = row.visibility === "private";
+      return {
+        ...row,
+        id: Number(row.id),
+        author_user_id: Number(row.author_user_id),
+        author_name: String(row.author_name || "Unknown"),
+        can_edit: canManage && (isAuthor || (isAdmin && !isPrivate)),
+      };
+    });
+
+    return NextResponse.json({ notes }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (e) {
     console.error("GET /api/pipeline/sticky-notes", e);
     return NextResponse.json({ error: "Failed to load sticky notes" }, { status: 500 });
@@ -56,7 +77,10 @@ export async function POST(request: Request) {
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
     const user = auth.access;
 
-    const raw = await request.json().catch(() => ({}));
+    const raw = await request.json().catch(() => null);
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+      return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+    }
     const parsed = createStickyNoteSchema.safeParse(raw);
     if (!parsed.success) {
       return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
@@ -105,15 +129,34 @@ export async function POST(request: Request) {
     );
 
     const row = ins.rows[0] as Record<string, unknown>;
-    const nameRes = await query(`SELECT full_name FROM users WHERE id = $1`, [user.user_id]);
-    const author_name = (nameRes.rows[0] as { full_name?: string } | undefined)?.full_name ?? "";
+    const nameRes = await query(
+      `SELECT COALESCE(NULLIF(TRIM(full_name), ''), email) AS author_name FROM users WHERE id = $1`,
+      [user.user_id]
+    );
+    const author_name = (nameRes.rows[0] as { author_name?: string } | undefined)?.author_name ?? "Unknown";
 
-    return NextResponse.json({
-      note: {
-        ...row,
-        author_name,
+    await writeAuditLog({
+      actorUserId: user.user_id,
+      action: "sticky_note.created",
+      metadata: {
+        note_id: Number(row.id),
+        board_column: d.board_column,
+        visibility: d.visibility,
       },
     });
+
+    return NextResponse.json(
+      {
+        note: {
+          ...row,
+          id: Number(row.id),
+          author_user_id: Number(row.author_user_id),
+          author_name,
+          can_edit: true,
+        },
+      },
+      { status: 201 }
+    );
   } catch (e) {
     console.error("POST /api/pipeline/sticky-notes", e);
     return NextResponse.json({ error: "Failed to create sticky note" }, { status: 500 });
