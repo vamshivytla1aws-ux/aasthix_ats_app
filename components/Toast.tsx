@@ -11,6 +11,8 @@ export default function Toast({
   autoHideMs = 2500,
   requestId,
   detail,
+  actionLabel,
+  onAction,
 }: {
   message: string;
   variant?: ToastTone;
@@ -19,6 +21,8 @@ export default function Toast({
   /** Shown in monospace for support correlation (from ApiError.requestId). */
   requestId?: string;
   detail?: string;
+  actionLabel?: string;
+  onAction?: () => void;
 }) {
   useEffect(() => {
     const t = window.setTimeout(onClose, autoHideMs);
@@ -49,6 +53,17 @@ export default function Toast({
           </button>
         </div>
         {detail ? <div className="mt-1 text-xs opacity-90">{detail}</div> : null}
+        {actionLabel && onAction ? (
+          <div className="mt-2">
+            <button
+              type="button"
+              onClick={onAction}
+              className="rounded-lg border border-current/30 bg-white px-2.5 py-1 text-xs font-semibold transition hover:bg-slate-50"
+            >
+              {actionLabel}
+            </button>
+          </div>
+        ) : null}
         {requestId ? (
           <div className="mt-1.5 border-t border-current/10 pt-1.5 text-[10px] font-mono opacity-80" title="Reference for support">
             Ref: {requestId}

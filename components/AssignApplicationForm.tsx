@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { Briefcase, Loader2, RefreshCw, UserRound } from "lucide-react";
-import { apiFetchJson } from "@/lib/apiClient";
+import Link from "next/link";
+import { AlertTriangle, Briefcase, Loader2, RefreshCw, UserRound } from "lucide-react";
+import { apiFetchJson, ApiError } from "@/lib/apiClient";
 import Toast from "@/components/Toast";
 import SearchableSelect from "@/components/ui/SearchableSelect";
 
@@ -46,6 +47,11 @@ export default function AssignApplicationForm({
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState<{ message: string; variant: "success" | "error" } | null>(null);
+  const [duplicateInfo, setDuplicateInfo] = useState<{
+    message: string;
+    applicationId: number | null;
+    stage: string | null;
+  } | null>(null);
   const [recruiters, setRecruiters] = useState<Array<{ id: number; full_name: string }>>([]);
 
   const canSubmit = useMemo(() => candidateId.length > 0 && jobId.length > 0, [candidateId, jobId]);
@@ -67,7 +73,19 @@ export default function AssignApplicationForm({
         setRecruiters([]);
       }
     } catch (err: any) {
-      setToast({ message: err.message || "Something went wrong", variant: "error" });
+      if (err instanceof ApiError && err.status === 409) {
+        const payload = err.payload as
+          | { application_id?: number | null; stage?: string | null; code?: string; error?: string }
+          | null
+          | undefined;
+        setDuplicateInfo({
+          message: err.message || "Candidate is already added to this job.",
+          applicationId: payload?.application_id != null ? Number(payload.application_id) : null,
+          stage: payload?.stage ?? null,
+        });
+      } else {
+        setToast({ message: err.message || "Something went wrong", variant: "error" });
+      }
     } finally {
       setLoading(false);
     }
@@ -92,6 +110,7 @@ export default function AssignApplicationForm({
     if (!canSubmit) return;
     setSubmitting(true);
     setToast(null);
+    setDuplicateInfo(null);
     try {
       const payload: Record<string, unknown> = {
         candidate_id: Number(candidateId),
@@ -122,7 +141,19 @@ export default function AssignApplicationForm({
       setOwnerChoice("");
       onAssigned();
     } catch (err: any) {
-      setToast({ message: err.message || "Something went wrong", variant: "error" });
+      if (err instanceof ApiError && err.status === 409) {
+        const payload = err.payload as
+          | { application_id?: number | null; stage?: string | null; code?: string; error?: string }
+          | null
+          | undefined;
+        setDuplicateInfo({
+          message: err.message || "Candidate is already added to this job.",
+          applicationId: payload?.application_id != null ? Number(payload.application_id) : null,
+          stage: payload?.stage ?? null,
+        });
+      } else {
+        setToast({ message: err.message || "Something went wrong", variant: "error" });
+      }
     } finally {
       setSubmitting(false);
     }
@@ -131,6 +162,30 @@ export default function AssignApplicationForm({
   return (
     <div className="relative">
       {toast && <Toast message={toast.message} variant={toast.variant} onClose={() => setToast(null)} />}
+      {duplicateInfo ? (
+        <div
+          role="alert"
+          className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden />
+            <div>
+              <div className="font-semibold">{duplicateInfo.message}</div>
+              <div className="mt-0.5 text-xs text-amber-800">
+                Existing stage was preserved — open the card to update it.
+              </div>
+            </div>
+          </div>
+          {duplicateInfo.applicationId ? (
+            <Link
+              href={`/pipeline?application=${duplicateInfo.applicationId}${duplicateInfo.stage ? `&stage=${encodeURIComponent(duplicateInfo.stage)}` : ""}`}
+              className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 transition hover:bg-amber-100"
+            >
+              Open existing card
+            </Link>
+          ) : null}
+        </div>
+      ) : null}
       <form onSubmit={handleAssign} className="space-y-5">
         {!embedded ? (
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">

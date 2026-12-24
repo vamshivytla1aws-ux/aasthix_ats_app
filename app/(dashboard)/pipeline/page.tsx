@@ -41,6 +41,7 @@ type ApplicationRow = {
   job_company?: string | null;
   job_location?: string | null;
   interview_datetime?: string | null;
+  can_edit?: boolean;
   assigned_recruiter_user_id?: number | null;
   assigned_recruiter_name?: string | null;
   current_interview_round_order?: number | null;
@@ -72,7 +73,6 @@ function PipelinePageContent() {
 
   const { density, setDensity } = useDensity("ats:pipeline-density", "compact");
   const [error, setError] = useState<string | null>(null);
-  const [canManage, setCanManage] = useState(true);
 
   const [q, setQ] = useListSearchParam<string>("q", "");
   const [stage, setStage] = useListSearchParam<string>("stage", "", STAGES);
@@ -142,10 +142,19 @@ function PipelinePageContent() {
     refreshInterval: 60_000,
   });
 
-  const { data: meData } = useSWR<{ user?: { id?: number } }>("/api/auth/me", dashboardFetcher, {
+  const { data: meData, error: meError } = useSWR<{
+    user?: { id?: number; role?: string };
+    permissions?: Record<string, boolean>;
+  }>("/api/auth/me", dashboardFetcher, {
     refreshInterval: 120_000,
   });
   const currentUserId = meData?.user?.id;
+  const canManage = useMemo(() => {
+    if (meError) return false;
+    if (!meData) return true;
+    const role = (meData.user?.role || "user").toLowerCase();
+    return role === "admin" || role === "workspace_owner" || meData.permissions?.["pipeline.manage"] === true;
+  }, [meData, meError]);
 
   const { data: recruiters = [] } = useSWR<RecruiterOption[]>(
     canManage ? "/api/pipeline/recruiters" : null,
@@ -188,32 +197,19 @@ function PipelinePageContent() {
 
   const loading = isLoading && applications.length === 0;
 
-  const toggleAppSelect = useCallback((id: number) => {
-    setSelectedAppIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    async function loadPermissions() {
-      try {
-        const me = await apiFetchJson<{ user?: { role?: string }; permissions?: Record<string, boolean> }>("/api/auth/me");
-        const role = (me.user?.role || "user").toLowerCase();
-        const manageAllowed = role === "admin" || me.permissions?.["pipeline.manage"] === true;
-        if (!cancelled) setCanManage(manageAllowed);
-      } catch {
-        if (!cancelled) setCanManage(false);
-      }
-    }
-    void loadPermissions();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const toggleAppSelect = useCallback(
+    (id: number) => {
+      const target = applications.find((a) => a.id === id);
+      if (target && target.can_edit === false) return;
+      setSelectedAppIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+    },
+    [applications]
+  );
 
   function handleStageUpdated(updated: ApplicationRow) {
     void mutateApplications(

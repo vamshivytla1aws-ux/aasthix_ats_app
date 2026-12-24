@@ -29,6 +29,7 @@ export type DrawerApplication = {
   interview_substatus?: "scheduled" | "completed_followup" | "no_show" | "cancelled" | null;
   meet_link?: string | null;
   calendar_sync_status?: "meet_created" | "invite_sent" | "calendar_sync_failed" | "google_not_connected" | "calendar_event_cancelled" | null;
+  can_edit?: boolean;
 };
 
 function formatWhen(iso?: string | null) {
@@ -57,6 +58,7 @@ export default function PipelineApplicationDrawer({
   onMarkCompleted,
   onMarkNoShow,
   onEmail,
+  readOnly = false,
 }: {
   app: DrawerApplication | null;
   currentUserId?: number;
@@ -67,6 +69,7 @@ export default function PipelineApplicationDrawer({
   onMarkCompleted: () => void;
   onMarkNoShow: () => void;
   onEmail: () => void;
+  readOnly?: boolean;
 }) {
   if (!app) return null;
 
@@ -174,7 +177,8 @@ export default function PipelineApplicationDrawer({
               <ExternalLink className="h-4 w-4 shrink-0" />
               Open candidate profile
             </Link>
-            <button
+            {readOnly ? (<div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">Read-only view: only the assigned recruiter, job team, or an admin can edit this application.</div>) : null}
+            {!readOnly ? (<button
               type="button"
               className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
               onClick={() => {
@@ -184,8 +188,8 @@ export default function PipelineApplicationDrawer({
             >
               <Mail className="h-4 w-4 shrink-0" />
               Draft / send email
-            </button>
-            {isInterview ? (
+            </button>) : null}
+            {isInterview && !readOnly ? (
               <>
                 {app.interview_datetime ? (
                   <button
