@@ -120,6 +120,7 @@ function InterviewWorkspace() {
 
   const [searchQ, setSearchQ] = useState("");
   const [debouncedSearchQ, setDebouncedSearchQ] = useState("");
+  const [sortBy, setSortBy] = useState<"latest" | "oldest" | "upcoming" | "candidate" | "job">("latest");
   const [tableViewPreset, setTableViewPreset] = useListSearchParam<InterviewPreset>("preset", "all", INTERVIEW_PRESETS);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [bulkReason, setBulkReason] = useState("");
@@ -223,12 +224,32 @@ function InterviewWorkspace() {
   const sorted = useMemo(() => {
     const copy = [...rows];
     copy.sort((a, b) => {
-      const ta = a.interview_datetime ? new Date(a.interview_datetime).getTime() : Number.POSITIVE_INFINITY;
-      const tb = b.interview_datetime ? new Date(b.interview_datetime).getTime() : Number.POSITIVE_INFINITY;
-      return ta - tb;
+      if (sortBy === "candidate") {
+        return (a.candidate_full_name || "").localeCompare(b.candidate_full_name || "");
+      }
+      if (sortBy === "job") {
+        return (a.job_title || "").localeCompare(b.job_title || "");
+      }
+      const ta = a.interview_datetime ? new Date(a.interview_datetime).getTime() : NaN;
+      const tb = b.interview_datetime ? new Date(b.interview_datetime).getTime() : NaN;
+      const aValid = Number.isFinite(ta);
+      const bValid = Number.isFinite(tb);
+      if (aValid && !bValid) return -1;
+      if (!aValid && bValid) return 1;
+      if (!aValid && !bValid) return b.id - a.id;
+      if (sortBy === "oldest") return ta - tb;
+      if (sortBy === "upcoming") {
+        const aFuture = ta >= nowTick;
+        const bFuture = tb >= nowTick;
+        if (aFuture && !bFuture) return -1;
+        if (!aFuture && bFuture) return 1;
+        return aFuture ? ta - tb : tb - ta;
+      }
+      // default: latest first
+      return tb - ta;
     });
     return copy;
-  }, [rows]);
+  }, [rows, sortBy, nowTick]);
 
   const tableRows = useMemo(
     () => sorted.filter((row) => interviewMatchesPreset(row, tableViewPreset, nowTick)),
@@ -885,6 +906,18 @@ function InterviewWorkspace() {
                       placeholder="Search candidate, job, company..."
                       className="min-w-[210px] rounded-xl border border-[#e2e8f0] px-3 py-1.5 text-sm focus:border-[#0f766e] focus:outline-none focus:ring-1 focus:ring-[#0f766e]"
                     />
+                    <select
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+                      aria-label="Sort interviews"
+                      className="rounded-xl border border-[#e2e8f0] bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 focus:border-[#0f766e] focus:outline-none focus:ring-1 focus:ring-[#0f766e]"
+                    >
+                      <option value="latest">Sort: Latest first</option>
+                      <option value="upcoming">Sort: Upcoming soonest</option>
+                      <option value="oldest">Sort: Oldest first</option>
+                      <option value="candidate">Sort: Candidate A–Z</option>
+                      <option value="job">Sort: Job A–Z</option>
+                    </select>
                     <button
                       type="button"
                       onClick={() => setMyQueue((p) => !p)}
