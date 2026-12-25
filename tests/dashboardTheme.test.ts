@@ -66,5 +66,12 @@ describe("Dashboard Dark Mode", () => {
     expect(css).toContain(":not(.careers-theme *");
     expect(css).toContain("[data-chat-theme]");
     expect(css).toContain("color-scheme: light !important;");
+    expect(css).toContain(".odd\\:bg-\\[\\#f5f7f6\\]\\/40:nth-child(odd)");
+    expect(css).toContain(".hover\\:bg-slate-50\\/80:hover");
+    expect(css).toContain(".hover\\:bg-teal-50\\/40:hover");
+    expect(css).toContain(".hover\\:bg-\\[\\#f5f7f6\\]:hover");
+    expect(css).toContain(".focus\\:bg-white:focus");
+    expect(css).toContain(".group-hover\\:bg-slate-50\\/80");
+    expect(css).toContain(".bg-teal-50\\/40");
   });
 });
