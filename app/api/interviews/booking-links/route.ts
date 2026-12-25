@@ -1,19 +1,22 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
-import { applicationAccessPredicate, hasJobTeamTable } from "@/lib/applicationVisibility";
+import { applicationAccessPredicate, applicationEditPredicate, hasJobTeamTable } from "@/lib/applicationVisibility";
 import { generateOpaqueToken, hashOpaqueToken } from "@/lib/portalToken";
 import { writeAuditLog } from "@/lib/auditLog";
+import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" };
+
 export async function GET(request: Request) {
   const auth = await requirePermission("interviews.view");
-  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
-  const appId = Number(new URL(request.url).searchParams.get("application_id") || 0);
-  if (!Number.isInteger(appId) || appId <= 0) {
-    return NextResponse.json({ error: "application_id is required." }, { status: 400 });
+  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status, headers: NO_STORE_HEADERS });
+  const appId = parsePositiveInt(new URL(request.url).searchParams.get("application_id"));
+  if (!appId) {
+    return NextResponse.json({ error: "application_id is required." }, { status: 400, headers: NO_STORE_HEADERS });
   }
   const hasTeam = await hasJobTeamTable();
   try {
@@ -25,49 +28,63 @@ export async function GET(request: Request) {
        ORDER BY l.created_at DESC`,
       [appId, auth.access.user_id],
     );
-    return NextResponse.json({ links: res.rows || [] }, { headers: { "Cache-Control": "private, no-store" } });
-  } catch (err: any) {
-    if (err?.code === "42P01") return NextResponse.json({ links: [] });
+    return NextResponse.json({ links: res.rows || [] }, { headers: NO_STORE_HEADERS });
+  } catch (err: unknown) {
+    if ((err as { code?: string })?.code === "42P01") {
+      return NextResponse.json({ links: [] }, { headers: NO_STORE_HEADERS });
+    }
     console.error("GET /api/interviews/booking-links", err);
-    return NextResponse.json({ error: "Failed to load booking links." }, { status: 500 });
+    return NextResponse.json({ error: "Failed to load booking links." }, { status: 500, headers: NO_STORE_HEADERS });
   }
 }
 
 export async function POST(request: Request) {
   const auth = await requirePermission("pipeline.manage");
-  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status, headers: NO_STORE_HEADERS });
 
   const body = (await request.json().catch(() => null)) as {
-    application_id?: number;
-    duration_minutes?: number;
-    slots?: string[];
-    expires_days?: number;
+    application_id?: unknown;
+    duration_minutes?: unknown;
+    slots?: unknown;
+    expires_days?: unknown;
   } | null;
-  const appId = Number(body?.application_id || 0);
+  const appId = parsePositiveInt(body?.application_id);
   const rawSlots = Array.isArray(body?.slots) ? body.slots : [];
-  const validSlots = rawSlots
-    .map((s) => {
-      const dt = new Date(String(s));
-      return Number.isNaN(dt.getTime()) ? null : dt.toISOString();
-    })
-    .filter((x): x is string => Boolean(x))
+  const nowMs = Date.now();
+  const validSlots = Array.from(
+    new Set(
+      rawSlots
+        .map((s) => {
+          const dt = new Date(String(s));
+          if (Number.isNaN(dt.getTime()) || dt.getTime() <= nowMs) return null;
+          return dt.toISOString();
+        })
+        .filter((x): x is string => Boolean(x))
+    )
+  )
+    .sort()
     .slice(0, 12);
 
-  if (!Number.isInteger(appId) || appId <= 0 || validSlots.length === 0) {
-    return NextResponse.json({ error: "application_id and at least one valid slot are required." }, { status: 400 });
+  if (!appId || validSlots.length === 0) {
+    return NextResponse.json(
+      { error: "application_id and at least one valid future slot are required." },
+      { status: 400, headers: NO_STORE_HEADERS },
+    );
   }
 
   const hasTeam = await hasJobTeamTable();
-  const canAccess = await query(
-    `SELECT 1 FROM applications a WHERE a.id = $1 AND ${applicationAccessPredicate("a", "$2", hasTeam)} LIMIT 1`,
+  const canEdit = await query(
+    `SELECT 1 FROM applications a WHERE a.id = $1 AND ${applicationEditPredicate("a", "$2", hasTeam)} LIMIT 1`,
     [appId, auth.access.user_id],
   );
-  if (!canAccess.rowCount) {
-    return NextResponse.json({ error: "Application not found or access denied." }, { status: 404 });
+  if (!canEdit.rowCount) {
+    return NextResponse.json({ error: "Application not found or access denied." }, { status: 404, headers: NO_STORE_HEADERS });
   }
 
-  const duration = Math.min(240, Math.max(15, Number(body?.duration_minutes || 45)));
-  const days = Math.min(30, Math.max(1, Number(body?.expires_days || 7)));
+  const rawDuration = Number(body?.duration_minutes);
+  const duration = Number.isFinite(rawDuration) ? Math.min(240, Math.max(15, Math.round(rawDuration))) : 45;
+  const rawDays = Number(body?.expires_days);
+  const days = Number.isFinite(rawDays) ? Math.min(30, Math.max(1, Math.round(rawDays))) : 7;
   const rawToken = generateOpaqueToken();
   const tokenHash = hashOpaqueToken(rawToken);
   const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
@@ -87,19 +104,44 @@ export async function POST(request: Request) {
     });
     return NextResponse.json(
       { link: ins.rows[0], token: rawToken, path: `/schedule/${rawToken}` },
-      { status: 201, headers: { "Cache-Control": "private, no-store" } },
+      { status: 201, headers: NO_STORE_HEADERS },
     );
   } catch (err) {
     console.error("POST /api/interviews/booking-links", err);
-    return NextResponse.json({ error: "Failed to create booking link." }, { status: 500 });
+    return NextResponse.json({ error: "Failed to create booking link." }, { status: 500, headers: NO_STORE_HEADERS });
   }
 }
 
 export async function DELETE(request: Request) {
   const auth = await requirePermission("pipeline.manage");
-  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
-  const linkId = Number(new URL(request.url).searchParams.get("id") || 0);
-  if (!Number.isInteger(linkId) || linkId <= 0) return NextResponse.json({ error: "Invalid id" }, { status: 400 });
-  await query(`UPDATE interview_booking_links SET status = 'cancelled' WHERE id = $1 AND status = 'open'`, [linkId]);
-  return NextResponse.json({ ok: true });
+  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status, headers: NO_STORE_HEADERS });
+  const linkId = parsePositiveInt(new URL(request.url).searchParams.get("id"));
+  if (!linkId) return NextResponse.json({ error: "Invalid id" }, { status: 400, headers: NO_STORE_HEADERS });
+
+  const hasTeam = await hasJobTeamTable();
+  try {
+    const upd = await query(
+      `UPDATE interview_booking_links l
+       SET status = 'cancelled'
+       FROM applications a
+       WHERE l.id = $1
+         AND a.id = l.application_id
+         AND l.status = 'open'
+         AND ${applicationEditPredicate("a", "$2", hasTeam)}
+       RETURNING l.id, l.application_id`,
+      [linkId, auth.access.user_id],
+    );
+    if (!upd.rowCount) {
+      return NextResponse.json({ error: "Open booking link not found or access denied." }, { status: 404, headers: NO_STORE_HEADERS });
+    }
+    await writeAuditLog({
+      actorUserId: auth.access.user_id,
+      action: "interviews.booking_link.cancelled",
+      metadata: { application_id: Number(upd.rows[0].application_id), link_id: linkId },
+    });
+    return NextResponse.json({ ok: true, id: linkId }, { headers: NO_STORE_HEADERS });
+  } catch (err) {
+    console.error("DELETE /api/interviews/booking-links", err);
+    return NextResponse.json({ error: "Failed to cancel booking link." }, { status: 500, headers: NO_STORE_HEADERS });
+  }
 }

@@ -123,12 +123,14 @@ describe("Pipeline board Batch 1 backend reliability", () => {
         company TEXT,
         location TEXT,
         description TEXT,
+        status TEXT NOT NULL DEFAULT 'Open',
         created_by_user_id BIGINT REFERENCES users(id)
       );
 
       CREATE TABLE job_team (
         job_id BIGINT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
         user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        role TEXT NOT NULL DEFAULT 'recruiter',
         PRIMARY KEY (job_id, user_id)
       );
 

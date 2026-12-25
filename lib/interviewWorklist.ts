@@ -29,6 +29,7 @@ export function interviewMatchesPreset(row: InterviewRow, preset: InterviewPrese
 
 export function scheduledInterviewTime(row: InterviewRow) {
   if (row.stage !== "Interview" || !row.interview_scheduled || !row.interview_datetime ||
+      Boolean(row.interview_no_show) ||
       (row.interview_substatus && row.interview_substatus !== "scheduled")) return null;
   const time = Date.parse(row.interview_datetime);
   return Number.isFinite(time) ? time : null;

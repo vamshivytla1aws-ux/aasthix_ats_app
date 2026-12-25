@@ -158,6 +158,31 @@ function buildFallbackDraft(input: InterviewInviteDraftInput) {
   };
 }
 
+function restorePlaceholders(text: string, input: InterviewInviteDraftInput): string {
+  const candidateName = clean(input.candidateName) || "Candidate";
+  const recruiterName = clean(input.recruiterName) || "Aasthix Talent";
+  const exactDateTime = buildExactInterviewDateTimeLabel(input);
+  const meetLink = clean(input.meetLink);
+  const meetingLocation = clean(input.meetingLocation);
+  const notes = clean(input.notes);
+  return text
+    .replaceAll("[[CANDIDATE_NAME]]", candidateName)
+    .replaceAll("[[RECRUITER_NAME]]", recruiterName)
+    .replaceAll("[[INTERVIEW_DATETIME]]", exactDateTime)
+    .replaceAll("[[MEET_LINK]]", meetLink)
+    .replaceAll("[[MEETING_DETAILS]]", meetingLocation)
+    .replaceAll("[[NOTES]]", notes);
+}
+
+/** Redact candidate/panel/recruiter PII and raw notes before calling OpenAI. */
+function redactJdPii(text: string): string {
+  return String(text || "")
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[redacted-email]")
+    .replace(/(?:\+?\d[\d\s().-]{7,}\d)/g, "[redacted-phone]")
+    .replace(/https?:\/\/\S+/gi, "[redacted-url]")
+    .slice(0, 4000);
+}
+
 export async function draftInterviewInviteWithAi(
   input: InterviewInviteDraftInput
 ): Promise<{ source: "ai" | "fallback"; subject: string; body: string }> {
@@ -166,44 +191,36 @@ export async function draftInterviewInviteWithAi(
   if (!apiKey) return fallback;
 
   const model = process.env.EMAIL_DRAFT_MODEL?.trim() || "gpt-4o-mini";
+  // Zero-PII-to-OpenAI: only role metadata and opaque placeholders leave the server.
   const context = [
-    `Candidate: ${clean(input.candidateName) || "Unknown"}`,
-    `Candidate email: ${clean(input.candidateEmail) || "(not on file)"}`,
-    `Job title: ${clean(input.jobTitle) || ""}`,
+    "Candidate: [[CANDIDATE_NAME]]",
+    `Job title: ${stripCompanyMentions(clean(input.jobTitle), input.company)}`,
     `Job location: ${clean(input.jobLocation) || ""}`,
-    `Interview datetime: ${input.interviewDateTimeLabel}`,
-    `Timezone: ${clean(input.timezoneLabel) || ""}`,
+    "Interview datetime: [[INTERVIEW_DATETIME]]",
     `Meeting mode: ${clean(input.meetingMode) || (input.meetLink ? "Google Meet" : "")}`,
-    `Meeting details: ${clean(input.meetingLocation) || ""}`,
+    `Has Google Meet link: ${input.meetLink ? "yes" : "no"}`,
+    `Has additional access details: ${clean(input.meetingLocation) ? "yes" : "no"}`,
     `Duration: ${clean(input.durationLabel) || ""}`,
-    `Google Meet link: ${clean(input.meetLink) || ""}`,
-    `Panel emails: ${(input.panelEmails ?? []).join(", ") || ""}`,
-    `Recruiter: ${clean(input.recruiterName) || "Aasthix Talent"}`,
+    `Has recruiter notes: ${clean(input.notes) ? "yes" : "no"}`,
     `Reschedule: ${input.isReschedule ? "yes" : "no"}`,
-    `Recruiter notes: ${clean(input.notes) || ""}`,
     "",
-    "Job description excerpt:",
-    clean(input.jdExcerpt) || "(none)",
+    "Job description excerpt (PII redacted):",
+    redactJdPii(input.jdExcerpt || "") || "(none)",
   ].join("\n");
 
   const userPrompt = [
     "You are writing an interview invitation email for an ATS platform.",
+    "Keep the exact placeholders [[CANDIDATE_NAME]] and [[INTERVIEW_DATETIME]] verbatim wherever referring to the candidate name or interview date/time.",
+    "If Has additional access details is yes, include [[MEETING_DETAILS]] verbatim. If Has recruiter notes is yes, include a short line referencing [[NOTES]] verbatim.",
     "Write the email like a real recruiter would write it. The tone should be polite, simple, professional, and natural. It should not sound overly formal, robotic, promotional, or AI-generated.",
-    "Use plain text only.",
-    "Do not use Markdown.",
-    "Do not use asterisks.",
-    "Do not use bold text.",
-    "Do not use bullet points.",
-    "Do not use emojis.",
-    "Do not use HTML.",
+    "Use plain text only. No Markdown, asterisks, bullets, emojis, or HTML.",
     'Do not add unnecessary greetings like "I hope this email finds you well."',
     'Do not use generic AI-style phrases such as "we are delighted", "exciting opportunity", "seamless experience", or "kindly be informed."',
     "Keep the email short and realistic.",
     "Write only the subject and email body.",
-    "The body should invite the candidate to join the interview through Google Meet when a Meet link is available, mention the exact date and time exactly as provided in the context, and ask them to join a few minutes before the scheduled time.",
-    "Do not alter, convert, round, or reinterpret the provided interview date/time.",
-    "Do not say the Google Meet link will be shared later if the invite already includes it.",
-    "Do not mention the company name anywhere in subject or body.",
+    "When Has Google Meet link is yes, invite the candidate to join through the Google Meet link in this invite and ask them to join a few minutes before the scheduled time.",
+    "Do not say the Google Meet link will be shared later if Has Google Meet link is yes.",
+    "Do not mention any company name anywhere in subject or body.",
     "Do not add sign-off lines like Best regards / Thanks / recruiter name.",
     "If this is a reschedule, make that clear naturally.",
     "Use the JD context to make the message feel tailored to the role, but do not invent facts.",
@@ -227,7 +244,7 @@ export async function draftInterviewInviteWithAi(
           {
             role: "system",
             content:
-              "You help recruiters draft plain-text interview invitation emails. Output valid JSON only. Never invent compensation, office addresses, interviewers, durations, or logistics not present in the context.",
+              "You help recruiters draft plain-text interview invitation emails. Output valid JSON only. Preserve all [[PLACEHOLDER]] tokens verbatim. Never invent compensation, office addresses, interviewers, durations, or logistics.",
           },
           { role: "user", content: userPrompt },
         ],
@@ -236,7 +253,7 @@ export async function draftInterviewInviteWithAi(
 
     if (!res.ok) {
       const detail = await res.text().catch(() => "");
-      console.error("draftInterviewInviteWithAi", res.status, detail);
+      console.error("draftInterviewInviteWithAi", res.status, detail.slice(0, 300));
       return fallback;
     }
 
@@ -245,9 +262,11 @@ export async function draftInterviewInviteWithAi(
     if (!raw || typeof raw !== "string") return fallback;
 
     const parsed = JSON.parse(raw) as { subject?: unknown; body?: unknown };
-    const subject = stripCompanyMentions(clean(parsed.subject).slice(0, 500), input.company);
+    const restoredSubject = restorePlaceholders(clean(parsed.subject).slice(0, 500), input);
+    const restoredBody = restorePlaceholders(clean(parsed.body).slice(0, 100_000), input);
+    const subject = stripCompanyMentions(restoredSubject, input.company);
     const body = enforceExactInterviewDetails(
-      sanitizeDraftBody(stripCompanyMentions(clean(parsed.body).slice(0, 100_000), input.company)),
+      sanitizeDraftBody(stripCompanyMentions(restoredBody, input.company)),
       input
     );
     if (!subject || !body) return fallback;

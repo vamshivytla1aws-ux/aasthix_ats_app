@@ -1,17 +1,19 @@
 import { NextResponse } from "next/server";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { requirePermission } from "@/lib/rbac";
 import { fetchApplicationCardRow } from "@/lib/applicationCard";
+import { applicationEditPredicate, hasJobTeamTable } from "@/lib/applicationVisibility";
 import { writeAuditLog } from "@/lib/auditLog";
 import { query } from "@/lib/db";
 import { syncInterviewMeeting } from "@/lib/services/googleCalendar";
+import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const MAX_BODY = 100_000;
 const MAX_SUBJECT = 998;
-const MAX_RECIPIENTS = 15;
+const MAX_RECIPIENTS = 25;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function buildServerTiming(timings: Record<string, number>) {
@@ -43,6 +45,13 @@ function parseRecipients(raw: unknown, label: string): { ok: true; emails: strin
   return { ok: true, emails: [...new Set(emails)] };
 }
 
+function sanitizeCalendarErrorForClient(status: string): string {
+  if (status === "google_not_connected") {
+    return "Shared Google Calendar is not connected. Connect it in Settings and retry.";
+  }
+  return "Google Calendar invitation failed. Verify the calendar connection in Settings and retry.";
+}
+
 export async function POST(request: Request, context: { params: { id: string } }) {
   const requestStartedAt = performance.now();
   const timings: Record<string, number> = {};
@@ -52,8 +61,8 @@ export async function POST(request: Request, context: { params: { id: string } }
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
     const user = auth.access;
 
-    const applicationId = Number(context.params.id);
-    if (!Number.isFinite(applicationId) || applicationId <= 0) {
+    const applicationId = parsePositiveInt(context.params.id);
+    if (!applicationId) {
       return NextResponse.json({ error: "Invalid application id" }, { status: 400 });
     }
 
@@ -63,31 +72,33 @@ export async function POST(request: Request, context: { params: { id: string } }
       subject?: unknown;
       body?: unknown;
       invite_mode?: unknown;
-      meeting_mode?: unknown;
-      meeting_location?: unknown;
       duration_minutes?: unknown;
-      allow_email_fallback?: unknown;
       idempotency_key?: unknown;
     };
 
     const parsedTo = parseRecipients(body.to, "to");
-    if (!parsedTo.ok) {
-      return NextResponse.json({ error: parsedTo.error }, { status: 400 });
-    }
+    if (!parsedTo.ok) return NextResponse.json({ error: parsedTo.error }, { status: 400 });
     const parsedCc = parseRecipients(body.cc, "cc");
-    if (!parsedCc.ok) {
-      return NextResponse.json({ error: parsedCc.error }, { status: 400 });
-    }
+    if (!parsedCc.ok) return NextResponse.json({ error: parsedCc.error }, { status: 400 });
 
-    const subject = typeof body.subject === "string" ? body.subject.trim() : "";
+    const subject = typeof body.subject === "string" ? body.subject.replace(/[\r\n]+/g, " ").trim() : "";
     const text = typeof body.body === "string" ? body.body : "";
     const inviteMode = body.invite_mode === "rescheduled" ? "rescheduled" : "scheduled";
     const durationMinutes = [15, 30, 45, 60].includes(Number(body.duration_minutes)) ? Number(body.duration_minutes) : 60;
-    const idempotencyKey = String(body.idempotency_key || randomUUID()).trim().slice(0, 160);
     if (!subject) return NextResponse.json({ error: "subject is required." }, { status: 400 });
     if (!text.trim()) return NextResponse.json({ error: "body is required." }, { status: 400 });
     if (subject.length > MAX_SUBJECT) return NextResponse.json({ error: "subject is too long." }, { status: 400 });
     if (text.length > MAX_BODY) return NextResponse.json({ error: "body is too long." }, { status: 400 });
+
+    const hasTeam = await hasJobTeamTable();
+    const editPred = applicationEditPredicate("a", "$2", hasTeam);
+    const editCheck = await query(`SELECT 1 FROM applications a WHERE a.id = $1 AND ${editPred} LIMIT 1`, [
+      applicationId,
+      user.user_id,
+    ]);
+    if (!editCheck.rowCount) {
+      return NextResponse.json({ error: "Application not found or read-only." }, { status: 404 });
+    }
 
     const fetchStartedAt = performance.now();
     const row = await fetchApplicationCardRow(applicationId, user.user_id);
@@ -108,8 +119,19 @@ export async function POST(request: Request, context: { params: { id: string } }
       candidate_full_name?: string | null;
       candidate_email?: string | null;
       job_title?: string | null;
-      job_location?: string | null;
     };
+
+    if (card.stage !== "Interview" || !card.interview_datetime) {
+      return NextResponse.json(
+        {
+          error: "Schedule an interview date and time before sending an invitation.",
+          operation_status: "blocked",
+          calendar_sync_status: "not_attempted",
+          email_send_status: "blocked",
+        },
+        { status: 400 },
+      );
+    }
 
     const candidateEmail = String(card.candidate_email || "").trim().toLowerCase();
     const candidateId = Number(card.candidate_id);
@@ -130,6 +152,15 @@ export async function POST(request: Request, context: { params: { id: string } }
     }
 
     const recipientHash = createHash("sha256").update([candidateEmail, ...parsedCc.emails].sort().join("|")).digest("hex");
+    // Derive deterministic fallback key from payload if client omits idempotency_key (prevents accidental double submits).
+    const rawKey = typeof body.idempotency_key === "string" && body.idempotency_key.trim()
+      ? body.idempotency_key.trim().slice(0, 160)
+      : `auto-${createHash("sha256")
+          .update(`${applicationId}|${inviteMode}|${card.interview_datetime}|${recipientHash}|${subject}`)
+          .digest("hex")
+          .slice(0, 48)}`;
+    const idempotencyKey = rawKey;
+
     let claim: { rows: unknown[] };
     try {
       claim = await query(
@@ -139,7 +170,7 @@ export async function POST(request: Request, context: { params: { id: string } }
        VALUES ($1,$2,$3,$4::timestamptz,$5,$6,'pending',$7)
        ON CONFLICT (application_id, idempotency_key)
        DO UPDATE SET status='pending', attempt_count=interview_invitation_deliveries.attempt_count+1,
-                     error_category=NULL, error_detail=NULL, updated_at=NOW()
+                     recipient_hash=EXCLUDED.recipient_hash, error_category=NULL, error_detail=NULL, updated_at=NOW()
         WHERE interview_invitation_deliveries.status='failed'
            OR (interview_invitation_deliveries.status='pending' AND interview_invitation_deliveries.updated_at < NOW() - INTERVAL '5 minutes')
         RETURNING status`,
@@ -147,48 +178,76 @@ export async function POST(request: Request, context: { params: { id: string } }
       );
     } catch (error) {
       console.error("Interview delivery tracking is unavailable", error);
-      return NextResponse.json({
-        error: "Interview invitation tracking is not ready. Apply migration 0098 and retry.",
-        schedule_saved: true,
-        operation_status: "configuration_error",
-        calendar_sync_status: "not_attempted",
-        email_send_status: "not_attempted",
-        delivery_channel: "none",
-        retry_allowed: true,
-        next_action_hint: "Run database migration 0098_interview_invitation_delivery.sql.",
-      }, { status: 503 });
+      return NextResponse.json(
+        {
+          error: "Interview invitation tracking is temporarily unavailable. Contact an administrator.",
+          schedule_saved: true,
+          operation_status: "configuration_error",
+          calendar_sync_status: "not_attempted",
+          email_send_status: "not_attempted",
+          delivery_channel: "none",
+          retry_allowed: true,
+        },
+        { status: 503 },
+      );
     }
     deliveryAttempt = { applicationId, idempotencyKey };
     if (claim.rows.length === 0) {
       const previous = await query(
-        `SELECT status, delivery_channel, calendar_sync_status, email_send_status, email_provider,
+        `SELECT status, recipient_hash, delivery_channel, calendar_sync_status, email_send_status, email_provider,
                 external_calendar_event_id, meet_link, error_detail
          FROM interview_invitation_deliveries
          WHERE application_id=$1 AND idempotency_key=$2 LIMIT 1`,
         [applicationId, idempotencyKey],
-      ).then((result: { rows: unknown[] }) => result.rows[0] as Record<string, unknown> | undefined).catch(() => undefined);
+      )
+        .then((result: { rows: unknown[] }) => result.rows[0] as Record<string, unknown> | undefined)
+        .catch(() => undefined);
+
+      if (previous && previous.recipient_hash && String(previous.recipient_hash) !== recipientHash) {
+        return NextResponse.json(
+          {
+            error: "Recipients changed for this delivery key. Retry with a fresh invitation.",
+            schedule_saved: true,
+            operation_status: "conflict",
+            retry_allowed: true,
+          },
+          { status: 409 },
+        );
+      }
       if (previous && (previous.status === "sent" || previous.status === "sent_with_warning")) {
         return NextResponse.json({
-          ok: true, sent: true, schedule_saved: true, idempotent_replay: true,
+          ok: true,
+          sent: true,
+          schedule_saved: true,
+          idempotent_replay: true,
           operation_status: previous.status === "sent_with_warning" ? "success_with_warning" : "success",
-          delivery_channel: previous.delivery_channel, calendar_sync_status: previous.calendar_sync_status,
-          email_send_status: previous.email_send_status, email_provider: previous.email_provider,
-          meet_link: previous.meet_link, external_calendar_event_id: previous.external_calendar_event_id,
-          delivery_warning: previous.error_detail, retry_allowed: false,
+          delivery_channel: previous.delivery_channel,
+          calendar_sync_status: previous.calendar_sync_status,
+          email_send_status: previous.email_send_status,
+          email_provider: previous.email_provider,
+          meet_link: previous.meet_link,
+          external_calendar_event_id: previous.external_calendar_event_id,
+          delivery_warning: previous.error_detail,
+          retry_allowed: false,
         });
       }
-      return NextResponse.json({
-        error: "This invitation delivery is already in progress.", schedule_saved: true,
-        operation_status: "processing", delivery_channel: "pending", retry_allowed: true,
-        next_action_hint: "Wait a moment and retry; the same request will not send a duplicate invitation.",
-      }, { status: 409 });
+      return NextResponse.json(
+        {
+          error: "This invitation delivery is already in progress.",
+          schedule_saved: true,
+          operation_status: "processing",
+          delivery_channel: "pending",
+          retry_allowed: true,
+          next_action_hint: "Wait a moment and retry; the same request will not send a duplicate invitation.",
+        },
+        { status: 409 },
+      );
     }
 
     const existingAttendees = Array.isArray(card.interview_attendee_emails)
-      ? card.interview_attendee_emails.map((v) => String(v || "").trim()).filter(Boolean)
+      ? card.interview_attendee_emails.map((v) => String(v || "").trim().toLowerCase()).filter((v) => EMAIL_RE.test(v))
       : [];
-    const ccAttendees = parsedCc.emails;
-    const internalAttendees = Array.from(new Set([...existingAttendees, ...ccAttendees])).slice(0, MAX_RECIPIENTS);
+    const internalAttendees = Array.from(new Set([...existingAttendees, ...parsedCc.emails])).slice(0, MAX_RECIPIENTS);
 
     const syncStartedAt = performance.now();
     const syncResult = await syncInterviewMeeting({
@@ -211,53 +270,63 @@ export async function POST(request: Request, context: { params: { id: string } }
 
     const syncStatus = String(syncResult.status || "");
     const syncFailed = syncStatus === "calendar_sync_failed" || syncStatus === "google_not_connected";
+    const safeError = syncFailed ? sanitizeCalendarErrorForClient(syncStatus) : null;
 
     const persistStartedAt = performance.now();
     await query(
       `
-      UPDATE applications
+      UPDATE applications a
       SET
-        calendar_provider = $2,
-        external_calendar_event_id = $3,
-        meet_link = $4,
-        calendar_organizer_email = $5,
-        calendar_last_synced_at = $6::timestamptz,
-        calendar_sync_status = $7,
-        calendar_sync_error = $8,
-        interview_attendee_emails = $9::jsonb,
+        calendar_provider = $3,
+        external_calendar_event_id = COALESCE($4, a.external_calendar_event_id),
+        meet_link = COALESCE($5, a.meet_link),
+        calendar_organizer_email = COALESCE($6, a.calendar_organizer_email),
+        calendar_last_synced_at = $7::timestamptz,
+        calendar_sync_status = $8,
+        calendar_sync_error = $9,
+        interview_attendee_emails = CASE WHEN $11::boolean THEN a.interview_attendee_emails ELSE $10::jsonb END,
         updated_at = NOW()
-      WHERE id = $1
+      WHERE a.id = $1 AND ${applicationEditPredicate("a", "$2", hasTeam)}
       `,
       [
         applicationId,
+        user.user_id,
         syncResult.source === "google_calendar" || syncStatus !== "google_not_connected" ? "google" : null,
-        syncResult.external_calendar_event_id,
-        syncResult.meet_link,
-        syncResult.organizer_email,
+        syncFailed ? null : syncResult.external_calendar_event_id,
+        syncFailed ? null : syncResult.meet_link,
+        syncFailed ? null : syncResult.organizer_email,
         syncResult.synced_at,
         syncStatus || null,
-        syncResult.error || null,
+        safeError,
         JSON.stringify(syncResult.attendee_emails || []),
+        syncFailed,
       ]
     );
     timings.persist_application_ms = Math.round(performance.now() - persistStartedAt);
 
     if (syncFailed) {
-      const detail = syncResult.error || "Google Calendar invitation failed.";
       await query(
         `UPDATE interview_invitation_deliveries SET status='failed', delivery_channel='none',
          calendar_sync_status=$3, email_send_status='not_attempted', error_category='google_calendar_failed',
          error_detail=$4, updated_at=NOW() WHERE application_id=$1 AND idempotency_key=$2`,
-        [applicationId, idempotencyKey, syncStatus, detail.slice(0, 2000)],
+        [applicationId, idempotencyKey, syncStatus, (safeError || "Google Calendar invitation failed.").slice(0, 500)],
       );
-      return NextResponse.json({
-        error: detail, schedule_saved: true,
-        operation_status: "error", calendar_sync_status: syncStatus, email_send_status: "not_attempted",
-        delivery_channel: "none", retry_allowed: true,
-        next_action_hint: syncStatus === "google_not_connected"
-          ? "Connect the shared Google Calendar account in Settings, then retry this invitation."
-          : "Test the shared Google Calendar connection in Settings, then retry this invitation.",
-      }, { status: 409 });
+      return NextResponse.json(
+        {
+          error: safeError || "Google Calendar invitation failed.",
+          schedule_saved: true,
+          operation_status: "error",
+          calendar_sync_status: syncStatus,
+          email_send_status: "not_attempted",
+          delivery_channel: "none",
+          retry_allowed: true,
+          next_action_hint:
+            syncStatus === "google_not_connected"
+              ? "Connect the shared Google Calendar account in Settings, then retry this invitation."
+              : "Test the shared Google Calendar connection in Settings, then retry this invitation.",
+        },
+        { status: 409 },
+      );
     }
 
     const postSendStartedAt = performance.now();
@@ -278,22 +347,16 @@ export async function POST(request: Request, context: { params: { id: string } }
 
     if (Number.isFinite(candidateId) && candidateId > 0) {
       followUps.push(
-        query(
-          `
-          INSERT INTO candidate_activity (candidate_id, type, description, created_at)
-          VALUES ($1, 'Interview', $2, NOW())
-          `,
-          [candidateId, "Interview invite sent from ATS board"]
-        ).catch(() => null)
+        query(`INSERT INTO candidate_activity (candidate_id, type, description, created_at) VALUES ($1, 'Interview', $2, NOW())`, [
+          candidateId,
+          "Interview invite sent from ATS board",
+        ]).catch(() => null),
       );
       followUps.push(
         query(
-          `
-          INSERT INTO activity_timeline (user_id, candidate_id, application_id, event_type, message, metadata)
-          VALUES ($1, $2, $3, 'Interview', $4, '{}'::jsonb)
-          `,
-          [user.user_id, candidateId, applicationId, "Interview invite sent from ATS board"]
-        ).catch(() => null)
+          `INSERT INTO activity_timeline (user_id, candidate_id, application_id, event_type, message, metadata) VALUES ($1, $2, $3, 'Interview', $4, '{}'::jsonb)`,
+          [user.user_id, candidateId, applicationId, "Interview invite sent from ATS board"],
+        ).catch(() => null),
       );
     }
     await Promise.allSettled(followUps);
@@ -304,7 +367,9 @@ export async function POST(request: Request, context: { params: { id: string } }
            meet_link=$5, completed_at=NOW(), updated_at=NOW()
        WHERE application_id=$1 AND idempotency_key=$2`,
       [applicationId, idempotencyKey, syncStatus, syncResult.external_calendar_event_id, syncResult.meet_link],
-    ).catch(() => null);
+    ).catch((err: unknown) => {
+      console.error("Failed to finalize interview_invitation_deliveries status", { applicationId, idempotencyKey, err });
+    });
     timings.post_send_writes_ms = Math.round(performance.now() - postSendStartedAt);
     timings.total_ms = Math.round(performance.now() - requestStartedAt);
 
@@ -326,7 +391,6 @@ export async function POST(request: Request, context: { params: { id: string } }
     });
     const serverTiming = buildServerTiming(timings);
     if (serverTiming) response.headers.set("Server-Timing", serverTiming);
-    console.info("send-interview-invite timing", { applicationId, inviteMode, timings });
     return response;
   } catch (error) {
     console.error("POST /api/applications/[id]/send-interview-invite", error);

@@ -1,3 +1,5 @@
+import { sanitizeHttpUrl } from "@/lib/security";
+
 type CandidateEmailTemplateOpts = {
   candidateName?: string | null;
   paragraphs?: string[];
@@ -44,7 +46,8 @@ export function buildCandidateEmailTemplate(opts: CandidateEmailTemplateOpts) {
     job.openPositions === null || job.openPositions === undefined ? "" : String(job.openPositions).trim();
   const description = String(job.description || "").trim();
   const hasJobCard = [title, location, employmentType, openPositions, description].some(Boolean);
-  const cta = opts.cta && opts.cta.label && opts.cta.url ? opts.cta : null;
+  const safeCtaUrl = opts.cta?.url ? sanitizeHttpUrl(opts.cta.url) : null;
+  const cta = opts.cta && opts.cta.label && safeCtaUrl ? { label: opts.cta.label, url: safeCtaUrl } : null;
 
   const htmlParagraphs = paragraphs
     .map((line) => `<p style="margin:0 0 12px;font-size:14px;">${escapeHtml(line).replaceAll("\n", "<br/>")}</p>`)

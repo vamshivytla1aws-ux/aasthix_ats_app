@@ -1,14 +1,20 @@
 import { NextResponse } from "next/server";
-import { query } from "@/lib/db";
+import { pool, query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
-import { applicationAccessPredicate, hasJobTeamTable } from "@/lib/applicationVisibility";
+import { applicationAccessPredicate, applicationEditPredicate, hasJobTeamTable } from "@/lib/applicationVisibility";
+import { writeAuditLog } from "@/lib/auditLog";
+import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-async function assertApplicationAccess(appId: number, userId: number): Promise<{ job_id: number } | null> {
+const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" };
+const MAX_ITEMS = 200;
+const MAX_NOTES_LEN = 2000;
+
+async function assertApplicationAccess(appId: number, userId: number, forEdit = false): Promise<{ job_id: number } | null> {
   const hasTeam = await hasJobTeamTable();
-  const pred = applicationAccessPredicate("a", "$2", hasTeam);
+  const pred = forEdit ? applicationEditPredicate("a", "$2", hasTeam) : applicationAccessPredicate("a", "$2", hasTeam);
   const appRes = await query(
     `SELECT a.id, a.job_id FROM applications a WHERE a.id = $1 AND (${pred}) LIMIT 1`,
     [appId, userId]
@@ -20,13 +26,13 @@ async function assertApplicationAccess(appId: number, userId: number): Promise<{
 export async function GET(_request: Request, { params }: { params: { id: string } }) {
   try {
     const auth = await requirePermission("pipeline.view");
-    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status, headers: NO_STORE_HEADERS });
     const user = auth.access;
-    const appId = Number(params.id);
-    if (!Number.isFinite(appId)) return NextResponse.json({ error: "Invalid application id" }, { status: 400 });
+    const appId = parsePositiveInt(params.id);
+    if (!appId) return NextResponse.json({ error: "Invalid application id" }, { status: 400, headers: NO_STORE_HEADERS });
 
-    const access = await assertApplicationAccess(appId, user.user_id);
-    if (!access) return NextResponse.json({ error: "Application not found" }, { status: 404 });
+    const access = await assertApplicationAccess(appId, user.user_id, false);
+    if (!access) return NextResponse.json({ error: "Application not found" }, { status: 404, headers: NO_STORE_HEADERS });
 
     let rows;
     try {
@@ -47,8 +53,8 @@ export async function GET(_request: Request, { params }: { params: { id: string 
          ORDER BY q.category, q.sort_order, q.id`,
         [appId, access.job_id]
       );
-    } catch (e: any) {
-      if (e?.code === "42703") {
+    } catch (e: unknown) {
+      if ((e as { code?: string })?.code === "42703") {
         rows = await query(
           `SELECT
              q.id AS question_id,
@@ -69,66 +75,113 @@ export async function GET(_request: Request, { params }: { params: { id: string 
       } else throw e;
     }
 
-    return NextResponse.json({ checklist: rows.rows });
-  } catch (error: any) {
-    if (error?.code === "42P01") return NextResponse.json({ checklist: [] });
-    return NextResponse.json({ error: "Failed to fetch checklist" }, { status: 500 });
+    return NextResponse.json({ checklist: rows.rows }, { headers: NO_STORE_HEADERS });
+  } catch (error: unknown) {
+    if ((error as { code?: string })?.code === "42P01") {
+      return NextResponse.json({ checklist: [] }, { headers: NO_STORE_HEADERS });
+    }
+    return NextResponse.json({ error: "Failed to fetch checklist" }, { status: 500, headers: NO_STORE_HEADERS });
   }
 }
 
 export async function PUT(request: Request, { params }: { params: { id: string } }) {
   try {
     const auth = await requirePermission("pipeline.manage");
-    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status, headers: NO_STORE_HEADERS });
     const user = auth.access;
-    const appId = Number(params.id);
-    if (!Number.isFinite(appId)) return NextResponse.json({ error: "Invalid application id" }, { status: 400 });
+    const appId = parsePositiveInt(params.id);
+    if (!appId) return NextResponse.json({ error: "Invalid application id" }, { status: 400, headers: NO_STORE_HEADERS });
 
-    const access = await assertApplicationAccess(appId, user.user_id);
-    if (!access) return NextResponse.json({ error: "Application not found" }, { status: 404 });
+    const access = await assertApplicationAccess(appId, user.user_id, true);
+    if (!access) return NextResponse.json({ error: "Application not found" }, { status: 404, headers: NO_STORE_HEADERS });
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const items = Array.isArray(body?.checklist) ? body.checklist : [];
+    if (items.length > MAX_ITEMS) {
+      return NextResponse.json({ error: `At most ${MAX_ITEMS} checklist items allowed.` }, { status: 400, headers: NO_STORE_HEADERS });
+    }
 
+    const normalizedItems: Array<{ questionId: number; asked: boolean; notes: string | null; rating: number | null }> = [];
     for (const item of items) {
-      const questionId = Number(item?.question_id);
-      if (!Number.isFinite(questionId)) continue;
+      const questionId = parsePositiveInt(item?.question_id);
+      if (!questionId) continue;
       const asked = Boolean(item?.asked);
-      const notes = String(item?.notes || "").trim() || null;
+      const rawNotes = typeof item?.notes === "string" ? item.notes.trim() : "";
+      const notes = rawNotes ? rawNotes.slice(0, MAX_NOTES_LEN) : null;
       let rating: number | null = null;
       if (item?.rating != null && item.rating !== "") {
         const n = Number(item.rating);
         if (Number.isFinite(n) && n >= 1 && n <= 5) rating = Math.round(n);
       }
-      try {
-        await query(
-          `INSERT INTO application_interview_question_feedback (application_id, question_id, asked, notes, rating, updated_at)
-           VALUES ($1, $2, $3, $4, $5, NOW())
-           ON CONFLICT (application_id, question_id)
-           DO UPDATE SET
-             asked = EXCLUDED.asked,
-             notes = EXCLUDED.notes,
-             rating = EXCLUDED.rating,
-             updated_at = NOW()`,
-          [appId, questionId, asked, notes, rating]
-        );
-      } catch (e: any) {
-        if (e?.code === "42703") {
-          await query(
-            `INSERT INTO application_interview_question_feedback (application_id, question_id, asked, notes, updated_at)
-             VALUES ($1, $2, $3, $4, NOW())
+      normalizedItems.push({ questionId, asked, notes, rating });
+    }
+
+    if (normalizedItems.length === 0) {
+      return NextResponse.json({ ok: true }, { headers: NO_STORE_HEADERS });
+    }
+
+    // Verify all question_ids belong to this application's job (prevents cross-job IDOR).
+    const requestedIds = Array.from(new Set(normalizedItems.map((i) => i.questionId)));
+    const validQRes = await query(
+      `SELECT id FROM job_interview_questions WHERE job_id = $1 AND id = ANY($2::bigint[])`,
+      [access.job_id, requestedIds],
+    );
+    const validIds = new Set((validQRes.rows as Array<{ id: number }>).map((r) => Number(r.id)));
+    const validItems = normalizedItems.filter((i) => validIds.has(i.questionId));
+    if (validItems.length !== requestedIds.length) {
+      return NextResponse.json(
+        { error: "One or more checklist questions do not belong to this job." },
+        { status: 400, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      for (const item of validItems) {
+        try {
+          await client.query(
+            `INSERT INTO application_interview_question_feedback (application_id, question_id, asked, notes, rating, updated_at)
+             VALUES ($1, $2, $3, $4, $5, NOW())
              ON CONFLICT (application_id, question_id)
-             DO UPDATE SET asked = EXCLUDED.asked, notes = EXCLUDED.notes, updated_at = NOW()`,
-            [appId, questionId, asked, notes]
+             DO UPDATE SET
+               asked = EXCLUDED.asked,
+               notes = EXCLUDED.notes,
+               rating = EXCLUDED.rating,
+               updated_at = NOW()`,
+            [appId, item.questionId, item.asked, item.notes, item.rating]
           );
-        } else throw e;
+        } catch (e: unknown) {
+          if ((e as { code?: string })?.code === "42703") {
+            await client.query(
+              `INSERT INTO application_interview_question_feedback (application_id, question_id, asked, notes, updated_at)
+               VALUES ($1, $2, $3, $4, NOW())
+               ON CONFLICT (application_id, question_id)
+               DO UPDATE SET asked = EXCLUDED.asked, notes = EXCLUDED.notes, updated_at = NOW()`,
+              [appId, item.questionId, item.asked, item.notes]
+            );
+          } else throw e;
+        }
       }
+      await client.query("COMMIT");
+    } catch (e) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw e;
+    } finally {
+      client.release();
     }
-    return NextResponse.json({ ok: true });
-  } catch (error: any) {
-    if (error?.code === "42P01") {
-      return NextResponse.json({ error: "Run latest migrations to enable interview checklist" }, { status: 400 });
+
+    await writeAuditLog({
+      actorUserId: user.user_id,
+      action: "interviews.checklist.updated",
+      metadata: { application_id: appId, items: validItems.length },
+    }).catch(() => {});
+
+    return NextResponse.json({ ok: true }, { headers: NO_STORE_HEADERS });
+  } catch (error: unknown) {
+    if ((error as { code?: string })?.code === "42P01") {
+      return NextResponse.json({ error: "Interview checklist is not enabled." }, { status: 503, headers: NO_STORE_HEADERS });
     }
-    return NextResponse.json({ error: "Failed to save checklist" }, { status: 500 });
+    return NextResponse.json({ error: "Failed to save checklist" }, { status: 500, headers: NO_STORE_HEADERS });
   }
 }

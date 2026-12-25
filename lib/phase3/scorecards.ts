@@ -1,4 +1,5 @@
 import { query } from "@/lib/db";
+import { applicationAccessPredicate } from "@/lib/applicationVisibility";
 
 const DEFAULT_TEMPLATE = {
   competencies: [
@@ -102,21 +103,27 @@ export async function createInterviewScorecard(input: {
   };
 }
 
-export async function getCalibrationSummary() {
+export async function getCalibrationSummary(viewerUserId?: number, hasTeam = false) {
+  const params: unknown[] = viewerUserId ? [viewerUserId] : [];
+  const joinSql = viewerUserId ? "JOIN applications a ON a.id = s.application_id" : "";
+  const whereSql = viewerUserId ? `WHERE ${applicationAccessPredicate("a", "$1", hasTeam)}` : "";
   const res = await query(
-    `SELECT interviewer_user_id,
+    `SELECT s.interviewer_user_id,
             COUNT(*)::int AS scorecard_count,
             AVG(CASE
-                  WHEN lower(COALESCE(overall_recommendation, '')) = 'strong_hire' THEN 5
-                  WHEN lower(COALESCE(overall_recommendation, '')) = 'hire' THEN 4
-                  WHEN lower(COALESCE(overall_recommendation, '')) = 'hold' THEN 3
-                  WHEN lower(COALESCE(overall_recommendation, '')) = 'reject' THEN 2
+                  WHEN lower(COALESCE(s.overall_recommendation, '')) = 'strong_hire' THEN 5
+                  WHEN lower(COALESCE(s.overall_recommendation, '')) = 'hire' THEN 4
+                  WHEN lower(COALESCE(s.overall_recommendation, '')) = 'hold' THEN 3
+                  WHEN lower(COALESCE(s.overall_recommendation, '')) = 'reject' THEN 2
                   ELSE 3
                 END)::numeric(10,2) AS recommendation_index
-     FROM interview_scorecards
-     GROUP BY interviewer_user_id
+     FROM interview_scorecards s
+     ${joinSql}
+     ${whereSql}
+     GROUP BY s.interviewer_user_id
      ORDER BY scorecard_count DESC
-     LIMIT 100`
+     LIMIT 100`,
+    params
   );
   return res.rows.map((row: any) => ({
     interviewer_user_id: row.interviewer_user_id != null ? Number(row.interviewer_user_id) : null,

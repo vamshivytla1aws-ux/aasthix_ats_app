@@ -1,14 +1,40 @@
 import { query } from "@/lib/db";
-import { applicationAccessPredicate, hasJobTeamTable } from "@/lib/applicationVisibility";
+import { applicationAccessPredicate, applicationEditPredicate, hasJobTeamTable } from "@/lib/applicationVisibility";
 
 type QueryResultRow = Record<string, unknown>;
+
+function isSchemaCompatError(error: unknown): boolean {
+  const code = (error as { code?: string } | null)?.code;
+  return code === "42703" || code === "42P01";
+}
 
 async function tryApplicationQuery(sql: string, params: unknown[], label: string) {
   try {
     return await query(sql, params);
   } catch (error) {
-    console.warn(`[applicationCard] ${label} failed`, error);
+    if (!isSchemaCompatError(error)) {
+      throw error;
+    }
+    console.warn(`[applicationCard] ${label} falling back (schema compat)`, error);
     return null;
+  }
+}
+
+let interviewDurationColCache: { value: boolean; expiresAt: number } | null = null;
+async function hasInterviewDurationColumn(): Promise<boolean> {
+  const now = Date.now();
+  if (interviewDurationColCache && now < interviewDurationColCache.expiresAt) {
+    return interviewDurationColCache.value;
+  }
+  try {
+    await query(`SELECT interview_duration_minutes FROM applications LIMIT 0`, []);
+    interviewDurationColCache = { value: true, expiresAt: now + 60_000 };
+    return true;
+  } catch (error) {
+    if ((error as { code?: string } | null)?.code === "42703") {
+      interviewDurationColCache = { value: false, expiresAt: now + 15_000 };
+    }
+    return false;
   }
 }
 
@@ -17,6 +43,10 @@ async function fetchApplicationRowsInternal(
   params: unknown[],
   options?: { canEditSql?: string; canEditFallback?: boolean }
 ) {
+  const hasDurationCol = await hasInterviewDurationColumn();
+  const durationSelectSql = hasDurationCol
+    ? "a.interview_duration_minutes,"
+    : "NULL::int AS interview_duration_minutes,";
   const canEditEnhanced = options?.canEditSql ? `${options.canEditSql} AS can_edit,` : "";
   const canEditFallback =
     options?.canEditSql !== undefined
@@ -32,6 +62,7 @@ async function fetchApplicationRowsInternal(
         a.updated_at,
         a.interview_scheduled,
         a.interview_datetime,
+        ${durationSelectSql}
         a.interview_reschedule_reason,
         a.interview_cancel_reason,
         a.interview_no_show,
@@ -64,6 +95,7 @@ async function fetchApplicationRowsInternal(
         j.title AS job_title,
         j.company AS job_company,
         j.location AS job_location,
+        j.status AS job_status,
         ob.status AS onboarding_status,
         hist.interview_round_history
       FROM applications a
@@ -157,6 +189,7 @@ async function fetchApplicationRowsInternal(
         j.title AS job_title,
         j.company AS job_company,
         j.location AS job_location,
+        j.status AS job_status,
         ob.status AS onboarding_status,
         '[]'::json AS interview_round_history
       FROM applications a
@@ -255,11 +288,11 @@ export async function fetchApplicationsRows({
     const queryParams = [...params, viewerUserId];
     const viewerPlaceholder = `$${queryParams.length}`;
     const canEditSql = canManagePipeline
-      ? applicationAccessPredicate("a", viewerPlaceholder, hasTeam)
+      ? applicationEditPredicate("a", viewerPlaceholder, hasTeam)
       : "FALSE";
     const result = await fetchApplicationRowsInternal(whereClause, queryParams, {
       canEditSql,
-      canEditFallback: canManagePipeline,
+      canEditFallback: false,
     });
     return {
       ...result,
@@ -276,7 +309,11 @@ export async function fetchApplicationsRows({
 export async function fetchApplicationCardRow(applicationId: number, userId: number) {
   const hasTeam = await hasJobTeamTable();
   const vis = applicationAccessPredicate("a", "$2", hasTeam);
-  const result = await fetchApplicationRowsInternal(`WHERE a.id = $1 AND ${vis}`, [applicationId, userId]);
+  const canEditSql = applicationEditPredicate("a", "$2", hasTeam);
+  const result = await fetchApplicationRowsInternal(`WHERE a.id = $1 AND ${vis}`, [applicationId, userId], {
+    canEditSql,
+    canEditFallback: false,
+  });
   const row = result.rows[0] as QueryResultRow | undefined;
-  return row ? ({ ...row, can_edit: true } as QueryResultRow) : null;
+  return row ? ({ ...row, can_edit: Boolean(row.can_edit) } as QueryResultRow) : null;
 }

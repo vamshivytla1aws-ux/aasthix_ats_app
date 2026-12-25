@@ -129,6 +129,10 @@ export async function POST(request: Request) {
               current_interview_round_id = CASE WHEN $3::text <> 'Interview' THEN NULL ELSE a.current_interview_round_id END,
               current_interview_round_order = CASE WHEN $3::text <> 'Interview' THEN NULL ELSE a.current_interview_round_order END,
               interview_round_status = CASE WHEN $3::text <> 'Interview' THEN 'not_started' ELSE a.interview_round_status END,
+              external_calendar_event_id = CASE WHEN $3::text <> 'Interview' THEN NULL ELSE a.external_calendar_event_id END,
+              meet_link = CASE WHEN $3::text <> 'Interview' THEN NULL ELSE a.meet_link END,
+              calendar_sync_status = CASE WHEN $3::text <> 'Interview' THEN NULL ELSE a.calendar_sync_status END,
+              calendar_sync_error = CASE WHEN $3::text <> 'Interview' THEN NULL ELSE a.calendar_sync_error END,
               rejected_in_round_order = CASE
                 WHEN $3::text = 'Rejected' THEN COALESCE(a.current_interview_round_order, a.rejected_in_round_order)
                 ELSE a.rejected_in_round_order

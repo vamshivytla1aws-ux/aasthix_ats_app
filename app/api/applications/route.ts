@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
-import { applicationAccessPredicate, hasJobTeamTable, isActiveAssignableUser } from "@/lib/applicationVisibility";
+import { applicationAccessPredicate, applicationEditPredicate, hasJobTeamTable, isActiveAssignableUser } from "@/lib/applicationVisibility";
 import { expireApplicationAlerts, notifyApplicationsAssigned, parseInterviewAttendeeEmails } from "@/lib/applicationLifecycle";
 import { fetchApplicationCardRow, fetchApplicationsRows } from "@/lib/applicationCard";
 import { writeAuditLog } from "@/lib/auditLog";
@@ -499,11 +499,17 @@ export async function GET(request: Request) {
       );
     }
 
+    const activeOnlyRaw = (url?.searchParams.get("active_only") ?? "").trim().toLowerCase();
+    if (activeOnlyRaw === "1" || activeOnlyRaw === "true") {
+      where.push("LOWER(COALESCE(j.status, 'Open')) NOT IN ('closed', 'filled', 'on hold', 'draft')");
+    }
+
     if (q.length > 0) {
-      params.push(`%${q}%`);
+      const escapedQ = q.slice(0, 120).replace(/[\\%_]/g, "\\$&");
+      params.push(`%${escapedQ}%`);
       const p = `$${params.length}`;
       where.push(
-        `(c.full_name ILIKE ${p} OR COALESCE(c.email, '') ILIKE ${p} OR COALESCE(c.phone, '') ILIKE ${p} OR COALESCE(j.title, '') ILIKE ${p} OR COALESCE(j.company, '') ILIKE ${p})`
+        `(c.full_name ILIKE ${p} ESCAPE '\\' OR COALESCE(c.email, '') ILIKE ${p} ESCAPE '\\' OR COALESCE(c.phone, '') ILIKE ${p} ESCAPE '\\' OR COALESCE(j.title, '') ILIKE ${p} ESCAPE '\\' OR COALESCE(j.company, '') ILIKE ${p} ESCAPE '\\')`
       );
     }
 
@@ -766,7 +772,7 @@ export async function PATCH(request: Request) {
 
     const body = await request.json();
     const {
-      id,
+      id: rawId,
       stage,
       interview_scheduled,
       interview_datetime,
@@ -826,22 +832,34 @@ export async function PATCH(request: Request) {
       );
     }
 
+    let validatedInterviewDatetime = interview_datetime;
+    if (interview_datetime !== undefined && interview_datetime !== null && String(interview_datetime).trim() !== "") {
+      const parsedDt = new Date(String(interview_datetime).trim());
+      if (Number.isNaN(parsedDt.getTime())) {
+        return NextResponse.json({ error: "interview_datetime must be a valid ISO date/time." }, { status: 400 });
+      }
+      validatedInterviewDatetime = parsedDt.toISOString();
+    }
+
     const assigned_recruiter_user_id = (body as { assigned_recruiter_user_id?: number | null }).assigned_recruiter_user_id;
     const hasTeam = await hasJobTeamTable();
-    const accessWhere2 = applicationAccessPredicate("applications", "$2", hasTeam);
-    const accessWhere4 = applicationAccessPredicate("applications", "$4", hasTeam);
-      const accessWhere13 = applicationAccessPredicate("applications", "$13", hasTeam);
-      const accessWhere5 = applicationAccessPredicate("applications", "$5", hasTeam);
-    const accessWhereA2 = applicationAccessPredicate("a", "$2", hasTeam);
+    const accessWhere2 = applicationEditPredicate("applications", "$2", hasTeam);
+    const accessWhere4 = applicationEditPredicate("applications", "$4", hasTeam);
+    const accessWhere13 = applicationEditPredicate("applications", "$13", hasTeam);
+    const accessWhere5 = applicationEditPredicate("applications", "$5", hasTeam);
+    const accessWhereA2 = applicationEditPredicate("a", "$2", hasTeam);
 
-    if (!id) {
-      return NextResponse.json({ error: "id is required" }, { status: 400 });
+    const parsedId = parsePositiveInt(rawId);
+    if (!parsedId) {
+      return NextResponse.json({ error: "Valid numeric id is required" }, { status: 400 });
     }
+    const id = parsedId;
 
     const removeFromInterviewsBoard =
       (body as { remove_from_interviews_board?: boolean }).remove_from_interviews_board === true;
 
     if (removeFromInterviewsBoard) {
+      const preRemovalMeeting = await loadInterviewMeetingContext(id, user.user_id, accessWhereA2).catch(() => null);
       const upd = await query(
         `
         UPDATE applications
@@ -877,8 +895,13 @@ export async function PATCH(request: Request) {
         );
       }
       const row0 = upd.rows[0] as { id: number; candidate_id: number };
+      await writeAuditLog({
+        actorUserId: user.user_id,
+        action: "interviews.removed_from_board",
+        metadata: { application_id: row0.id, candidate_id: row0.candidate_id },
+      }).catch(() => {});
       try {
-        const existingMeeting = await loadInterviewMeetingContext(row0.id, user.user_id, accessWhereA2);
+        const existingMeeting = preRemovalMeeting;
         if (existingMeeting?.external_calendar_event_id) {
           const syncResult = await syncInterviewMeeting({
             action: "cancel",
@@ -1077,22 +1100,30 @@ export async function PATCH(request: Request) {
         ? interview_status_note.trim().slice(0, 2000)
         : null;
 
+    let normalizedInterviewNoShow: boolean | undefined = interview_no_show;
     if (stage !== undefined && stage !== "Interview") {
       normalizedInterviewSubstatus = null;
       normalizedInterviewCompletedAt = null;
       normalizedInterviewStatusNote = null;
+      normalizedInterviewNoShow = false;
     }
-    if (interview_cancel_reason !== undefined) {
-      normalizedInterviewSubstatus = interview_cancel_reason ? "cancelled" : normalizedInterviewSubstatus;
+    if (interview_cancel_reason !== undefined && interview_cancel_reason) {
+      normalizedInterviewSubstatus = "cancelled";
       normalizedInterviewCompletedAt = null;
+      normalizedInterviewNoShow = false;
     }
     if (typeof interview_no_show === "boolean" && interview_no_show) {
       normalizedInterviewSubstatus = "no_show";
       normalizedInterviewCompletedAt = null;
       normalizedInterviewStatusNote = normalizedInterviewStatusNote || "Marked as no-show";
+    } else if (normalizedInterviewSubstatus === "no_show") {
+      normalizedInterviewNoShow = true;
+      normalizedInterviewCompletedAt = null;
+      normalizedInterviewStatusNote = normalizedInterviewStatusNote || "Marked as no-show";
     }
     if (normalizedInterviewSubstatus === "completed_followup") {
       normalizedInterviewCompletedAt = new Date().toISOString();
+      normalizedInterviewNoShow = false;
       normalizedInterviewStatusNote =
         normalizedInterviewStatusNote || "Interview completed — follow up for next round";
     }
@@ -1100,11 +1131,16 @@ export async function PATCH(request: Request) {
       interview_substatus === undefined &&
       typeof interview_scheduled === "boolean" &&
       interview_scheduled === true &&
-      typeof interview_datetime === "string"
+      typeof validatedInterviewDatetime === "string"
     ) {
       normalizedInterviewSubstatus = "scheduled";
       normalizedInterviewCompletedAt = null;
-      normalizedInterviewStatusNote = null;
+      normalizedInterviewNoShow = false;
+      if (interview_status_note === undefined) {
+        normalizedInterviewStatusNote = null;
+      }
+    } else if (normalizedInterviewSubstatus === "scheduled" && normalizedInterviewNoShow === undefined) {
+      normalizedInterviewNoShow = false;
     }
     if (
       interview_decision === "next_round" ||
@@ -1114,6 +1150,7 @@ export async function PATCH(request: Request) {
       normalizedInterviewSubstatus = null;
       normalizedInterviewCompletedAt = null;
       normalizedInterviewStatusNote = null;
+      normalizedInterviewNoShow = false;
     }
 
     const willReject = stage === "Rejected" || interview_decision === "rejected";
@@ -1137,10 +1174,10 @@ export async function PATCH(request: Request) {
       id,
       stage,
       interview_scheduled,
-      interview_datetime,
+      interview_datetime: validatedInterviewDatetime,
       interview_reschedule_reason,
       interview_cancel_reason,
-      interview_no_show,
+      interview_no_show: normalizedInterviewNoShow,
       reminder_sent,
       interview_substatus: normalizedInterviewSubstatus,
       interview_completed_at: normalizedInterviewCompletedAt,
@@ -1153,6 +1190,17 @@ export async function PATCH(request: Request) {
 
     if (result.rowCount === 0) {
       return NextResponse.json({ error: "Application not found" }, { status: 404 });
+    }
+
+    if (interview_duration_minutes !== undefined) {
+      await query(
+        `UPDATE applications SET interview_duration_minutes = $3 WHERE id = $1 AND (${accessWhere2})`,
+        [id, user.user_id, normalizedInterviewDurationMinutes]
+      ).catch((err: unknown) => {
+        if ((err as { code?: string })?.code !== "42703") {
+          console.error("Failed to persist interview_duration_minutes", err);
+        }
+      });
     }
 
     const updated = result.rows[0] as {
@@ -1409,6 +1457,12 @@ export async function PATCH(request: Request) {
               status = 'Selected',
               selected_after_rounds = COALESCE(current_interview_round_order, selected_after_rounds),
               final_outcome = 'selected',
+              interview_scheduled = FALSE,
+              interview_datetime = NULL,
+              interview_no_show = FALSE,
+              interview_attendee_emails = '[]'::jsonb,
+              current_interview_round_id = NULL,
+              current_interview_round_order = NULL,
               interview_round_status = 'completed',
               interview_substatus = NULL,
               interview_completed_at = NULL,
@@ -1446,6 +1500,12 @@ export async function PATCH(request: Request) {
               status = 'Rejected',
               rejected_in_round_order = COALESCE(current_interview_round_order, rejected_in_round_order),
               final_outcome = 'rejected',
+              interview_scheduled = FALSE,
+              interview_datetime = NULL,
+              interview_no_show = FALSE,
+              interview_attendee_emails = '[]'::jsonb,
+              current_interview_round_id = NULL,
+              current_interview_round_order = NULL,
               interview_round_status = 'rejected',
               interview_substatus = NULL,
               interview_completed_at = NULL,
@@ -1524,6 +1584,10 @@ export async function PATCH(request: Request) {
     let calendarProvider = prevExternalCalendarEventId || prevMeetLink || prevCalendarSyncStatus ? "google" : null;
     let calendarLastSyncedAt: string | null = null;
 
+    const prevDtMs = prevInterviewDatetime ? Date.parse(prevInterviewDatetime) : null;
+    const nextDtMs = updated.interview_datetime ? Date.parse(String(updated.interview_datetime)) : null;
+    const dtActuallyChanged = prevDtMs !== null && nextDtMs !== null && prevDtMs !== nextDtMs;
+
     const shouldUpsertGoogleMeeting =
       skip_google_sync !== true &&
       updated.stage === "Interview" &&
@@ -1533,25 +1597,24 @@ export async function PATCH(request: Request) {
       updated.interview_substatus !== "cancelled" &&
       Boolean(updated.interview_datetime) &&
       (
-        typeof interview_datetime === "string" ||
+        typeof validatedInterviewDatetime === "string" ||
         typeof interview_scheduled === "boolean" ||
-        interview_attendee_emails !== undefined ||
-        prevExternalCalendarEventId != null
+        interview_attendee_emails !== undefined
       );
 
     const shouldCancelGoogleMeeting =
       prevExternalCalendarEventId != null &&
       (
         removeFromInterviewsBoard ||
-        interview_cancel_reason !== undefined ||
-        (updated.stage === "Interview" &&
-          (updated.interview_substatus === "cancelled" ||
-            updated.interview_scheduled === false ||
-            !updated.interview_datetime))
+        Boolean(interview_cancel_reason) ||
+        updated.stage !== "Interview" ||
+        updated.interview_substatus === "cancelled" ||
+        updated.interview_scheduled === false ||
+        !updated.interview_datetime
       );
 
-    // isReschedule must be computed before the sync block so inviteMode can be derived.
-    const isRescheduleForSync = prevInterviewDatetime !== null;
+    // Mark as rescheduled only when an existing interview datetime actually changed.
+    const isRescheduleForSync = prevInterviewDatetime !== null && dtActuallyChanged;
 
     if (shouldUpsertGoogleMeeting || shouldCancelGoogleMeeting) {
       const meetingContext = await loadInterviewMeetingContext(updated.id, user.user_id, accessWhereA2);
@@ -1939,10 +2002,37 @@ export async function PATCH(request: Request) {
             : calendarSyncStatus === "calendar_event_cancelled"
               ? "Calendar invite cancelled"
               : calendarSyncStatus === "calendar_sync_failed"
-                ? `Calendar sync failed${calendarSyncError ? `: ${calendarSyncError}` : ""}`
+                ? "Calendar sync failed — verify Google Calendar in Settings"
                 : "Calendar connection unavailable",
       });
     }
+    if (
+      typeof interview_scheduled === "boolean" ||
+      typeof validatedInterviewDatetime === "string" ||
+      interview_substatus !== undefined ||
+      interview_no_show !== undefined ||
+      Boolean(interview_cancel_reason)
+    ) {
+      await writeAuditLog({
+        actorUserId: user.user_id,
+        action: interview_cancel_reason
+          ? "interviews.cancelled"
+          : normalizedInterviewNoShow
+            ? "interviews.no_show"
+            : normalizedInterviewSubstatus === "completed_followup"
+              ? "interviews.completed"
+              : isRescheduleForSync
+                ? "interviews.rescheduled"
+                : "interviews.updated",
+        metadata: {
+          application_id: updated.id,
+          stage: updated.stage,
+          interview_substatus: updated.interview_substatus ?? null,
+          interview_datetime: updated.interview_datetime ?? null,
+        },
+      }).catch(() => {});
+    }
+
     for (const event of trackingEvents) {
       await appendCandidateTrackingEvent({
         userId: user.user_id,
