@@ -70,8 +70,18 @@ export type VoucherInput = {
   lines: BookLine[];
   reversesId?: number;
 };
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
 const digest = (value: unknown) =>
-  createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  createHash("sha256").update(canonicalJson(value)).digest("hex");
 export function money(value: unknown, zero = false): number {
   if (
     typeof value !== "number" ||
@@ -646,22 +656,42 @@ export async function postEntry(
   ) {
     const partnerAccount =
       input.template === "advance_expense" ? credit : debit;
-    const priorBalance = Number(
-      (
-        await db.query(
-          `SELECT COALESCE(sum(l.credit_minor-l.debit_minor),0)::text AS balance
-      FROM finance_voucher_lines l JOIN finance_vouchers v ON v.id=l.voucher_id
-      WHERE l.workspace_id=$1 AND l.account_id=$2 AND v.voucher_date<=$3 AND v.idempotency_key<>$4`,
-          [workspace, partnerAccount, input.date, input.idempotencyKey],
-        )
-      ).rows[0].balance,
-    );
+    const balanceRows = (
+      await db.query(
+        `SELECT v.voucher_date::text AS dt,
+                COALESCE(sum(l.credit_minor-l.debit_minor),0)::text AS delta
+         FROM finance_voucher_lines l JOIN finance_vouchers v ON v.id=l.voucher_id
+         WHERE l.workspace_id=$1 AND l.account_id=$2 AND v.idempotency_key<>$3
+         GROUP BY v.voucher_date
+         ORDER BY v.voucher_date ASC`,
+        [workspace, partnerAccount, input.idempotencyKey],
+      )
+    ).rows as Array<{ dt: string; delta: string }>;
+    const sign = input.template === "advance_expense" ? -1 : 1;
+    let runningBefore = 0;
+    let minFromPostingDate = Number.POSITIVE_INFINITY;
+    let insertedPosting = false;
+    for (const row of balanceRows) {
+      if (!insertedPosting && row.dt > input.date) {
+        minFromPostingDate = Math.min(minFromPostingDate, runningBefore);
+        insertedPosting = true;
+      }
+      runningBefore += sign * Number(row.delta);
+      if (row.dt >= input.date) {
+        minFromPostingDate = Math.min(minFromPostingDate, runningBefore);
+        if (row.dt === input.date) insertedPosting = true;
+      }
+    }
+    if (!insertedPosting) {
+      minFromPostingDate = Math.min(minFromPostingDate, runningBefore);
+    }
     const available =
-      input.template === "advance_expense" ? -priorBalance : priorBalance;
-    if (amount > available)
+      minFromPostingDate === Number.POSITIVE_INFINITY ? 0 : minFromPostingDate;
+    if (amount > available) {
       throw new FinanceError(
-        "This amount exceeds the available partner account balance on the posting date.",
+        "This amount exceeds the available partner account balance on the posting date or drives a later date negative.",
       );
+    }
   }
   const voucherId = await postVoucher(db, workspace, actor, {
     date: input.date,

@@ -143,10 +143,11 @@ export function Form({
         }}
         onSubmit={async (event) => {
           event.preventDefault();
+          const formEl = event.currentTarget;
           setBusy(true);
           setError("");
           try {
-            const values = new FormData(event.currentTarget),
+            const values = new FormData(formEl),
               body: Record<string, unknown> = {
                 ...base,
                 idempotencyKey: key.current,
@@ -171,7 +172,8 @@ export function Form({
               else body[field.name] = raw;
             }
             await action(body);
-            // Retain the retry key until the form changes, so repeated clicks cannot post twice.
+            formEl.reset();
+            key.current = crypto.randomUUID();
             onDone?.();
           } catch (cause) {
             setError(
@@ -252,7 +254,7 @@ export function Form({
           </button>
         </fieldset>
         {error && (
-          <p role="alert" className="mt-3 text-sm text-red-700">
+          <p role="alert" className="mt-3 text-sm text-rose-700 dark:text-rose-300">
             {error}
           </p>
         )}

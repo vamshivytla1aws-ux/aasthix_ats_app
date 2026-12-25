@@ -5,6 +5,7 @@ import { getWorkspace } from "@/lib/finance/service";
 import {
   audit,
   bookTransaction,
+  canonicalJson,
   canPost,
   checkPeriod,
   createBill,
@@ -168,7 +169,7 @@ export async function POST(request: Request) {
       )
         throw new FinanceError("A save reference is required.");
       const hash = createHash("sha256")
-        .update(JSON.stringify(input))
+        .update(canonicalJson(input))
         .digest("hex");
       const prior = (
         await db.query(

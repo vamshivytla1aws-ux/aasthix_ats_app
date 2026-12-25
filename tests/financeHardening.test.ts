@@ -42,6 +42,7 @@ import { GET as transactionsGet } from "@/app/api/finance/transactions/route";
 import { GET as batchesGet } from "@/app/api/finance/batches/route";
 import { POST as importSnapshotPost } from "@/app/api/finance/import-snapshot/route";
 import { paise } from "@/components/finance/BookControls";
+import { canonicalJson } from "@/lib/finance/books";
 
 const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
 
@@ -109,5 +110,12 @@ describe("Finance Hardening (Zero Data Changes)", () => {
     expect(read("app/api/finance/partner-accounts/route.ts")).toContain("parsePositiveInt");
     const migSqlOnly = read("migrations/0136_finance_indexes.sql").replace(/--.*$/gm, "");
     expect(migSqlOnly).not.toMatch(/\b(DELETE|UPDATE|TRUNCATE|DROP|ALTER TABLE)\b/i);
+  });
+
+  it("hashes idempotency payloads canonically regardless of key order", () => {
+    expect(canonicalJson({ b: 2, a: { y: 1, x: 2 }, c: undefined })).toBe(
+      canonicalJson({ a: { x: 2, y: 1 }, b: 2 }),
+    );
+    expect(read("components/finance/BookPanels.tsx")).not.toContain("window.confirm");
   });
 });

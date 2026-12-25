@@ -650,6 +650,7 @@ export function BackupPanel({
       checksum: string;
       tables: Array<{ table: string; count: number }>;
     } | null>(null),
+    [confirmingRestore, setConfirmingRestore] = React.useState(false),
     [busy, setBusy] = React.useState(false);
   async function run(work: () => Promise<void>) {
     setBusy(true);
@@ -704,6 +705,7 @@ export function BackupPanel({
                   throw new Error("Choose an archive up to 50 MB.");
                 const backup = JSON.parse(await file.text());
                 setPreview(null);
+                setConfirmingRestore(false);
                 setArchive(backup);
                 const result = await apiFetchJson<{ preview: typeof preview }>(
                   "/api/finance/restore/preview",
@@ -725,34 +727,61 @@ export function BackupPanel({
             headers={["Table", "Records"]}
             rows={preview.tables.map((t) => [t.table, t.count])}
           />
-          <button
-            className={UI.secondaryButton + " mt-3"}
-            disabled={busy || !enabled}
-            onClick={() => {
-              if (
-                !window.confirm(
-                  "Restore this Finance archive? Current Finance records will be replaced and a pre-restore archive retained.",
-                )
-              )
-                return;
-              void run(async () => {
-                await apiFetchJson("/api/finance/restore/apply", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({
-                    backup: archive,
-                    confirmation: preview.checksum,
-                  }),
-                });
-                setPreview(null);
-                setArchive(null);
-                await refresh();
-                notify("Finance archive restored and verified.");
-              });
-            }}
-          >
-            Confirm Finance restore
-          </button>
+          {!confirmingRestore ? (
+            <button
+              type="button"
+              className={UI.secondaryButton + " mt-3"}
+              disabled={busy || !enabled}
+              onClick={() => setConfirmingRestore(true)}
+            >
+              Confirm Finance restore
+            </button>
+          ) : (
+            <div
+              role="alertdialog"
+              aria-label="Confirm Finance restore"
+              className="mt-3 space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100"
+            >
+              <p>
+                Restore this Finance archive? Current Finance records will be
+                replaced and a pre-restore archive will be retained.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className={UI.primaryButton + " py-1.5 text-xs"}
+                  disabled={busy || !enabled}
+                  onClick={() => {
+                    void run(async () => {
+                      await apiFetchJson("/api/finance/restore/apply", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          backup: archive,
+                          confirmation: preview.checksum,
+                        }),
+                      });
+                      setPreview(null);
+                      setArchive(null);
+                      setConfirmingRestore(false);
+                      await refresh();
+                      notify("Finance archive restored and verified.");
+                    });
+                  }}
+                >
+                  {busy ? "Restoring…" : "Yes, restore archive"}
+                </button>
+                <button
+                  type="button"
+                  className={UI.secondaryButton + " py-1.5 text-xs"}
+                  disabled={busy}
+                  onClick={() => setConfirmingRestore(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </Card>
@@ -776,13 +805,15 @@ export function DocumentsPanel({
         className="mt-3 grid gap-3 sm:grid-cols-3"
         onSubmit={async (e) => {
           e.preventDefault();
+          const formEl = e.currentTarget;
           setBusy(true);
           setMessage("");
           try {
             await apiFetchJson("/api/finance/books/documents", {
               method: "POST",
-              body: new FormData(e.currentTarget),
+              body: new FormData(formEl),
             });
+            formEl.reset();
             await refresh();
             setMessage("Document saved.");
           } catch (error) {

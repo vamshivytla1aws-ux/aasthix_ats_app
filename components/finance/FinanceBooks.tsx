@@ -28,6 +28,29 @@ import {
   SettingsPanel,
 } from "./BookPanels";
 const endpoint = "/api/finance/books";
+
+function formatAuditDetail(detail: unknown): React.ReactNode {
+  if (!detail || typeof detail !== "object") {
+    return detail == null ? "—" : String(detail);
+  }
+  const entries = Object.entries(detail as Record<string, unknown>).filter(([, v]) => v !== undefined && v !== null && v !== "");
+  if (entries.length === 0) return "—";
+  return (
+    <div className="flex flex-wrap gap-1.5 text-xs">
+      {entries.slice(0, 8).map(([k, v]) => (
+        <span
+          key={k}
+          className="inline-flex items-center gap-1 rounded-md border border-[var(--ats-border)] bg-[var(--ats-bg-subtle)] px-1.5 py-0.5"
+        >
+          <span className="font-medium text-[var(--ats-text-muted)]">{k.replace(/_/g, " ")}:</span>
+          <span className="text-[var(--ats-text)]">
+            {typeof v === "object" ? JSON.stringify(v) : String(v)}
+          </span>
+        </span>
+      ))}
+    </div>
+  );
+}
 const tabs = {
   dashboard: "Dashboard",
   partners: "Partners",
@@ -392,7 +415,7 @@ export default function FinanceBooks() {
       {message && (
         <p
           role="status"
-          className="mb-4 rounded-lg bg-teal-50 p-3 text-sm text-teal-900"
+          className="mb-4 rounded-lg border border-teal-200 bg-teal-50 p-3 text-sm text-[#0d3b38] dark:border-teal-800 dark:bg-teal-950/40 dark:text-teal-100"
         >
           {message}
         </p>
@@ -483,7 +506,7 @@ export default function FinanceBooks() {
         )}
       </div>
       {data.provisional && (
-        <p className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+        <p className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
           Reports are provisional. {data.unresolved} original source rows need
           classification for bookkeeping reports.{" "}
           {originalImport
@@ -1481,7 +1504,7 @@ export default function FinanceBooks() {
                   String(a.created_at),
                   a.actor_id,
                   a.action,
-                  JSON.stringify(a.detail),
+                  formatAuditDetail(a.detail),
                 ])}
               />
             </Card>
