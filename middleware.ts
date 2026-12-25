@@ -49,7 +49,8 @@ export async function middleware(req: NextRequest) {
     pathname.startsWith("/ai-interview") ||
     pathname.startsWith("/chat/external/") ||
     pathname.startsWith("/client-portal/") ||
-    pathname.startsWith("/schedule/")
+    pathname.startsWith("/schedule/") ||
+    pathname.startsWith("/test/")
   ) {
     const res = NextResponse.next();
     if (shouldNoIndex) {

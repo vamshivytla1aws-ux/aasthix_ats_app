@@ -6,6 +6,9 @@ export function normalizeEvaluatorScoreTo100(
   raw: unknown,
   qualityFromModel?: "high-quality" | "average" | "weak"
 ): number {
+  if (raw === null || raw === undefined || (typeof raw === "string" && raw.trim() === "")) {
+    return 65;
+  }
   const n = typeof raw === "number" ? raw : Number(raw);
   if (!Number.isFinite(n)) return 65;
 

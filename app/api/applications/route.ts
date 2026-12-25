@@ -15,6 +15,7 @@ import { ATS_TIMEZONE_LABEL, formatInAtsTimezone } from "@/lib/timezones";
 import { recordStageTransition } from "@/lib/recruitmentIntelligence/stageHistory";
 import { getSlaSettings } from "@/lib/slaSettings";
 import { parsePositiveInt } from "@/lib/security";
+import { getPublicBaseUrl } from "@/lib/publicUrl";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -1549,11 +1550,10 @@ export async function PATCH(request: Request) {
 
     if (movedToScreening) {
       try {
-        const origin = new URL(request.url).origin;
         await createAndSendScreeningTest({
           applicationId: updated.id,
           userId: Number(user.user_id),
-          origin,
+          origin: getPublicBaseUrl(),
           reason: "auto",
           sendEmail: send_email === true,
         });

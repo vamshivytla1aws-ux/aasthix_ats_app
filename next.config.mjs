@@ -8,6 +8,12 @@ const nextConfig = {
   async headers() {
     return [
       {
+        source: "/test/:path*",
+        headers: [
+          { key: "Referrer-Policy", value: "no-referrer" },
+        ],
+      },
+      {
         source: "/(.*)",
         headers: [
           { key: "X-Content-Type-Options", value: "nosniff" },

@@ -1,21 +1,23 @@
 import { randomUUID } from "crypto";
-import { pool } from "@/lib/db";
+import { pool, query } from "@/lib/db";
 import { generateScreeningQuestions, SCREENING_GEN_MODEL } from "@/lib/screeningAi";
 import { logScreeningAudit } from "@/lib/screeningAudit";
 import { sendEmailMessage } from "@/lib/sendEmail";
 import { buildCandidateEmailTemplate } from "@/lib/candidateEmailTemplate";
+import { ATS_TIMEZONE, ATS_TIMEZONE_LABEL } from "@/lib/timezones";
 
 function formatDeadline(value: string) {
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return value;
   try {
-    return new Intl.DateTimeFormat("en-IN", {
+    return `${new Intl.DateTimeFormat("en-IN", {
       year: "numeric",
       month: "short",
       day: "2-digit",
       hour: "2-digit",
       minute: "2-digit",
-    }).format(d);
+      timeZone: ATS_TIMEZONE,
+    }).format(d)} ${ATS_TIMEZONE_LABEL}`;
   } catch {
     return d.toLocaleString();
   }
@@ -60,49 +62,80 @@ export async function createAndSendScreeningTest(input: {
   reason: "auto" | "manual_resend";
   sendEmail?: boolean;
 }) {
+  // 1) Read application metadata OUTSIDE the DB transaction so OpenAI calls never hold locks.
+  const preRes = await query(
+    `
+    SELECT
+      a.id AS application_id,
+      a.stage,
+      a.candidate_id,
+      a.job_id,
+      c.full_name AS candidate_name,
+      c.email AS candidate_email,
+      j.title AS job_title,
+      j.description AS job_description
+    FROM applications a
+    JOIN candidates c ON c.id = a.candidate_id
+    JOIN jobs j ON j.id = a.job_id
+    WHERE a.id = $1
+    LIMIT 1
+    `,
+    [input.applicationId],
+  );
+  if (preRes.rowCount === 0) {
+    throw new Error("Application not found");
+  }
+  const preApp = preRes.rows[0] as {
+    application_id: number;
+    stage: string;
+    candidate_id: number;
+    job_id: number;
+    candidate_name: string | null;
+    candidate_email: string | null;
+    job_title: string | null;
+    job_description: string | null;
+  };
+  if (input.reason === "auto" && preApp.stage !== "Screening") {
+    throw new Error("Application is not in Screening stage");
+  }
+
+  // Generate questions BEFORE acquiring the advisory lock / DB transaction.
+  const questions = await generateScreeningQuestions({
+    jobTitle: preApp.job_title || "",
+    jobDescription: preApp.job_description || "",
+    skillsCsv: "",
+    minCount: 5,
+    maxCount: 8,
+  });
+
   const client = await pool.connect();
   let testId = 0;
   let expiresAt = "";
   let token = "";
-  let candidateEmail: string | null = null;
-  let candidateName = "Candidate";
-  let jobTitle = "Job Role";
-  let candidateId = 0;
+  let candidateEmail: string | null = preApp.candidate_email;
+  let candidateName = preApp.candidate_name || "Candidate";
+  let jobTitle = preApp.job_title || "Job Role";
+  let candidateId = preApp.candidate_id;
   let committed = false;
-  let appRow: {
-    application_id: number;
-    candidate_id: number;
-  } | null = null;
 
   try {
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [BigInt(input.applicationId)]);
 
-    const appInfoRes = await client.query(
-      `
-      SELECT
-        a.id AS application_id,
-        a.stage,
-        a.candidate_id,
-        a.job_id,
-        c.full_name AS candidate_name,
-        c.email AS candidate_email,
-        j.title AS job_title,
-        j.description AS job_description
-      FROM applications a
-      JOIN candidates c ON c.id = a.candidate_id
-      JOIN jobs j ON j.id = a.job_id
-      WHERE a.id = $1
-      LIMIT 1
-      `,
-      [input.applicationId]
+    const appCheck = await client.query(
+      `SELECT a.id AS application_id, a.stage, a.candidate_id, a.job_id,
+              c.full_name AS candidate_name, c.email AS candidate_email, j.title AS job_title
+       FROM applications a
+       JOIN candidates c ON c.id = a.candidate_id
+       JOIN jobs j ON j.id = a.job_id
+       WHERE a.id = $1
+       LIMIT 1`,
+      [input.applicationId],
     );
-
-    if (appInfoRes.rowCount === 0) {
+    if (appCheck.rowCount === 0) {
       throw new Error("Application not found");
     }
-
-    const app = appInfoRes.rows[0] as {
+    const app = appCheck.rows[0] as {
       application_id: number;
       stage: string;
       candidate_id: number;
@@ -110,9 +143,7 @@ export async function createAndSendScreeningTest(input: {
       candidate_name: string | null;
       candidate_email: string | null;
       job_title: string | null;
-      job_description: string | null;
     };
-
     if (input.reason === "auto" && app.stage !== "Screening") {
       throw new Error("Application is not in Screening stage");
     }
@@ -121,7 +152,6 @@ export async function createAndSendScreeningTest(input: {
     candidateName = app.candidate_name || "Candidate";
     jobTitle = app.job_title || "Job Role";
     candidateId = app.candidate_id;
-    appRow = { application_id: app.application_id, candidate_id: app.candidate_id };
 
     await client.query(
       `
@@ -131,16 +161,8 @@ export async function createAndSendScreeningTest(input: {
       WHERE application_id = $1
         AND status = 'pending'
       `,
-      [app.application_id]
+      [app.application_id],
     );
-
-    const questions = await generateScreeningQuestions({
-      jobTitle: app.job_title || "",
-      jobDescription: app.job_description || "",
-      skillsCsv: "",
-      minCount: 5,
-      maxCount: 8,
-    });
 
     token = randomUUID().replaceAll("-", "");
     const genModel = process.env.OPENAI_API_KEY ? SCREENING_GEN_MODEL : "rule_based";
@@ -156,7 +178,7 @@ export async function createAndSendScreeningTest(input: {
       )
       RETURNING id, expires_at
       `,
-      [app.application_id, app.candidate_id, app.job_id, input.userId, token, genModel]
+      [app.application_id, app.candidate_id, app.job_id, input.userId, token, genModel],
     );
 
     testId = Number(testRes.rows[0].id);
@@ -168,7 +190,7 @@ export async function createAndSendScreeningTest(input: {
         INSERT INTO screening_test_questions (test_id, question_type, question_text, sort_order, created_at)
         VALUES ($1, $2, $3, $4, NOW())
         `,
-        [testId, q.question_type, q.question_text, q.sort_order]
+        [testId, q.question_type, q.question_text, q.sort_order],
       );
     }
 
@@ -185,21 +207,23 @@ export async function createAndSendScreeningTest(input: {
     client.release();
   }
 
-  if (committed && appRow) {
+  if (committed) {
     await logScreeningAudit({
       event_type: input.reason === "manual_resend" ? "test_resent" : "test_created",
-      application_id: appRow.application_id,
+      application_id: input.applicationId,
       test_id: testId,
-      candidate_id: appRow.candidate_id,
+      candidate_id: candidateId,
       created_by_user_id: input.userId,
       metadata: { reason: input.reason },
     });
   }
 
-  const testUrl = `${input.origin}/test/${testId}?token=${encodeURIComponent(token)}`;
+  const normalizedOrigin = String(input.origin || "").trim().replace(/\/+$/, "");
+  const testUrl = `${normalizedOrigin}/test/${testId}?token=${encodeURIComponent(token)}`;
+  let emailSent = false;
   if (candidateEmail && input.sendEmail !== false) {
     try {
-      await sendScreeningEmail({
+      emailSent = await sendScreeningEmail({
         to: candidateEmail,
         candidateName,
         jobTitle,
@@ -212,20 +236,28 @@ export async function createAndSendScreeningTest(input: {
   }
 
   try {
-    const message =
+    const baseMsg =
       input.reason === "manual_resend"
-        ? "Screening test link resent by recruiter"
-        : "Screening test generated and sent";
+        ? "Screening test link regenerated"
+        : "Screening test generated";
+    const statusSuffix =
+      input.sendEmail === false
+        ? " (email skipped)"
+        : !candidateEmail
+          ? " (no candidate email — share link manually)"
+          : emailSent
+            ? " and emailed to candidate"
+            : " (email delivery failed — share link manually)";
     await pool.query(
       `
       INSERT INTO candidate_activity (candidate_id, type, description, created_at)
       VALUES ($1, 'Screening', $2, NOW())
       `,
-      [candidateId, message]
+      [candidateId, `${baseMsg}${statusSuffix}`],
     );
   } catch {
     // optional table guard
   }
 
-  return { testId, testUrl, expiresAt };
+  return { testId, testUrl, expiresAt, emailSent };
 }

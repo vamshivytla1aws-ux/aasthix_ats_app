@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
+import BrandLogo from "@/components/BrandLogo";
 import { apiFetchJson } from "@/lib/apiClient";
 
 const DEVICE_KEY = "ats-screening-device-id";
@@ -29,7 +30,6 @@ function localDraftKey(testId: number) {
 
 type PublicTest = {
   id: number;
-  application_id: number;
   status: "pending" | "submitted" | "expired";
   expires_at: string;
   submitted_at: string | null;
@@ -59,16 +59,16 @@ export default function ScreeningTestPage() {
   const [deviceId, setDeviceId] = useState("");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "local">("idle");
   const [error, setError] = useState<string | null>(null);
   const [test, setTest] = useState<PublicTest | null>(null);
   const [questions, setQuestions] = useState<PublicQuestion[]>([]);
-  const [warn30, setWarn30] = useState(false);
-  const [warn5, setWarn5] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dirtyRef = useRef(false);
 
   const load = useCallback(async () => {
-    if (!Number.isFinite(testId) || !token) {
+    if (!Number.isInteger(testId) || testId <= 0 || !token) {
       setError("Invalid test link.");
       setLoading(false);
       return;
@@ -80,7 +80,7 @@ export default function ScreeningTestPage() {
     setError(null);
     try {
       const data = await apiFetchJson<{ test: PublicTest; questions: PublicQuestion[] }>(
-        `/api/screening-tests/${testId}/public?token=${encodeURIComponent(token)}&device_id=${encodeURIComponent(dev)}`
+        `/api/screening-tests/${testId}/public?token=${encodeURIComponent(token)}&device_id=${encodeURIComponent(dev)}`,
       );
       setTest(data.test);
       let qs = data.questions || [];
@@ -94,11 +94,15 @@ export default function ScreeningTestPage() {
           }));
         }
       } catch {
-        // ignore
+        // ignore storage errors
       }
       setQuestions(qs);
-    } catch (err: any) {
-      setError(err.message || "Failed to load screening test");
+      dirtyRef.current = false;
+      setSaveStatus("idle");
+    } catch (err: unknown) {
+      setTest(null);
+      setQuestions([]);
+      setError(err instanceof Error ? err.message : "Failed to load screening test");
     } finally {
       setLoading(false);
     }
@@ -113,35 +117,26 @@ export default function ScreeningTestPage() {
     void load();
   }, [load, deviceId]);
 
+  useEffect(() => {
+    if (test?.status !== "pending") return;
+    const t = window.setInterval(() => setNowTick(Date.now()), 15_000);
+    return () => window.clearInterval(t);
+  }, [test?.status]);
+
   const remainingMs = useMemo(() => {
     if (!test?.expires_at) return 0;
-    return Math.max(0, new Date(test.expires_at).getTime() - Date.now());
-  }, [test]);
+    return Math.max(0, new Date(test.expires_at).getTime() - nowTick);
+  }, [test?.expires_at, nowTick]);
 
   const remainingText = useMemo(() => {
-    const totalMins = Math.ceil(remainingMs / 60000);
+    const totalMins = Math.ceil(remainingMs / 60_000);
     const hours = Math.floor(totalMins / 60);
     const mins = totalMins % 60;
     return `${hours}h ${mins}m`;
   }, [remainingMs]);
 
-  useEffect(() => {
-    if (test?.status !== "pending") return;
-    const m30 = 30 * 60 * 1000;
-    const m5 = 5 * 60 * 1000;
-    setWarn30(remainingMs > 0 && remainingMs <= m30);
-    setWarn5(remainingMs > 0 && remainingMs <= m5);
-  }, [remainingMs, test?.status]);
-
-  useEffect(() => {
-    if (test?.status !== "pending") return;
-    const t = setInterval(() => {
-      const ms = test?.expires_at ? Math.max(0, new Date(test.expires_at).getTime() - Date.now()) : 0;
-      setWarn30(ms > 0 && ms <= 30 * 60 * 1000);
-      setWarn5(ms > 0 && ms <= 5 * 60 * 1000);
-    }, 30_000);
-    return () => clearInterval(t);
-  }, [test?.expires_at, test?.status]);
+  const warn30 = test?.status === "pending" && remainingMs > 0 && remainingMs <= 30 * 60 * 1000;
+  const warn5 = test?.status === "pending" && remainingMs > 0 && remainingMs <= 5 * 60 * 1000;
 
   function persistLocalDraft(qs: PublicQuestion[]) {
     try {
@@ -149,7 +144,7 @@ export default function ScreeningTestPage() {
       for (const q of qs) map[String(q.id)] = q.answer_text;
       window.localStorage.setItem(localDraftKey(testId), JSON.stringify(map));
     } catch {
-      // ignore
+      // ignore storage errors
     }
   }
 
@@ -163,8 +158,9 @@ export default function ScreeningTestPage() {
   }
 
   useEffect(() => {
-    if (test?.status !== "pending" || !deviceId || !token) return;
+    if (test?.status !== "pending" || !deviceId || !token || !dirtyRef.current) return;
     if (saveTimer.current) clearTimeout(saveTimer.current);
+    setSaveStatus("saving");
     saveTimer.current = setTimeout(async () => {
       try {
         const answers: Record<string, string> = {};
@@ -174,8 +170,9 @@ export default function ScreeningTestPage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ token, device_id: deviceId, answers }),
         });
+        setSaveStatus("saved");
       } catch {
-        // offline / migration — local draft still works
+        setSaveStatus("local");
       }
     }, 900);
     return () => {
@@ -194,14 +191,13 @@ export default function ScreeningTestPage() {
   }, [test?.status]);
 
   async function submit() {
-    if (!test) return;
-    if (test.status !== "pending") return;
+    if (!test || test.status !== "pending" || submitting) return;
     if (remainingMs <= 0) {
-      setError("This test is expired. Please contact recruiter for resend.");
+      setError("This test link has expired. Please contact your recruiter for a fresh link.");
       return;
     }
     if (questions.some((q) => !q.answer_text.trim())) {
-      setError("Please answer all questions.");
+      setError("Please answer all questions before submitting.");
       return;
     }
     setSubmitting(true);
@@ -222,108 +218,152 @@ export default function ScreeningTestPage() {
         // ignore
       }
       await load();
-    } catch (err: any) {
-      setError(err.message || "Failed to submit screening test");
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to submit screening test");
     } finally {
       setSubmitting(false);
     }
   }
 
-  if (loading) {
-    return (
-      <div className="mx-auto max-w-3xl p-6">
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <div className="h-4 w-40 animate-pulse rounded bg-slate-200" />
-          <div className="mt-4 space-y-3">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <div key={i} className="h-16 animate-pulse rounded bg-slate-100" />
-            ))}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div className="mx-auto max-w-3xl space-y-4 p-4 sm:p-6">
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div className="text-xl font-bold text-slate-900">Screening Test</div>
-        <div className="mt-1 text-sm text-slate-600">
-          {test?.candidate_name || "Candidate"} - {test?.job_title || "Role"}
+    <div className="min-h-screen bg-[#f5f7f6] px-4 py-8">
+      <div className="mx-auto max-w-3xl space-y-4">
+        <div className="overflow-hidden rounded-2xl border border-[#e2e8f0] bg-white shadow-sm">
+          <div className="flex items-center justify-between gap-3 bg-[#0d3b38] px-6 py-4 text-white">
+            <div className="flex items-center gap-3">
+              <div className="rounded-xl bg-white p-1">
+                <BrandLogo size={30} alt="Aasthix Talent" />
+              </div>
+              <div>
+                <div className="text-sm font-semibold">Aasthix Talent</div>
+                <div className="text-[11px] text-teal-100/90">Pre-Interview Screening Assessment</div>
+              </div>
+            </div>
+            {test?.status === "pending" ? (
+              <span className="rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-teal-50">
+                Time left: {remainingText}
+              </span>
+            ) : test?.status === "submitted" ? (
+              <span className="rounded-full bg-emerald-500/20 px-3 py-1 text-xs font-semibold text-emerald-100">
+                Submitted
+              </span>
+            ) : test?.status === "expired" ? (
+              <span className="rounded-full bg-rose-500/20 px-3 py-1 text-xs font-semibold text-rose-100">
+                Expired
+              </span>
+            ) : null}
+          </div>
+
+          {loading ? (
+            <div className="space-y-3 p-6" role="status" aria-label="Loading screening test">
+              <div className="h-5 w-48 animate-pulse rounded bg-slate-200" />
+              <div className="h-20 animate-pulse rounded-xl bg-slate-100" />
+              <div className="h-20 animate-pulse rounded-xl bg-slate-100" />
+            </div>
+          ) : test ? (
+            <div className="p-6">
+              <h1 className="text-xl font-semibold text-[#0d3b38]">{test.job_title}</h1>
+              <p className="mt-0.5 text-sm text-slate-600">Candidate: {test.candidate_name}</p>
+              {test.status === "pending" ? (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                  <span>
+                    Answers autosave on this device. You can close and resume with the same link until you submit once.
+                  </span>
+                  {saveStatus !== "idle" ? (
+                    <span className="font-medium text-[#0f766e]" aria-live="polite">
+                      {saveStatus === "saving"
+                        ? "Saving draft…"
+                        : saveStatus === "saved"
+                          ? "Draft saved"
+                          : "Saved locally on this browser"}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
-        {test?.status === "pending" ? (
-          <div className="mt-3 inline-flex items-center rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700 ring-1 ring-amber-200">
-            Time left: {remainingText}
+
+        {warn30 ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className={[
+              "rounded-xl border px-4 py-3 text-sm font-medium",
+              warn5 ? "border-rose-200 bg-rose-50 text-rose-900" : "border-amber-200 bg-amber-50 text-amber-900",
+            ].join(" ")}
+          >
+            {warn5
+              ? "Less than 5 minutes left — submit soon or your link may expire."
+              : "Less than 30 minutes remaining to complete this screening."}
           </div>
-        ) : test?.status === "submitted" ? (
-          <div className="mt-3 inline-flex items-center rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200">
-            Submitted
+        ) : null}
+
+        {error ? (
+          <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+            {error}
           </div>
-        ) : (
-          <div className="mt-3 inline-flex items-center rounded-full bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-700 ring-1 ring-rose-200">
-            Expired
-          </div>
-        )}
-        {test?.status === "pending" ? (
-          <p className="mt-3 text-xs text-slate-500">
-            Answers autosave on this device. You can close and resume with the same link on this browser until you submit once.
-          </p>
+        ) : null}
+
+        {!loading && test ? (
+          <>
+            {questions.length > 0 ? (
+              <div className="space-y-3 rounded-2xl border border-[#e2e8f0] bg-white p-4 shadow-sm sm:p-6">
+                {questions.map((q, idx) => (
+                  <div key={q.id} className="rounded-xl border border-[#e2e8f0] bg-[#f5f7f6]/50 p-4">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-[#0f766e]">
+                      Q{idx + 1} · {q.question_type}
+                    </div>
+                    <label htmlFor={`screening-q-${q.id}`} className="mt-1 block text-sm font-semibold text-slate-900">
+                      {q.question_text}
+                    </label>
+                    <textarea
+                      id={`screening-q-${q.id}`}
+                      value={q.answer_text}
+                      onChange={(e) => setAnswer(q.id, e.target.value)}
+                      rows={4}
+                      maxLength={8000}
+                      disabled={test.status !== "pending" || submitting}
+                      className="mt-3 w-full rounded-xl border border-[#e2e8f0] bg-white px-3 py-2 text-sm focus:border-[#0f766e] focus:outline-none focus:ring-1 focus:ring-[#0f766e] disabled:bg-slate-100 disabled:text-slate-600"
+                      placeholder="Write your answer..."
+                    />
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            {test.status === "pending" ? (
+              <button
+                type="button"
+                onClick={() => void submit()}
+                disabled={submitting || remainingMs <= 0}
+                className="w-full rounded-xl bg-[#0f766e] px-4 py-3 text-sm font-semibold text-white transition hover:bg-[#0d5f59] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {submitting ? "Submitting…" : "Submit Once"}
+              </button>
+            ) : test.status === "submitted" ? (
+              <div className="rounded-2xl border border-[#e2e8f0] bg-white p-6 shadow-sm">
+                <div className="text-sm font-semibold text-[#0d3b38]">Submission received</div>
+                <p className="mt-1 text-sm text-slate-600">
+                  Thank you for completing the screening test. Our recruiting team will review your submission and reach out with next steps.
+                </p>
+                {test.score != null ? (
+                  <div className="mt-3 rounded-xl border border-[#e2e8f0] bg-[#f5f7f6] p-3 text-xs text-slate-700">
+                    <div>
+                      <strong>Score:</strong> {test.score} / 100
+                    </div>
+                    {test.feedback ? <div className="mt-1">{test.feedback}</div> : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-[#e2e8f0] bg-white p-6 text-sm text-slate-700 shadow-sm">
+                This screening test link has expired. Please reply to your recruiter’s email to request a new link.
+              </div>
+            )}
+          </>
         ) : null}
       </div>
-
-      {warn30 && test?.status === "pending" ? (
-        <div
-          className={[
-            "rounded-xl border px-4 py-3 text-sm",
-            warn5 ? "border-rose-200 bg-rose-50 text-rose-900" : "border-amber-200 bg-amber-50 text-amber-900",
-          ].join(" ")}
-        >
-          {warn5
-            ? "Less than 5 minutes left — submit soon or your link may expire."
-            : "Less than 30 minutes remaining to complete this screening."}
-        </div>
-      ) : null}
-
-      {error ? <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div> : null}
-
-      <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
-        {questions.map((q, idx) => (
-          <div key={q.id} className="rounded-xl border border-slate-200 p-4">
-            <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-              Q{idx + 1} - {q.question_type}
-            </div>
-            <div className="mt-1 text-sm font-semibold text-slate-900">{q.question_text}</div>
-            <textarea
-              value={q.answer_text}
-              onChange={(e) => setAnswer(q.id, e.target.value)}
-              rows={4}
-              disabled={test?.status !== "pending" || submitting}
-              className="mt-3 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-60"
-              placeholder="Write your answer..."
-            />
-          </div>
-        ))}
-      </div>
-
-      {test?.status === "pending" ? (
-        <button
-          type="button"
-          onClick={submit}
-          disabled={submitting || remainingMs <= 0}
-          className="w-full rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
-        >
-          {submitting ? "Submitting..." : "Submit Once"}
-        </button>
-      ) : (
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <div className="text-sm font-semibold text-slate-900">Evaluation</div>
-          <div className="mt-2 text-sm text-slate-700">
-            Score: {test?.score == null ? "Pending" : `${test.score} / 100`}
-          </div>
-          <div className="mt-1 text-sm text-slate-700">Quality: {test?.quality_flag ?? "Pending"}</div>
-          {test?.feedback ? <div className="mt-2 text-sm text-slate-700">Feedback: {test.feedback}</div> : null}
-        </div>
-      )}
     </div>
   );
 }

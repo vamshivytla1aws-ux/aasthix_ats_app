@@ -67,7 +67,7 @@ export function buildCandidateEmailTemplate(opts: CandidateEmailTemplateOpts) {
   const htmlCta = cta
     ? `
           <p style="margin:16px 0 18px;">
-            <a href="${escapeHtml(cta.url)}" style="display:inline-block;background:#2563EB;color:#FFFFFF;text-decoration:none;padding:10px 14px;border-radius:8px;font-weight:700;">
+            <a href="${escapeHtml(cta.url)}" style="display:inline-block;background:#0f766e;color:#FFFFFF;text-decoration:none;padding:10px 14px;border-radius:8px;font-weight:700;">
               ${escapeHtml(cta.label)}
             </a>
           </p>
@@ -83,7 +83,7 @@ export function buildCandidateEmailTemplate(opts: CandidateEmailTemplateOpts) {
   <body style="margin:0;padding:0;background:#F8FAFC;">
     <div style="max-width:640px;margin:0 auto;padding:24px;">
       <div style="background:#ffffff;border:1px solid #E5E7EB;border-radius:12px;overflow:hidden;">
-        <div style="padding:18px 22px;background:#0F172A;">
+        <div style="padding:18px 22px;background:#0d3b38;">
           <div style="font-family:Arial,sans-serif;color:#ffffff;font-size:18px;font-weight:700;">Aasthix Talent</div>
         </div>
         <div style="padding:20px 22px;font-family:Arial,sans-serif;color:#0F172A;">
