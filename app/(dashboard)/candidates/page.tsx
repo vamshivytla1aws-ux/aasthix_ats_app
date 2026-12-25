@@ -20,10 +20,11 @@ type JobOption = { id: number; title: string; company: string };
 type SavedView = { id: number; page: string; name: string; filters: Record<string, string> };
 type PoolRow = { id: number; name: string; member_count: number; member_ids: number[] };
 type QuickPill = "all" | "Active" | "Placed" | "unapplied" | "no_resume" | "no_phone";
-type CandidateSort = "recent" | "name" | "email" | "location" | "company";
+type CandidateSort = "recent" | "oldest" | "name" | "email" | "location" | "company";
 
 const SORT_OPTIONS: Array<{ value: CandidateSort; label: string }> = [
   { value: "recent", label: "Most recent" },
+  { value: "oldest", label: "Oldest first" },
   { value: "name", label: "Name A–Z" },
   { value: "email", label: "Email A–Z" },
   { value: "location", label: "Location A–Z" },
@@ -64,7 +65,7 @@ function CandidatesPageInner() {
   const [q, setQ] = useListSearchParam<string>("q", "");
   const [location, setLocation] = useListSearchParam<string>("location", "");
   const [skills, setSkills] = useListSearchParam<string>("skills", "");
-  const [sort, setSort] = useListSearchParam<CandidateSort>("sort", "recent", ["recent", "name", "email", "location", "company"]);
+  const [sort, setSort] = useListSearchParam<CandidateSort>("sort", "recent", ["recent", "oldest", "name", "email", "location", "company"]);
   const [pill, setPill] = useListSearchParam<QuickPill>("filter", "all", ["all", "Active", "Placed", "unapplied", "no_resume", "no_phone"]);
 
   const [activePoolId, setActivePoolId] = useState<number | null>(null);
@@ -170,6 +171,7 @@ function CandidatesPageInner() {
       if (sort === "company") return (a.applied_company_names || "").localeCompare(b.applied_company_names || "") || a.id - b.id;
       const ta = new Date(a.created_at || 0).getTime() || 0;
       const tb = new Date(b.created_at || 0).getTime() || 0;
+      if (sort === "oldest") return ta - tb || a.id - b.id;
       return tb - ta || b.id - a.id;
     });
     return sorted;
@@ -225,14 +227,14 @@ function CandidatesPageInner() {
       body: JSON.stringify({ count: visibleRows.length, filters: { q, location, skills, pill, activePoolId } }),
     }).catch(() => {});
 
-    const headers = ["Name", "Email", "Phone", "Location", "Skills", "Latest Job", "Stage", "Source", "Status"];
+    const headers = ["Name", "Email", "Phone", "Location", "Skills", "Latest Job", "Stage", "Source", "Added", "Status"];
     const lines = [headers.join(",")];
     for (const c of visibleRows) {
       lines.push(
         [
           c.full_name || "", c.email || "", c.phone || "", c.location || "",
           c.skills || "", c.latest_job_title || "", c.latest_stage || "",
-          c.source || "UI", c.status || "Active",
+          c.source || "UI", c.created_at ? new Date(c.created_at).toISOString().slice(0, 10) : "", c.status || "Active",
         ]
           .map((v) => csvSafeCell(v))
           .join(",")
@@ -697,6 +699,8 @@ function CandidatesPageInner() {
             onAddToJob={(c) =>
               setAddToJobTargets({ ids: [c.id], label: c.full_name || c.email })
             }
+            sort={sort}
+            onToggleAddedSort={() => setSort(sort === "recent" ? "oldest" : "recent")}
           />
         )}
 

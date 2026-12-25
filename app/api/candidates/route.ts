@@ -126,6 +126,7 @@ export async function GET(request: Request) {
 
     const SORT_SQL: Record<string, string> = {
       recent: "ORDER BY c.created_at DESC NULLS LAST, c.id DESC",
+      oldest: "ORDER BY c.created_at ASC NULLS LAST, c.id ASC",
       name: "ORDER BY LOWER(COALESCE(NULLIF(TRIM(c.full_name), ''), SPLIT_PART(c.email, '@', 1))) ASC, c.id ASC",
       email: "ORDER BY LOWER(COALESCE(c.email, '')) ASC, c.id ASC",
       location: "ORDER BY LOWER(COALESCE(c.location, '')) ASC, c.id ASC",

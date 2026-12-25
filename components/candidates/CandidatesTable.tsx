@@ -3,9 +3,10 @@
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Briefcase, ExternalLink, Eye, Lock, Phone } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Briefcase, ExternalLink, Eye, Lock, Phone } from "lucide-react";
 import RowActionsMenu, { type RowActionItem } from "@/components/enterprise/RowActionsMenu";
 import { normalizeResumeLink } from "@/lib/resumeLink";
+import { formatIstDateTimeTooltip, formatShortDate } from "@/components/jobs/jobTypes";
 
 export type CandidateRow = {
   id: number;
@@ -58,6 +59,8 @@ export default function CandidatesTable({
   onEdit,
   onDelete,
   onAddToJob,
+  sort = "recent",
+  onToggleAddedSort,
 }: {
   rows: CandidateRow[];
   selectedIds: Set<number>;
@@ -67,6 +70,8 @@ export default function CandidatesTable({
   onEdit: (c: CandidateRow) => void;
   onDelete: (c: CandidateRow) => void;
   onAddToJob: (c: CandidateRow) => void;
+  sort?: string;
+  onToggleAddedSort?: () => void;
 }) {
   const router = useRouter();
   const [page, setPage] = useState(1);
@@ -105,7 +110,7 @@ export default function CandidatesTable({
   return (
     <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[980px] border-collapse text-left text-sm">
+        <table className="w-full min-w-[1060px] border-collapse text-left text-sm">
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
               <th className="w-11 px-4 py-3">
@@ -124,6 +129,27 @@ export default function CandidatesTable({
               <th className="px-3 py-3">Latest Job / Stage</th>
               <th className="px-3 py-3">Resume</th>
               <th className="px-3 py-3">Source</th>
+              <th className="w-28 px-3 py-3">
+                {onToggleAddedSort ? (
+                  <button
+                    type="button"
+                    onClick={onToggleAddedSort}
+                    className="inline-flex items-center gap-1 uppercase tracking-wide hover:text-[#0f766e]"
+                    title="Sort by date added (latest / oldest)"
+                  >
+                    Added
+                    {sort === "recent" ? (
+                      <ArrowDown className="h-3 w-3 text-[#0f766e]" aria-hidden />
+                    ) : sort === "oldest" ? (
+                      <ArrowUp className="h-3 w-3 text-[#0f766e]" aria-hidden />
+                    ) : (
+                      <ArrowUpDown className="h-3 w-3 opacity-60" aria-hidden />
+                    )}
+                  </button>
+                ) : (
+                  "Added"
+                )}
+              </th>
               <th className="px-3 py-3">Status</th>
               <th className="px-4 py-3 text-right">Quick Actions</th>
             </tr>
@@ -236,6 +262,12 @@ export default function CandidatesTable({
                     )}
                   </td>
                   <td className="px-3 py-3 text-xs text-slate-600">{c.source || "UI"}</td>
+                  <td
+                    className="whitespace-nowrap px-3 py-3 text-xs tabular-nums text-slate-600"
+                    title={formatIstDateTimeTooltip(c.created_at, "Added")}
+                  >
+                    {formatShortDate(c.created_at)}
+                  </td>
                   <td className="px-3 py-3">
                     <span
                       className={[
@@ -304,7 +336,7 @@ export default function CandidatesTable({
             })}
             {paged.length === 0 ? (
               <tr>
-                <td colSpan={9} className="px-6 py-12 text-center text-sm text-slate-500">
+                <td colSpan={10} className="px-6 py-12 text-center text-sm text-slate-500">
                   No candidates match the current filters.
                 </td>
               </tr>

@@ -117,11 +117,32 @@ export function formatShortDate(value: string | null | undefined): string {
   if (Number.isNaN(d.getTime())) return String(value);
   try {
     return new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata",
       day: "numeric",
       month: "short",
       year: "numeric",
     }).format(d);
   } catch {
     return d.toLocaleDateString();
+  }
+}
+
+export function formatIstDateTimeTooltip(value: string | null | undefined, prefix = "Added"): string | undefined {
+  if (!value) return undefined;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return undefined;
+  try {
+    const formatted = new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata",
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+    }).format(d);
+    return `${prefix} ${formatted} IST`;
+  } catch {
+    return `${prefix} ${d.toLocaleString()}`;
   }
 }

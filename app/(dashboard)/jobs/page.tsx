@@ -903,6 +903,8 @@ function JobsPageInner() {
               setPageSize(n);
               setPage(1);
             }}
+            sort={sort}
+            onToggleAgeSort={() => setSort(sort === "recent" ? "oldest" : "recent")}
             currentUserId={currentUserId}
             canManage={canManage}
             riskByJobId={riskByJobId}

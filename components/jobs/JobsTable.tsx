@@ -5,6 +5,9 @@ import Link from "next/link";
 import {
   AlertTriangle,
   Archive,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -16,6 +19,8 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  formatIstDateTimeTooltip,
+  formatShortDate,
   initialsFromName,
   jobDaysOpen,
   jobStatusOptionsForSelect,
@@ -47,6 +52,8 @@ export default function JobsTable({
   onArchiveClose,
   onDelete,
   returnToQs,
+  sort = "recent",
+  onToggleAgeSort,
 }: {
   jobs: JobRow[];
   totalCount: number;
@@ -70,6 +77,8 @@ export default function JobsTable({
   onArchiveClose: (job: JobRow) => void;
   onDelete: (job: JobRow) => void;
   returnToQs: string;
+  sort?: string;
+  onToggleAgeSort?: () => void;
 }) {
   const [openMenuId, setOpenMenuId] = useState<number | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -118,7 +127,27 @@ export default function JobsTable({
               <th className="px-3 py-3">Pipeline</th>
               <th className="w-20 px-3 py-3 text-center">Openings</th>
               <th className="w-40 px-3 py-3">Status</th>
-              <th className="w-32 px-3 py-3">Risk / Age</th>
+              <th className="w-36 px-3 py-3">
+                {onToggleAgeSort ? (
+                  <button
+                    type="button"
+                    onClick={onToggleAgeSort}
+                    className="inline-flex items-center gap-1 uppercase tracking-wider hover:text-[#0f766e]"
+                    title="Sort by date added (latest / oldest)"
+                  >
+                    Risk / Age
+                    {sort === "recent" ? (
+                      <ArrowDown className="h-3 w-3 text-[#0f766e]" aria-hidden />
+                    ) : sort === "oldest" ? (
+                      <ArrowUp className="h-3 w-3 text-[#0f766e]" aria-hidden />
+                    ) : (
+                      <ArrowUpDown className="h-3 w-3 opacity-60" aria-hidden />
+                    )}
+                  </button>
+                ) : (
+                  "Risk / Age"
+                )}
+              </th>
               <th className="w-56 px-4 py-3 text-right">Actions</th>
             </tr>
           </thead>
@@ -262,15 +291,23 @@ export default function JobsTable({
                       )}
                     </td>
 
-                    <td className="px-3 py-3 align-middle text-xs">
+                    <td
+                      className="px-3 py-3 align-middle text-xs"
+                      title={formatIstDateTimeTooltip(job.created_at, "Created")}
+                    >
                       {isHighRisk && risk ? (
                         <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300">
                           <AlertTriangle className="h-3 w-3" aria-hidden />
                           High {Math.round(risk.risk_score)} · {ageDays}d
                         </span>
                       ) : (
-                        <span className="text-slate-500 dark:text-slate-400">{ageDays}d</span>
+                        <span className="inline-flex rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium tabular-nums text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                          {ageDays}d
+                        </span>
                       )}
+                      <div className="mt-1 whitespace-nowrap text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                        Added {formatShortDate(job.created_at)}
+                      </div>
                     </td>
 
                     <td className="px-4 py-3 text-right align-middle">
