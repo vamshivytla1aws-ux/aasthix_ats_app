@@ -111,6 +111,21 @@ export default function CareersHubCard() {
             ) : (
               <p className="mt-2 text-xs text-slate-500">No careers-sourced applications in this window yet.</p>
             )}
+            <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+              <span className="font-semibold text-slate-700">SEO &amp; Feeds:</span>
+              <a href="/sitemap.xml" target="_blank" rel="noopener noreferrer" className="font-medium text-[#0f766e] hover:underline">
+                sitemap.xml
+              </a>
+              <a href="/robots.txt" target="_blank" rel="noopener noreferrer" className="font-medium text-[#0f766e] hover:underline">
+                robots.txt
+              </a>
+              <a href="/api/careers/feed.xml" target="_blank" rel="noopener noreferrer" className="font-medium text-[#0f766e] hover:underline">
+                XML Feed (Indeed)
+              </a>
+              <a href="/api/careers/feed.xml?format=rss&source=linkedin" target="_blank" rel="noopener noreferrer" className="font-medium text-[#0f766e] hover:underline">
+                RSS Feed
+              </a>
+            </div>
           </div>
         </div>
         <Link

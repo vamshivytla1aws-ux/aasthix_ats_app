@@ -4,6 +4,8 @@ import SingleJobCareersPage from "@/components/careers/SingleJobCareersPage";
 import CareersSiteHeader from "@/components/careers/CareersSiteHeader";
 import CareersSiteFooter from "@/components/careers/CareersSiteFooter";
 import { getPublicCareersJob } from "@/lib/careersPublicJob";
+import { getPublicBaseUrl } from "@/lib/publicUrl";
+import { buildJobApplyUrl, buildJobPostingJsonLd, serializeJsonLd } from "@/lib/careersSeo";
 import { parsePositiveInt } from "@/lib/security";
 
 export const dynamic = "force-dynamic";
@@ -12,6 +14,10 @@ function metadataForUnavailable(): Metadata {
   return {
     title: "Job not available | Careers",
     description: "This job link is no longer accepting applications.",
+    robots: {
+      index: false,
+      follow: false,
+    },
   };
 }
 
@@ -25,7 +31,8 @@ export async function generateMetadata(
   const data = await getPublicCareersJob(jobId);
   if (!data.job) return metadataForUnavailable();
 
-  const title = `${data.job.title} | Apply now`;
+  const canonicalUrl = buildJobApplyUrl(getPublicBaseUrl(), data.job.id);
+  const title = `${data.job.title} | ${data.job.company} Careers`;
   const description = [
     data.job.location,
     data.job.employment_type,
@@ -37,9 +44,18 @@ export async function generateMetadata(
   return {
     title,
     description: description || "Explore the role details and apply directly.",
+    alternates: {
+      canonical: canonicalUrl,
+    },
+    robots: {
+      index: true,
+      follow: true,
+    },
     openGraph: {
       title,
       description: description || "Explore the role details and apply directly.",
+      url: canonicalUrl,
+      type: "website",
     },
     twitter: {
       card: "summary_large_image",
@@ -98,5 +114,15 @@ export default async function SingleJobPage(
     );
   }
 
-  return <SingleJobCareersPage job={data.job} />;
+  const jsonLd = buildJobPostingJsonLd(data.job, getPublicBaseUrl());
+
+  return (
+    <>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: serializeJsonLd(jsonLd) }}
+      />
+      <SingleJobCareersPage job={data.job} />
+    </>
+  );
 }
