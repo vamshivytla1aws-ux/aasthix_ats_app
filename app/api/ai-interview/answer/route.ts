@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { pool, query } from "@/lib/db";
 import { requireCandidateInterview } from "@/lib/aiInterviews/access";
+import { aiInterviewConfig } from "@/lib/aiInterviews/config";
 import { checkAiInterviewRateLimit } from "@/lib/aiInterviews/security";
 import { parsePositiveInt } from "@/lib/security";
 import {
@@ -15,6 +16,8 @@ import {
 } from "@/lib/aiInterviews/adaptive";
 
 export const runtime = "nodejs";
+
+const inflightAdaptiveTurns = new Map<string, Promise<unknown>>();
 
 function storedQuestion(row: any): AdaptiveQuestion {
   return {
@@ -133,41 +136,62 @@ export async function POST(request: Request) {
     `SELECT question_text FROM ai_interview_questions WHERE interview_id=$1 ORDER BY order_number`,
     [interview.id],
   );
-  const turn = await analyseAndGenerateNext({
-    context,
-    config,
-    state,
-    question: storedQuestion(questionRow),
-    transcript: String(result.rows[0].transcript || transcript),
-    remainingSeconds,
-    questionsAsked: asked.rows.map((row: { question_text: unknown }) =>
-      String(row.question_text),
-    ),
-  });
-  const nextState = updateAdaptiveState(
-    state,
-    turn.analysis,
-    String(questionRow.skill_name || "General"),
-    questionRow.project_name,
-    questionRow.adaptive_strategy,
-  );
-  const answerScore = Number(
-    (Number(questionRow.max_score || 10) * (turn.analysis.score / 10)).toFixed(
-      2,
-    ),
-  );
-  await query(
-    `UPDATE ai_interview_answers SET score=$2,strengths_json=$3::jsonb,missing_points_json=$4::jsonb,evaluator_feedback=$5,adaptive_analysis_json=$6::jsonb,evaluation_model=$7,updated_at=NOW() WHERE id=$1`,
-    [
-      result.rows[0].id,
-      answerScore,
-      JSON.stringify(turn.analysis.answeredExpectedSignals),
-      JSON.stringify(turn.analysis.missingExpectedSignals),
-      turn.analysis.answerSummary,
-      JSON.stringify(turn.analysis),
-      turn.mode === "AI" ? "adaptive_luna" : "rule_based",
-    ],
-  );
+  const turnKey = `${interview.id}:${questionId}`;
+  const inFlight = inflightAdaptiveTurns.get(turnKey);
+  if (inFlight) {
+    return NextResponse.json(
+      { error: "Answer submission is already being processed" },
+      { status: 409 },
+    );
+  }
+  const runTurn = async () => {
+    const turn = await analyseAndGenerateNext({
+      context,
+      config,
+      state,
+      question: storedQuestion(questionRow),
+      transcript: String(result.rows[0].transcript || transcript),
+      remainingSeconds,
+      questionsAsked: asked.rows.map((row: { question_text: unknown }) =>
+        String(row.question_text),
+      ),
+    });
+    const nextState = updateAdaptiveState(
+      state,
+      turn.analysis,
+      String(questionRow.skill_name || "General"),
+      questionRow.project_name,
+      questionRow.adaptive_strategy,
+    );
+    const maxScore = Math.max(0.01, Number(questionRow.max_score || 10));
+    const answerScore = Number(
+      Math.max(0, Math.min(maxScore, maxScore * (turn.analysis.score / 10))).toFixed(2),
+    );
+    const evaluationModel =
+      turn.mode === "AI" ? aiInterviewConfig.model : "manual_review_required";
+    await query(
+      `UPDATE ai_interview_answers SET score=$2,strengths_json=$3::jsonb,missing_points_json=$4::jsonb,evaluator_feedback=$5,adaptive_analysis_json=$6::jsonb,evaluation_model=$7,updated_at=NOW() WHERE id=$1`,
+      [
+        result.rows[0].id,
+        answerScore,
+        JSON.stringify(turn.analysis.answeredExpectedSignals),
+        JSON.stringify(turn.analysis.missingExpectedSignals),
+        turn.analysis.answerSummary,
+        JSON.stringify(turn.analysis),
+        evaluationModel,
+      ],
+    );
+    return { turn, nextState };
+  };
+  const promise = runTurn();
+  inflightAdaptiveTurns.set(turnKey, promise);
+  let turn: Awaited<ReturnType<typeof runTurn>>["turn"];
+  let nextState: AdaptiveState;
+  try {
+    ({ turn, nextState } = await promise);
+  } finally {
+    inflightAdaptiveTurns.delete(turnKey);
+  }
 
   const maximumQuestions = Math.max(
     1,
@@ -222,20 +246,33 @@ export async function POST(request: Request) {
     [interview.id],
   );
   const recruiterRow = pendingRecruiter.rows[0] as any | undefined;
+  const recruiterSignals = recruiterRow
+    ? Array.isArray(recruiterRow.expected_signals_json) && recruiterRow.expected_signals_json.length
+      ? recruiterRow.expected_signals_json.map(String)
+      : Array.isArray(recruiterRow.expected_points_json)
+        ? recruiterRow.expected_points_json.map(String)
+        : []
+    : [];
   const next = recruiterRow
     ? {
         question: String(recruiterRow.question_text),
         skill: String(recruiterRow.skill_name || "General"),
         dbDifficulty: String(recruiterRow.difficulty || "INTERMEDIATE"),
         difficulty: "IMPLEMENTATION",
-        expectedSignals: Array.isArray(recruiterRow.expected_points_json) ? recruiterRow.expected_points_json.map(String) : [],
+        expectedSignals: recruiterSignals,
+        scoringRubric: Array.isArray(recruiterRow.scoring_rubric_json) ? recruiterRow.scoring_rubric_json : [],
+        maxScore: Math.max(1, Math.min(100, Number(recruiterRow.max_score || 10))),
         strategy: "TEST_MANDATORY_JD_SKILL",
         sourceType: "RECRUITER",
         sourceReference: "Recruiter-authored required question",
         reasonForAsking: "This question was explicitly added by the recruiter.",
         projectName: null,
       }
-    : toStoredQuestion(turn.nextQuestion);
+    : {
+        ...toStoredQuestion(turn.nextQuestion),
+        scoringRubric: [],
+        maxScore: 10,
+      };
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -255,9 +292,9 @@ export async function POST(request: Request) {
       });
     }
     const inserted = await client.query(
-      `INSERT INTO ai_interview_questions (interview_id,order_number,question_text,skill_name,difficulty,expected_points_json,max_score,generated_by_ai,follow_up_parent_question_id,
+      `INSERT INTO ai_interview_questions (interview_id,order_number,question_text,skill_name,difficulty,expected_points_json,scoring_rubric_json,max_score,generated_by_ai,follow_up_parent_question_id,
          adaptive_strategy,source_type,source_reference,reason_for_asking,project_name,expected_signals_json,adaptive_depth,runtime_generated,triggering_answer_id)
-       VALUES ($1,$2,$3,$4,$5,$6::jsonb,10,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,TRUE,$16)
+       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,TRUE,$18)
        RETURNING id,order_number,question_text,skill_name,difficulty`,
       [
         interview.id,
@@ -266,6 +303,8 @@ export async function POST(request: Request) {
         next.skill,
         next.dbDifficulty,
         JSON.stringify(next.expectedSignals),
+        JSON.stringify(next.scoringRubric || []),
+        next.maxScore,
         recruiterRow ? false : turn.mode === "AI",
         questionId,
         next.strategy,

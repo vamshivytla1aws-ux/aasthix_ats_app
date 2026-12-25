@@ -11,9 +11,19 @@ export function getAiInterviewQueue(){
   return queue;
 }
 
-export async function enqueueAiInterview(interviewId:number){
-  const target=getAiInterviewQueue();
-  if(!target) return false;
-  await target.add("process",{interviewId},{jobId:`ai-interview-${interviewId}`});
+export async function enqueueAiInterview(interviewId: number) {
+  const target = getAiInterviewQueue();
+  if (!target) return false;
+  const jobId = `ai-interview-${interviewId}`;
+  const existing = await target.getJob(jobId).catch(() => null);
+  if (existing) {
+    const state = await existing.getState().catch(() => null);
+    if (state === "failed" || state === "completed") {
+      await existing.remove().catch(() => undefined);
+    } else {
+      return true;
+    }
+  }
+  await target.add("process", { interviewId }, { jobId });
   return true;
 }

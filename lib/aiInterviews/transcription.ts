@@ -19,16 +19,33 @@ export async function transcribeAnswerAudio(audioPath: string, mimeType: string)
   form.append("model", aiInterviewConfig.transcriptionModel);
   form.append("response_format", "json");
   form.append("file", new Blob([new Uint8Array(bytes)], { type: mimeType || "audio/webm" }), path.basename(media.path));
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 90_000);
-  try {
-    const response = await fetch("https://api.openai.com/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: form, signal: controller.signal });
-    if (!response.ok) throw new Error(`OpenAI transcription failed (${response.status})`);
-    const payload = await response.json() as { text?: unknown };
-    const text = typeof payload.text === "string" ? payload.text.trim() : "";
-    if (!text) throw new Error("OpenAI transcription returned no text");
-    return { text, model: aiInterviewConfig.transcriptionModel };
-  } finally {
-    clearTimeout(timer);
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const response = await fetch("https://api.openai.com/v1/audio/transcriptions", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${key}` },
+        body: form,
+        signal: AbortSignal.timeout(90_000),
+      });
+      if (!response.ok) {
+        if ((response.status === 429 || response.status >= 500) && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 800));
+          continue;
+        }
+        throw new Error(`OpenAI transcription failed (${response.status})`);
+      }
+      const payload = await response.json() as { text?: unknown };
+      const text = typeof payload.text === "string" ? payload.text.trim() : "";
+      if (!text) throw new Error("OpenAI transcription returned no text");
+      return { text, model: aiInterviewConfig.transcriptionModel };
+    } catch (error) {
+      lastError = error;
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 800));
+        continue;
+      }
+    }
   }
+  throw lastError instanceof Error ? lastError : new Error("OpenAI transcription failed");
 }

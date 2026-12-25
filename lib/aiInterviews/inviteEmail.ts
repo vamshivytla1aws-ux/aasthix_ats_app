@@ -1,17 +1,9 @@
-import { query } from "@/lib/db";
+import { pool, query } from "@/lib/db";
 import { createSecureInterviewToken, hashInterviewToken } from "@/lib/aiInterviews/token";
 import { buildPublicUrl } from "@/lib/publicUrl";
 import { sendTransactionalEmail } from "@/lib/sendTransactionalEmail";
 import { buildCandidateEmailTemplate } from "@/lib/candidateEmailTemplate";
 import { getSharedGoogleCalendarStatus, syncInterviewMeeting } from "@/lib/services/googleCalendar";
-
-function formatIst(value: string | Date) {
-  return new Intl.DateTimeFormat("en-IN", {
-    dateStyle: "long",
-    timeStyle: "short",
-    timeZone: "Asia/Kolkata",
-  }).format(new Date(value));
-}
 
 /** Returns e.g. "3 August 2026 at 9:30 am" in IST */
 function fmtIst(value: string | Date) {
@@ -46,12 +38,55 @@ export async function sendAiInterviewInviteEmail(interviewId: number, actorUserI
   if (!recipient || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
     return { ok: false, status: 400, error: "Candidate email is missing or invalid" };
   }
-  if (["COMPLETED", "CANCELLED", "EXPIRED"].includes(row.status) || new Date(row.expires_at).getTime() <= Date.now()) {
-    return { ok: false, status: 409, error: "This interview can no longer be sent" };
+  const token = createSecureInterviewToken();
+  const newTokenHash = hashInterviewToken(token);
+  const publicUrl = buildPublicUrl(`/ai-interview/${token}`);
+
+  // Persist rotated token inside a row-locked transaction before emailing so a DB error never sends a dead link,
+  // and concurrent resends cannot overwrite an active interview or race each other.
+  let previousStatus = "";
+  let previousTokenHash: string | null = null;
+  let previousRevokedAt: string | null = null;
+  const lockClient = await pool.connect();
+  try {
+    await lockClient.query("BEGIN");
+    const locked = await lockClient.query(
+      `SELECT status, expires_at, secure_token_hash, token_revoked_at FROM ai_interviews WHERE id = $1 FOR UPDATE`,
+      [interviewId]
+    );
+    if (!locked.rowCount) {
+      await lockClient.query("ROLLBACK");
+      return { ok: false, status: 404, error: "AI interview not found" };
+    }
+    const lockedRow = locked.rows[0];
+    if (
+      !["DRAFT", "SCHEDULED", "READY"].includes(String(lockedRow.status)) ||
+      new Date(lockedRow.expires_at).getTime() <= Date.now()
+    ) {
+      await lockClient.query("ROLLBACK");
+      return { ok: false, status: 409, error: "Invitations can only be sent for active upcoming DRAFT, SCHEDULED, or READY interviews" };
+    }
+    previousStatus = String(lockedRow.status);
+    previousTokenHash = lockedRow.secure_token_hash ? String(lockedRow.secure_token_hash) : null;
+    previousRevokedAt = lockedRow.token_revoked_at ? String(lockedRow.token_revoked_at) : null;
+    const rotated = await lockClient.query(
+      `UPDATE ai_interviews
+          SET status = 'READY', secure_token_hash = $2, token_revoked_at = NULL, updated_at = NOW()
+        WHERE id = $1`,
+      [interviewId, newTokenHash]
+    );
+    if (!rotated.rowCount) {
+      await lockClient.query("ROLLBACK");
+      return { ok: false, status: 409, error: "Could not rotate invitation token" };
+    }
+    await lockClient.query("COMMIT");
+  } catch (error) {
+    await lockClient.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    lockClient.release();
   }
 
-  const token = createSecureInterviewToken();
-  const publicUrl = buildPublicUrl(`/ai-interview/${token}`);
   let windowStart = new Date();
   if (adaptiveConfig.windowStart) {
     const parsed = new Date(adaptiveConfig.windowStart);
@@ -159,6 +194,13 @@ export async function sendAiInterviewInviteEmail(interviewId: number, actorUserI
   }
 
   if (!deliveredVia) {
+    // Revert token rotation cleanly if it still holds our hash.
+    await query(
+      `UPDATE ai_interviews
+          SET status = $3, secure_token_hash = $4, token_revoked_at = $5, updated_at = NOW()
+        WHERE id = $1 AND secure_token_hash = $2`,
+      [interviewId, newTokenHash, previousStatus, previousTokenHash, previousRevokedAt]
+    ).catch(() => undefined);
     await query(
       `INSERT INTO ai_interview_audit_events (interview_id, actor_user_id, event_type, metadata_json)
        VALUES ($1, $2, 'INVITATION_SEND_FAILED', $3::jsonb)`,
@@ -174,10 +216,8 @@ export async function sendAiInterviewInviteEmail(interviewId: number, actorUserI
   }
 
   await query(
-    `UPDATE ai_interviews
-        SET status = 'READY', secure_token_hash = $2, token_revoked_at = NULL, invitation_sent_at = NOW(), updated_at = NOW()
-      WHERE id = $1`,
-    [interviewId, hashInterviewToken(token)]
+    `UPDATE ai_interviews SET invitation_sent_at = NOW(), updated_at = NOW() WHERE id = $1`,
+    [interviewId]
   );
 
   await query(
