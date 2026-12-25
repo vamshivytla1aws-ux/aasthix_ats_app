@@ -10,6 +10,7 @@ import { apiFetchJson } from "@/lib/apiClient";
 import { UI } from "@/lib/ui";
 import { DatePicker } from "@/components/ui/DateTimeFields";
 import { isEmployeeProfileCache } from "@/lib/hrms/employeeProfileCache";
+import DeleteEmployeeModal, { type DeleteModalEmployee } from "@/components/hrms/DeleteEmployeeModal";
 
 type Employee = {
   id: number;
@@ -54,8 +55,12 @@ const EMPTY_FORM = {
 
 export default function EmployeeDirectoryPage() {
   const { mutate: refreshCaches } = useSWRConfig();
-  const { data: me } = useSWR<{ user: { role: string }; permissions: Record<string, boolean> }>("/api/auth/me", dashboardFetcher);
-  const canManage = me?.user.role !== "employee" && me?.permissions["employee_directory.manage"] === true;
+  const { data: me } = useSWR<{ user: { id?: number; user_id?: number; role: string }; permissions: Record<string, boolean> }>("/api/auth/me", dashboardFetcher);
+  const currentUserId = Number(me?.user?.user_id ?? me?.user?.id ?? 0);
+  const actorRole = String(me?.user?.role || "").toLowerCase();
+  const canManage = actorRole !== "employee" && me?.permissions["employee_directory.manage"] === true;
+  const canPermanentDeleteRole = actorRole === "admin" || actorRole === "workspace_owner";
+  const [deleteTarget, setDeleteTarget] = React.useState<DeleteModalEmployee | null>(null);
   const [q, setQ] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState("all");
   const [departmentFilter, setDepartmentFilter] = React.useState("all");
@@ -226,6 +231,20 @@ export default function EmployeeDirectoryPage() {
     <AccessGate permissionKey="employee_directory.view_all">
       {toast ? <Toast message={toast.message} variant={toast.variant} onClose={() => setToast(null)} autoHideMs={1800} /> : null}
       <ModulePageFrame title="Employee Directory" subtitle="Add, update, search, and manage employee lifecycle status.">
+        <DeleteEmployeeModal
+          employee={deleteTarget}
+          onClose={() => setDeleteTarget(null)}
+          onDeleted={(deleted) => {
+            setDeleteTarget(null);
+            setToast({ message: `Permanently deleted ${deleted.full_name}.`, variant: "success" });
+            if (editingId === deleted.id) resetForm();
+            void mutate();
+            void refreshCaches((key) => isEmployeeProfileCache(key, deleted.id));
+          }}
+          onDeactivateInstead={(emp) => {
+            void deactivate(emp.id);
+          }}
+        />
         {canManage && <section ref={formSectionRef} aria-label="Employee details form" className={UI.card + " scroll-mt-40 p-4 sm:p-5"}>
           <h2 className="text-base font-semibold text-[var(--ats-text)]">{editingId ? "Edit employee" : "Add employee"}</h2>
           <div className="mt-2 text-xs text-[var(--ats-text-muted)]">
@@ -403,6 +422,27 @@ export default function EmployeeDirectoryPage() {
                         {canManage && employee.employment_status === "active" ? (
                           <button type="button" className={UI.secondaryButton + " py-1.5 text-xs"} onClick={() => void deactivate(employee.id)} disabled={busy}>
                             Deactivate
+                          </button>
+                        ) : null}
+                        {canPermanentDeleteRole &&
+                        employee.id !== currentUserId &&
+                        String(employee.role || "").toLowerCase() !== "workspace_owner" &&
+                        (String(employee.role || "").toLowerCase() !== "admin" || actorRole === "workspace_owner") ? (
+                          <button
+                            type="button"
+                            className="rounded-[var(--ats-radius-md)] border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50"
+                            onClick={() =>
+                              setDeleteTarget({
+                                id: employee.id,
+                                full_name: employee.full_name,
+                                email: employee.email,
+                                employee_code: employee.employee_code,
+                                employment_status: employee.employment_status,
+                              })
+                            }
+                            disabled={busy}
+                          >
+                            Delete
                           </button>
                         ) : null}
                       </div>

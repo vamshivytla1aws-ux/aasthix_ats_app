@@ -46,7 +46,8 @@ export type AuditAction =
   | "chat.member.removed"
   | "team_calendar.event_created"
   | "team_calendar.event_updated"
-  | "team_calendar.event_cancelled";
+  | "team_calendar.event_cancelled"
+  | "hrms.employee.permanently_deleted";
 
 export async function writeAuditLog(params: {
   actorUserId: number | null;

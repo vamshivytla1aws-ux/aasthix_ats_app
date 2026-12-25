@@ -11,6 +11,8 @@ import EmployeeFeatureControls from "@/components/hrms/EmployeeFeatureControls";
 import EmployeeDocumentsPanel from "@/components/hrms/EmployeeDocumentsPanel";
 import EmployeeMonthlyRecords from "@/components/hrms/EmployeeMonthlyRecords";
 import CorrectionRequests from "@/components/hrms/CorrectionRequests";
+import DeleteEmployeeModal from "@/components/hrms/DeleteEmployeeModal";
+import { useRouter } from "next/navigation";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import type { EmployeeSetup } from "@/lib/hrms/employeeSetup";
 import { UI } from "@/lib/ui";
@@ -20,9 +22,13 @@ type Tab = "details" | "login" | "salary" | "documents" | "attendance";
 const labels: Record<Tab, string> = { details: "Details", login: "Login & Access", salary: "Salary & Payslips", documents: "Documents", attendance: "Attendance & Leave" };
 
 export default function Employee360ProfilePage({ params }: { params: { id: string } }) {
+  const router = useRouter();
   const employeeId = Number(params.id);
   const [activeTab, setActiveTab] = React.useState<Tab>("details");
-  const { data: me } = useSWR<{ user: { role: string }; permissions: Record<string, boolean> }>("/api/auth/me", dashboardFetcher);
+  const [deleteOpen, setDeleteOpen] = React.useState(false);
+  const { data: me } = useSWR<{ user: { id?: number; user_id?: number; role: string }; permissions: Record<string, boolean> }>("/api/auth/me", dashboardFetcher);
+  const currentUserId = Number(me?.user?.user_id ?? me?.user?.id ?? 0);
+  const actorRole = String(me?.user?.role || "").toLowerCase();
   const permissions = React.useMemo(() => me?.permissions || {}, [me?.permissions]);
   const { data: empData, error, mutate: refreshEmployee } = useSWR<{ employees: Employee[] }>(permissions["employee_directory.view_all"] ? "/api/hrms/employees" : null, dashboardFetcher);
   const { data: setup, error: setupError, mutate: refreshSetup } = useSWR<EmployeeSetup>(permissions["employee_directory.view_all"] ? `/api/hrms/employees/${employeeId}/setup` : null, dashboardFetcher);
@@ -64,6 +70,46 @@ export default function Employee360ProfilePage({ params }: { params: { id: strin
           </div>
         </section>
         {activeTab === "details" && <CorrectionRequests key={employeeId} category="profile" employeeId={employeeId} canClose={permissions["employee_directory.manage"] === true} />}
+        {(actorRole === "admin" || actorRole === "workspace_owner") &&
+        Number(employee.id) !== currentUserId &&
+        String(employee.role || "").toLowerCase() !== "workspace_owner" &&
+        (String(employee.role || "").toLowerCase() !== "admin" || actorRole === "workspace_owner") ? (
+          <section className="mt-5 rounded-2xl border border-rose-200 bg-rose-50/40 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-rose-800">Danger zone</h3>
+                <p className="mt-0.5 text-xs text-rose-700">
+                  Permanently remove this employee account. Blocked automatically if finance, payroll, or compliance records exist.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteOpen(true)}
+                className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-rose-700"
+              >
+                Delete employee permanently
+              </button>
+            </div>
+          </section>
+        ) : null}
+        <DeleteEmployeeModal
+          employee={
+            deleteOpen
+              ? {
+                  id: Number(employee.id),
+                  full_name: employee.full_name,
+                  email: employee.email,
+                  employee_code: employee.employee_code,
+                  employment_status: employee.employment_status,
+                }
+              : null
+          }
+          onClose={() => setDeleteOpen(false)}
+          onDeleted={() => {
+            setDeleteOpen(false);
+            router.push("/hrms/employees");
+          }}
+        />
       </div>
       <div hidden={activeTab !== "login"}>
         <EmployeeLoginSetup key={employeeId} employeeId={employeeId} expanded />
