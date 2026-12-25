@@ -47,7 +47,11 @@ export type AuditAction =
   | "team_calendar.event_created"
   | "team_calendar.event_updated"
   | "team_calendar.event_cancelled"
-  | "hrms.employee.permanently_deleted";
+  | "hrms.employee.permanently_deleted"
+  | "whatsapp.message_sent"
+  | "whatsapp.opt_in_updated"
+  | "whatsapp.opted_out_keyword"
+  | "whatsapp.settings_updated";
 
 export async function writeAuditLog(params: {
   actorUserId: number | null;
