@@ -1,22 +1,25 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
-import { requireAdmin } from "@/lib/rbac";
+import { requirePermission } from "@/lib/rbac";
 import { toCsv } from "@/lib/hrms/csv";
+import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" };
+
 export async function GET(request: Request) {
   try {
-    const auth = await requireAdmin();
-    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+    const auth = await requirePermission("audit.view");
+    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status, headers: NO_STORE_HEADERS });
 
     const { searchParams } = new URL(request.url);
-    const page = Math.max(1, Number(searchParams.get("page")) || 1);
-    const limit = Math.min(200, Math.max(1, Number(searchParams.get("limit")) || 50));
+    const page = Math.max(1, parsePositiveInt(searchParams.get("page")) || 1);
+    const limit = Math.min(200, Math.max(1, parsePositiveInt(searchParams.get("limit")) || 50));
     const offset = (page - 1) * limit;
     const actionFilter = (searchParams.get("action") || "").trim();
-    const actorFilter = Number(searchParams.get("actor_user_id") || 0);
+    const actorFilter = parsePositiveInt(searchParams.get("actor_user_id"));
     const q = (searchParams.get("q") || "").trim();
     const fromDate = (searchParams.get("from") || "").trim();
     const toDate = (searchParams.get("to") || "").trim();
@@ -29,7 +32,7 @@ export async function GET(request: Request) {
       params.push(`%${actionFilter.replace(/[\\%_]/g, "\\$&")}%`);
       conditions.push(`e.action ILIKE $${params.length} ESCAPE '\\'`);
     }
-    if (Number.isInteger(actorFilter) && actorFilter > 0) {
+    if (actorFilter) {
       params.push(actorFilter);
       conditions.push(`e.actor_user_id = $${params.length}`);
     }
@@ -74,9 +77,10 @@ export async function GET(request: Request) {
 
     const total = Number(countRes.rows[0]?.total || 0);
     const events = rowsRes.rows || [];
+    const truncated = (format === "csv" || format === "json") && total > events.length;
 
     if (format === "csv") {
-      const csvRows = events.map((ev: any) => ({
+      const csvRows = events.map((ev: Record<string, unknown>) => ({
         id: Number(ev.id),
         created_at: ev.created_at ? new Date(String(ev.created_at)).toISOString() : "",
         action: String(ev.action || ""),
@@ -91,12 +95,13 @@ export async function GET(request: Request) {
           "Content-Type": "text/csv; charset=utf-8",
           "Content-Disposition": 'attachment; filename="audit-events.csv"',
           "Cache-Control": "private, no-store",
+          "X-Export-Truncated": truncated ? "true" : "false",
         },
       });
     }
 
     if (format === "json") {
-      return new NextResponse(JSON.stringify({ total, events }, null, 2), {
+      return new NextResponse(JSON.stringify({ total, truncated, events }, null, 2), {
         headers: {
           "Content-Type": "application/json; charset=utf-8",
           "Content-Disposition": 'attachment; filename="audit-events.json"',
@@ -107,10 +112,10 @@ export async function GET(request: Request) {
 
     return NextResponse.json(
       { events, total, page, limit, total_pages: Math.max(1, Math.ceil(total / limit)) },
-      { headers: { "Cache-Control": "private, no-store" } },
+      { headers: NO_STORE_HEADERS },
     );
   } catch (e) {
     console.error("audit-events GET", e);
-    return NextResponse.json({ error: "Failed to load audit events" }, { status: 500 });
+    return NextResponse.json({ error: "Failed to load audit events" }, { status: 500, headers: NO_STORE_HEADERS });
   }
 }

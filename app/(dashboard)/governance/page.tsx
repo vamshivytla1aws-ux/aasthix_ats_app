@@ -278,7 +278,7 @@ export default function GovernancePage() {
  const tableClass ="mt-2 w-full min-w-[520px] text-xs";
 
  return (
- <AccessGate permissionKey="jobs.view">
+ <AccessGate permissionKey="audit.view">
  <ModulePageFrame
  title="AI Governance"
  subtitle="Enterprise control plane for trust, compliance, integrations, and reliability."
@@ -488,14 +488,14 @@ export default function GovernancePage() {
  min={2}
  max={200}
  className="w-full rounded-lg border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] px-2 py-1.5 text-xs text-[var(--ats-text)]"
- value={chatCallPolicy.policy.max_call_participants}
+ key={chatCallPolicy.policy.max_call_participants}
+ defaultValue={chatCallPolicy.policy.max_call_participants}
  disabled={policyBusy}
  onBlur={(event) =>
  void saveChatCallPolicy({
  max_call_participants: Math.max(2, Math.min(200, Number(event.target.value || 25))),
  })
  }
- onChange={() => {}}
  />
  </label>
  <label className="inline-flex items-center gap-2 rounded-lg border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] px-2 py-1.5 text-xs text-[var(--ats-text)]">

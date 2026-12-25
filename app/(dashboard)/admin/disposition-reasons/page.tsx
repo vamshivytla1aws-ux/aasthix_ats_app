@@ -8,6 +8,7 @@ import { apiFetchJson, ApiError } from "@/lib/apiClient";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { UI } from "@/lib/ui";
 import { useDensity } from "@/lib/useDensity";
+import AccessGate from "@/components/AccessGate";
 import ModulePageFrame from "@/components/enterprise/ModulePageFrame";
 import ModuleDataTable, { type ModuleDataTableColumn } from "@/components/enterprise/ModuleDataTable";
 import StatusBadge from "@/components/enterprise/StatusBadge";
@@ -274,6 +275,7 @@ export default function DispositionReasonsAdmin() {
   const inactiveCt = reasons.length - activeCt;
 
   return (
+    <AccessGate permissionKey="jobs.manage">
     <>
       {toast ? (
         <Toast message={toast.message} variant={toast.variant} onClose={() => setToast(null)} autoHideMs={3500} />
@@ -332,8 +334,8 @@ export default function DispositionReasonsAdmin() {
       >
         {/* Add reason form */}
         {showAdd && (
-          <div className="mb-4 rounded-xl border border-blue-200 bg-blue-50/60 p-4 dark:border-blue-800 dark:bg-blue-950/30">
-            <h3 className="text-sm font-semibold text-blue-900 dark:text-blue-200">New disposition reason</h3>
+          <div className="mb-4 rounded-xl border border-teal-200 bg-teal-50/50 p-4">
+            <h3 className="text-sm font-semibold text-[#0d3b38]">New disposition reason</h3>
             <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-4">
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">Code</label>
@@ -383,7 +385,7 @@ export default function DispositionReasonsAdmin() {
                 type="button"
                 disabled={addBusy || !addForm.code.trim() || !addForm.label.trim()}
                 onClick={() => void addReason()}
-                className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50"
+                className="rounded-lg bg-[#0f766e] px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-[#0d5f59] disabled:opacity-50"
               >
                 {addBusy ? "Creating…" : "Create"}
               </button>
@@ -439,5 +441,6 @@ export default function DispositionReasonsAdmin() {
         )}
       </ModulePageFrame>
     </>
+    </AccessGate>
   );
 }

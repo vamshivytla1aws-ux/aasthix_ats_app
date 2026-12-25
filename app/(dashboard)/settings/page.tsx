@@ -187,8 +187,8 @@ function ProfileSection({ user }: { user: UserProfile | null }) {
           <div>
             <div className="text-base font-semibold text-slate-900 dark:text-slate-100">{user?.full_name}</div>
             <div className="text-sm text-slate-500">{user?.email}</div>
-            <span className="mt-1 inline-block rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
-              {user?.role === "admin" ? "Administrator" : "Team Member"}
+            <span className="mt-1 inline-block rounded-full bg-teal-50 px-2.5 py-0.5 text-xs font-semibold text-[#0f766e]">
+              {user?.role ? user.role.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) : "Member"}
             </span>
           </div>
         </div>
@@ -220,7 +220,7 @@ function ProfileSection({ user }: { user: UserProfile | null }) {
           <label className={UI.label}>Role</label>
           <input
             type="text"
-            value={user?.role === "admin" ? "Administrator" : "Team Member"}
+            value={user?.role ? user.role.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) : "Member"}
             disabled
             className={UI.input + " cursor-not-allowed opacity-60"}
           />
@@ -521,7 +521,7 @@ function CalendarMeetSection({
 
           {!googleReady ? (
             <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-              GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required on the server before Google Meet can be connected.
+              Google Calendar integration credentials are not yet configured on the server. Contact your workspace administrator to enable Google Meet sync.
             </div>
           ) : null}
 

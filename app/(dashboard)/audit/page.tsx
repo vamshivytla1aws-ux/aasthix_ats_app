@@ -7,6 +7,7 @@ import { SlidersHorizontal } from"lucide-react";
 import { dashboardFetcher } from"@/lib/swrFetcher";
 import { UI } from"@/lib/ui";
 import { useDensity } from"@/lib/useDensity";
+import AccessGate from"@/components/AccessGate";
 import ModulePageFrame from"@/components/enterprise/ModulePageFrame";
 import ModuleDataTable, { type ModuleDataTableColumn } from"@/components/enterprise/ModuleDataTable";
 import FilterDrawer from"@/components/enterprise/FilterDrawer";
@@ -226,6 +227,7 @@ export default function AuditPage() {
  ) : null;
 
  return (
+ <AccessGate permissionKey="audit.view">
  <>
  <FilterDrawer
  open={filterDrawer}
@@ -380,6 +382,7 @@ export default function AuditPage() {
  )}
  </ModulePageFrame>
  </>
+ </AccessGate>
  );
 }
 

@@ -119,9 +119,9 @@ export default function AiUsagePage() {
  className={[
 "rounded-lg px-4 py-2 text-xs font-semibold transition",
  tab === item.id
- ?"bg-[var(--ats-primary)] text-[var(--ats-primary-foreground)] shadow-sm"
- :"text-[var(--ats-text-muted)] hover:bg-[var(--ats-bg-subtle)] dark:hover:bg-slate-800",
- ].join("")}
+ ?"bg-[#0f766e] text-white shadow-sm"
+ :"text-[var(--ats-text-muted)] hover:bg-[#f5f7f6]",
+ ].join(" ")}
  >
  {item.label}
  </button>
