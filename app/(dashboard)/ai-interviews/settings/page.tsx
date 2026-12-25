@@ -6,10 +6,10 @@ export default function AiInterviewSettingsPage() {
     <AccessGate permissionKey="ai_interviews.update">
       <div className="mx-auto max-w-4xl space-y-5">
         <div>
-          <h1 className="text-2xl font-bold text-slate-950">
+          <h1 className="text-2xl font-bold text-[var(--ats-text)]">
             AI Interview Settings
           </h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <p className="mt-1 text-sm text-[var(--ats-text-muted)]">
             Manage workspace defaults for adaptive AI interviews, recording retention, and proctoring warning thresholds.
           </p>
         </div>

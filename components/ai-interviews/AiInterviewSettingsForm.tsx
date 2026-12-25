@@ -28,16 +28,52 @@ export default function AiInterviewSettingsForm() {
     { revalidateOnFocus: false },
   );
   const [form, setForm] = useState<SettingsPayload["settings"] | null>(null);
+  const [draftNums, setDraftNums] = useState<Record<string, string>>({});
+  const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; tone: "success" | "error" } | null>(null);
 
   useEffect(() => {
-    if (data?.settings && !form) setForm(data.settings);
-  }, [data, form]);
+    if (data?.settings && !dirty) {
+      setForm(data.settings);
+      setDraftNums({
+        default_duration_minutes: String(data.settings.default_duration_minutes),
+        default_question_count: String(data.settings.default_question_count),
+        video_retention_count: String(data.settings.video_retention_count),
+        tab_switch_warning_limit: String(data.settings.tab_switch_warning_limit),
+        look_away_warning_limit: String(data.settings.look_away_warning_limit),
+      });
+    }
+  }, [data, dirty]);
+
+  function setNumField(
+    key:
+      | "default_duration_minutes"
+      | "default_question_count"
+      | "video_retention_count"
+      | "tab_switch_warning_limit"
+      | "look_away_warning_limit",
+    raw: string
+  ) {
+    setDirty(true);
+    setDraftNums((prev) => ({ ...prev, [key]: raw }));
+    const parsed = Number(raw);
+    if (form && raw.trim() !== "" && Number.isFinite(parsed)) {
+      setForm({ ...form, [key]: parsed });
+    }
+  }
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
     if (!form) return;
+    const payload = {
+      ...form,
+      default_duration_minutes: Number(draftNums.default_duration_minutes ?? form.default_duration_minutes),
+      default_question_count: Number(draftNums.default_question_count ?? form.default_question_count),
+      video_retention_count: Number(draftNums.video_retention_count ?? form.video_retention_count),
+      tab_switch_warning_limit: Number(draftNums.tab_switch_warning_limit ?? form.tab_switch_warning_limit),
+      look_away_warning_limit: Number(draftNums.look_away_warning_limit ?? form.look_away_warning_limit),
+    };
     setSaving(true);
     setFeedback(null);
     try {
@@ -46,10 +82,11 @@ export default function AiInterviewSettingsForm() {
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(form),
+          body: JSON.stringify(payload),
         },
       );
       setForm(res.settings);
+      setDirty(false);
       await mutate({ settings: res.settings }, { revalidate: false });
       setFeedback({ text: res.user_message || "Settings saved.", tone: "success" });
     } catch (err) {
@@ -68,11 +105,11 @@ export default function AiInterviewSettingsForm() {
     );
   }
   if (isLoading || !form) {
-    return <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">Loading settings…</div>;
+    return <div className="rounded-2xl border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] p-6 text-sm text-[var(--ats-text-muted)]">Loading settings…</div>;
   }
 
   return (
-    <form onSubmit={save} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+    <form onSubmit={save} className="space-y-4 rounded-2xl border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] p-6 shadow-sm">
       {form.source === "default" ? (
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
           Showing environment defaults. Saving stores workspace settings in PostgreSQL (requires migration 0120).
@@ -94,7 +131,7 @@ export default function AiInterviewSettingsForm() {
           <select
             className={UI.select}
             value={form.default_interview_mode}
-            onChange={(e) => setForm({ ...form, default_interview_mode: e.target.value as "ADAPTIVE" | "FIXED" })}
+            onChange={(e) => { setDirty(true); setForm({ ...form, default_interview_mode: e.target.value as "ADAPTIVE" | "FIXED" }); }}
           >
             <option value="ADAPTIVE">Adaptive</option>
             <option value="FIXED">Fixed</option>
@@ -106,9 +143,10 @@ export default function AiInterviewSettingsForm() {
             type="number"
             min={5}
             max={180}
+            required
             className={UI.input}
-            value={form.default_duration_minutes}
-            onChange={(e) => setForm({ ...form, default_duration_minutes: Number(e.target.value) || 40 })}
+            value={draftNums.default_duration_minutes ?? String(form.default_duration_minutes)}
+            onChange={(e) => setNumField("default_duration_minutes", e.target.value)}
           />
         </label>
         <label className="block text-sm">
@@ -117,9 +155,10 @@ export default function AiInterviewSettingsForm() {
             type="number"
             min={1}
             max={20}
+            required
             className={UI.input}
-            value={form.default_question_count}
-            onChange={(e) => setForm({ ...form, default_question_count: Number(e.target.value) || 7 })}
+            value={draftNums.default_question_count ?? String(form.default_question_count)}
+            onChange={(e) => setNumField("default_question_count", e.target.value)}
           />
         </label>
         <label className="block text-sm">
@@ -128,9 +167,10 @@ export default function AiInterviewSettingsForm() {
             type="number"
             min={0}
             max={100}
+            required
             className={UI.input}
-            value={form.video_retention_count}
-            onChange={(e) => setForm({ ...form, video_retention_count: Number(e.target.value) || 0 })}
+            value={draftNums.video_retention_count ?? String(form.video_retention_count)}
+            onChange={(e) => setNumField("video_retention_count", e.target.value)}
           />
         </label>
         <label className="block text-sm">
@@ -139,9 +179,10 @@ export default function AiInterviewSettingsForm() {
             type="number"
             min={1}
             max={50}
+            required
             className={UI.input}
-            value={form.tab_switch_warning_limit}
-            onChange={(e) => setForm({ ...form, tab_switch_warning_limit: Number(e.target.value) || 3 })}
+            value={draftNums.tab_switch_warning_limit ?? String(form.tab_switch_warning_limit)}
+            onChange={(e) => setNumField("tab_switch_warning_limit", e.target.value)}
           />
         </label>
         <label className="block text-sm">
@@ -150,9 +191,10 @@ export default function AiInterviewSettingsForm() {
             type="number"
             min={1}
             max={50}
+            required
             className={UI.input}
-            value={form.look_away_warning_limit}
-            onChange={(e) => setForm({ ...form, look_away_warning_limit: Number(e.target.value) || 5 })}
+            value={draftNums.look_away_warning_limit ?? String(form.look_away_warning_limit)}
+            onChange={(e) => setNumField("look_away_warning_limit", e.target.value)}
           />
         </label>
         <label className="block text-sm sm:col-span-2">
@@ -162,7 +204,7 @@ export default function AiInterviewSettingsForm() {
             maxLength={240}
             className={UI.input}
             value={form.adaptive_coverage}
-            onChange={(e) => setForm({ ...form, adaptive_coverage: e.target.value })}
+            onChange={(e) => { setDirty(true); setForm({ ...form, adaptive_coverage: e.target.value }); }}
           />
         </label>
         <label className="block text-sm sm:col-span-2">
@@ -172,12 +214,12 @@ export default function AiInterviewSettingsForm() {
             maxLength={240}
             className={UI.input}
             value={form.difficulty_progression}
-            onChange={(e) => setForm({ ...form, difficulty_progression: e.target.value })}
+            onChange={(e) => { setDirty(true); setForm({ ...form, difficulty_progression: e.target.value }); }}
           />
         </label>
       </div>
-      <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-4">
-        <span className="text-xs text-slate-500">
+      <div className="flex items-center justify-between gap-3 border-t border-[var(--ats-border)] pt-4">
+        <span className="text-xs text-[var(--ats-text-muted)]">
           {form.updated_at ? `Last updated ${new Date(form.updated_at).toLocaleString()}` : "Using default baseline"}
         </span>
         <button type="submit" disabled={saving} className={UI.primaryButton}>

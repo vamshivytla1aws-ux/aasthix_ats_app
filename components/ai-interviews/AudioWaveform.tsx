@@ -34,11 +34,11 @@ export default function AudioWaveform({
       for (let i = 0; i < bufferLength; i++) {
         const barHeight = (dataArray[i] / 255) * canvas.height * 0.8;
         
-        let color = "#00bfa5"; // Default ATS teal
+        let color = "#14b8a6"; // Aasthix brand teal on dark canvas
         if (scrambled) {
           color = i % 2 === 0 ? "#ef4444" : "#f87171"; // Red shades for warning
         } else if (i > bufferLength / 2) {
-          color = "#9ca3af"; // Gray for higher frequencies to match the screenshot pattern
+          color = "#64748b";
         }
 
         ctx.fillStyle = color;
@@ -67,7 +67,8 @@ export default function AudioWaveform({
         ref={canvasRef}
         width={300}
         height={60}
-        className="rounded bg-black/10 dark:bg-black/40"
+        aria-hidden="true"
+        className="rounded bg-black/40"
       />
     </div>
   );

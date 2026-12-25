@@ -23,6 +23,34 @@ function label(value?: string | null) {
     : "Not available";
 }
 
+function renderTranscript(transcript?: string | null) {
+  if (!transcript) return "No answer submitted.";
+  if (transcript === "[Candidate skipped this question]") {
+    return (
+      <span className="inline-block mt-1 rounded bg-rose-100 text-rose-800 px-2 py-1 font-semibold text-xs border border-rose-200">
+        Skipped question
+      </span>
+    );
+  }
+  const codeMarker = "[CANDIDATE CODE]";
+  const execMarker = "[EXECUTION RESULTS]";
+  if (transcript.includes(codeMarker)) {
+    const afterCode = transcript.slice(transcript.indexOf(codeMarker) + codeMarker.length);
+    const execIdx = afterCode.indexOf(execMarker);
+    const codePart = (execIdx >= 0 ? afterCode.slice(0, execIdx) : afterCode).trim();
+    const execPart = execIdx >= 0 ? afterCode.slice(execIdx + execMarker.length).trim() : "";
+    return (
+      <div className="mt-2 space-y-2">
+        <pre className="overflow-x-auto rounded-lg bg-[#0d3b38] p-3 font-mono text-xs text-teal-50">{codePart}</pre>
+        {execPart && (
+          <pre className="overflow-x-auto rounded-lg border border-slate-200 bg-white p-3 font-mono text-xs text-slate-700">{execPart}</pre>
+        )}
+      </div>
+    );
+  }
+  return transcript;
+}
+
 export default function AiInterviewReport({ id }: { id: number }) {
   const [data, setData] = useState<any>(null);
   const [error, setError] = useState("");
@@ -30,6 +58,7 @@ export default function AiInterviewReport({ id }: { id: number }) {
   const [comments, setComments] = useState("");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [videoError, setVideoError] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const load = useCallback(async () => {
@@ -148,7 +177,7 @@ export default function AiInterviewReport({ id }: { id: number }) {
         <div>
           <Link
             href={`/ai-interviews/${id}`}
-            className="text-sm font-semibold text-blue-700 print:hidden"
+            className="text-sm font-semibold text-[#0f766e] hover:text-[#0d5f59] print:hidden"
           >
             Interview details
           </Link>
@@ -157,6 +186,7 @@ export default function AiInterviewReport({ id }: { id: number }) {
           </h1>
         </div>
         <button
+          type="button"
           onClick={() => printReport(reportTitle)}
           className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold print:hidden"
         >
@@ -165,15 +195,42 @@ export default function AiInterviewReport({ id }: { id: number }) {
         </button>
       </header>
       {error && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700 print:hidden">
+        <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700 print:hidden">
           {error}
         </div>
       )}
 
       {interview.video_status === "UPLOADED" && data.recording_available && (
         <section className="rounded-2xl border border-slate-200 bg-white p-5 print:hidden">
-          <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-bold">Interview recording</h2><p className="text-sm text-slate-500">Review the candidate alongside the evidence and evaluation below.</p></div><div className="flex gap-2"><a href={`/api/ai-interviews/${id}/recording?download=1`} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm font-semibold"><Download className="h-4 w-4" /> Download</a>{data.capabilities?.can_delete_recording && <button disabled={saving} onClick={() => void deleteRecording()} className="inline-flex items-center gap-2 rounded-xl border border-rose-200 px-3 py-2 text-sm font-semibold text-rose-700"><Trash2 className="h-4 w-4" /> Delete recording</button>}</div></div>
-          <video ref={videoRef} controls className="mt-3 max-h-[520px] w-full rounded-xl bg-black" src={`/api/ai-interviews/${id}/recording`} />
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-bold">Interview recording</h2>
+              <p className="text-sm text-slate-500">Review the candidate alongside the evidence and evaluation below.</p>
+            </div>
+            <div className="flex gap-2">
+              <a href={`/api/ai-interviews/${id}/recording?download=1`} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm font-semibold text-[#0f766e]">
+                <Download className="h-4 w-4" /> Download
+              </a>
+              {data.capabilities?.can_delete_recording && (
+                <button type="button" disabled={saving} onClick={() => void deleteRecording()} className="inline-flex items-center gap-2 rounded-xl border border-rose-200 px-3 py-2 text-sm font-semibold text-rose-700 disabled:opacity-50">
+                  <Trash2 className="h-4 w-4" /> Delete recording
+                </button>
+              )}
+            </div>
+          </div>
+          {videoError ? (
+            <div role="alert" className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+              Unable to play the recording in this browser. Use the Download button above to review it locally.
+            </div>
+          ) : (
+            <video
+              ref={videoRef}
+              controls
+              onError={() => setVideoError(true)}
+              className="mt-3 max-h-[520px] w-full rounded-xl bg-black"
+              src={`/api/ai-interviews/${id}/recording`}
+            />
+          )}
         </section>
       )}
 
@@ -205,15 +262,6 @@ export default function AiInterviewReport({ id }: { id: number }) {
               <strong>Completed:</strong> {formatIst(interview.completed_at)}
             </p>
           </div>
-          {interview.video_status === "UPLOADED" && (
-            <a
-              href={`/api/ai-interviews/${id}/recording?download=1`}
-              className="mt-3 inline-flex items-center gap-2 text-sm font-semibold text-blue-700 print:hidden"
-            >
-              <Download className="h-4 w-4" />
-              Download recording
-            </a>
-          )}
         </div>
         {interview.snapshot_status === "CAPTURED" ? (
           <div>
@@ -266,16 +314,16 @@ export default function AiInterviewReport({ id }: { id: number }) {
             <div>
               <h3 className="text-sm font-bold text-emerald-700">Strengths</h3>
               <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-700">
-                {(evaluation?.strengths_json || []).map((item: string) => (
-                  <li key={item}>{item}</li>
+                {(evaluation?.strengths_json || []).map((item: string, idx: number) => (
+                  <li key={`s-${idx}-${item.slice(0, 20)}`}>{item}</li>
                 ))}
               </ul>
             </div>
             <div>
               <h3 className="text-sm font-bold text-amber-700">Concerns</h3>
               <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-700">
-                {(evaluation?.concerns_json || []).map((item: string) => (
-                  <li key={item}>{item}</li>
+                {(evaluation?.concerns_json || []).map((item: string, idx: number) => (
+                  <li key={`c-${idx}-${item.slice(0, 20)}`}>{item}</li>
                 ))}
               </ul>
             </div>
@@ -283,7 +331,7 @@ export default function AiInterviewReport({ id }: { id: number }) {
         </div>
         <div className="ai-print-card rounded-2xl border border-slate-200 bg-white p-5 print:p-4">
           <h2 className="font-bold">Outcome</h2>
-          <p className="mt-2 text-lg font-bold text-blue-800">
+          <p className="mt-2 text-lg font-bold text-[#0d3b38]">
             {label(evaluation?.recommendation || interview.ai_recommendation)}
           </p>
           <p className="mt-4 text-xs font-semibold uppercase text-slate-500">
@@ -332,7 +380,7 @@ export default function AiInterviewReport({ id }: { id: number }) {
                 </div>
                 <div className="mt-2 h-2 rounded-full bg-slate-100">
                   <div
-                    className="h-full rounded-full bg-blue-600"
+                    className="h-full rounded-full bg-[#0f766e]"
                     style={{
                       width: `${Math.min(100, Number(item.coverage || 0))}%`,
                     }}
@@ -365,16 +413,16 @@ export default function AiInterviewReport({ id }: { id: number }) {
       <section className="rounded-2xl border border-slate-200 bg-white p-5 print:p-4">
         <h2 className="font-bold">Question-by-question evaluation</h2>
         <div className="mt-4 space-y-4">
-          {data.answers.map((answer: any) => (
+          {data.answers.map((answer: any, answerIdx: number) => (
             <article
-              key={answer.order_number}
+              key={`${answer.order_number}-${answerIdx}`}
               className="ai-print-card rounded-xl border border-slate-200 p-4"
             >
               <div className="flex justify-between gap-3">
                 <div className="font-bold text-slate-900">
                   {answer.order_number}. {answer.question_text}
                 </div>
-                <div className="whitespace-nowrap font-bold text-blue-700">
+                <div className="whitespace-nowrap font-bold text-[#0f766e]">
                   {answer.score == null
                     ? "-"
                     : `${answer.score}/${answer.max_score}`}
@@ -389,7 +437,7 @@ export default function AiInterviewReport({ id }: { id: number }) {
                   : ""}
               </div>
               {answer.reason_for_asking && (
-                <div className="mt-3 rounded-lg border border-blue-100 bg-blue-50 p-3 text-sm text-slate-700">
+                <div className="mt-3 rounded-lg border border-teal-100 bg-teal-50/70 p-3 text-sm text-slate-700">
                   <p>
                     <strong>Why asked:</strong> {answer.reason_for_asking}
                   </p>
@@ -410,17 +458,10 @@ export default function AiInterviewReport({ id }: { id: number }) {
                   )}
                 </div>
               )}
-              <p className="mt-3 whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
+              <div className="mt-3 whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
                 <strong>Candidate answer:</strong>
-                <br />
-                {answer.transcript === "[Candidate skipped this question]" ? (
-                  <span className="inline-block mt-1 rounded bg-rose-100 text-rose-800 px-2 py-1 font-semibold text-xs border border-rose-200">
-                    Skipped question
-                  </span>
-                ) : (
-                  answer.transcript || "No answer submitted."
-                )}
-              </p>
+                <div className="mt-1">{renderTranscript(answer.transcript)}</div>
+              </div>
               {answer.evaluator_feedback && (
                 <p className="mt-2 text-sm text-slate-700">
                   <strong>Evaluation:</strong> {answer.evaluator_feedback}
@@ -478,21 +519,25 @@ export default function AiInterviewReport({ id }: { id: number }) {
             )}
           </div>
           <div className="mt-4 space-y-2 print:hidden">
-            {data.events.map((event: any, index: number) => (
+            {data.events.map((event: any, index: number) => {
+              const canSeek =
+                Boolean(data.recording_available) &&
+                !videoError &&
+                event.evidence_timestamp_seconds != null;
+              return (
               <button
+                type="button"
                 key={`${event.occurred_at}-${index}`}
+                disabled={!canSeek}
                 onClick={() => {
-                  if (
-                    videoRef.current &&
-                    event.evidence_timestamp_seconds != null
-                  ) {
+                  if (videoRef.current && canSeek) {
                     videoRef.current.currentTime = Number(
                       event.evidence_timestamp_seconds,
                     );
-                    void videoRef.current.play();
+                    void videoRef.current.play().catch(() => {});
                   }
                 }}
-                className="flex w-full justify-between rounded-xl border border-slate-100 p-3 text-left"
+                className="flex w-full justify-between rounded-xl border border-slate-100 p-3 text-left disabled:cursor-default"
               >
                 <span>
                   <strong>{label(event.event_type)}</strong>
@@ -514,7 +559,8 @@ export default function AiInterviewReport({ id }: { id: number }) {
                   {event.severity}
                 </span>
               </button>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}
@@ -536,12 +582,12 @@ export default function AiInterviewReport({ id }: { id: number }) {
               >
                 <img
                   src={`/api/ai-interviews/${id}/desktop-snapshots/${snap.id}`}
-                  alt={`Desktop Snapshot ${index + 1}`}
+                  alt={`Desktop Snapshot ${index + 1} captured ${formatIst(snap.created_at)}`}
                   className="h-32 md:h-48 print:h-auto print:w-full w-auto rounded-lg border border-slate-200 object-cover bg-slate-50"
                   loading="lazy"
                 />
                 <span className="block mt-2 text-xs font-medium text-slate-500 text-center">
-                  {formatIst(snap.created_at)}
+                  {formatIst(snap.created_at)} <span className="sr-only">(opens in new tab)</span>
                 </span>
               </a>
             ))}
@@ -562,35 +608,44 @@ export default function AiInterviewReport({ id }: { id: number }) {
       <section className="rounded-2xl border border-slate-200 bg-white p-5 print:hidden">
         <h2 className="font-bold">Recruiter decision</h2>
         <div className="mt-3 grid gap-3 md:grid-cols-3">
-          <select
-            value={decision}
-            onChange={(event) => setDecision(event.target.value)}
-            className="rounded-xl border border-slate-200 px-3 py-2"
-          >
-            <option value="">Select decision</option>
-            <option value="PROCEED">Proceed</option>
-            <option value="HOLD">Hold</option>
-            <option value="REJECT">Reject</option>
-            <option value="SCHEDULE_HUMAN_INTERVIEW">
-              Schedule human interview
-            </option>
-          </select>
-          <textarea
-            value={comments}
-            onChange={(event) => setComments(event.target.value)}
-            className="rounded-xl border border-slate-200 p-3 md:col-span-2"
-            placeholder="Recruiter comments"
-          />
+          <label className="text-sm font-semibold text-slate-700">
+            Decision
+            <select
+              aria-label="Recruiter decision"
+              value={decision}
+              onChange={(event) => setDecision(event.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-normal"
+            >
+              <option value="">Select decision</option>
+              <option value="PROCEED">Proceed</option>
+              <option value="HOLD">Hold</option>
+              <option value="REJECT">Reject</option>
+              <option value="SCHEDULE_HUMAN_INTERVIEW">
+                Schedule human interview
+              </option>
+            </select>
+          </label>
+          <label className="text-sm font-semibold text-slate-700 md:col-span-2">
+            Comments
+            <textarea
+              aria-label="Recruiter comments"
+              value={comments}
+              onChange={(event) => setComments(event.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-200 p-3 font-normal"
+              placeholder="Recruiter comments"
+            />
+          </label>
         </div>
         <button
+          type="button"
           disabled={saving || !decision}
           onClick={() => void saveDecision()}
-          className="mt-3 rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
+          className="mt-3 rounded-xl bg-[#0f766e] px-4 py-2 text-sm font-bold text-white hover:bg-[#0d5f59] disabled:opacity-50"
         >
           {saving ? "Saving..." : "Save decision"}
         </button>
         {saved && (
-          <span className="ml-3 inline-flex items-center gap-1 text-sm font-semibold text-emerald-700">
+          <span role="status" className="ml-3 inline-flex items-center gap-1 text-sm font-semibold text-emerald-700">
             <CheckCircle2 className="h-4 w-4" />
             Decision saved
           </span>

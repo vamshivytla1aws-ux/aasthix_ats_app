@@ -14,7 +14,14 @@ import {
 } from "lucide-react";
 import AudioWaveform from "./AudioWaveform";
 
-const MonacoEditor = dynamic(() => import("@monaco-editor/react"), { ssr: false });
+const MonacoEditor = dynamic(() => import("@monaco-editor/react"), {
+  ssr: false,
+  loading: () => (
+    <div className="flex h-[320px] items-center justify-center bg-slate-950 text-sm text-teal-200/80">
+      Loading code editor…
+    </div>
+  ),
+});
 
 type Interview = {
   id: number;
@@ -35,7 +42,6 @@ type Interview = {
   gaze_monitoring_enabled: boolean;
   face_missing_threshold_seconds?: number;
   answer_audio_enabled?: boolean;
-  requirements?: Record<string, boolean>;
 };
 type Question = {
   id: number;
@@ -69,7 +75,10 @@ export default function CandidateAiInterviewRoom({
   const [answer, setAnswer] = useState("");
   const [error, setError] = useState("");
   const [checking, setChecking] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [checks, setChecks] = useState<Record<string, boolean>>({});
+  const [browserWarning, setBrowserWarning] = useState("");
   const [consent, setConsent] = useState(false);
   const [timeLeft, setTimeLeft] = useState(0);
   const [warning, setWarning] = useState("");
@@ -77,11 +86,11 @@ export default function CandidateAiInterviewRoom({
   const [recording, setRecording] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [listening, setListening] = useState(false);
-  
-  // Integrity trackers
-  const [tabSwitchCount, setTabSwitchCount] = useState(0);
-  const [copyPasteCount, setCopyPasteCount] = useState(0);
-  const [backgroundVoicesCount, setBackgroundVoicesCount] = useState(0);
+  const [isOnline, setIsOnline] = useState(true);
+  const [cameraLive, setCameraLive] = useState(true);
+  const [micLive, setMicLive] = useState(true);
+  const [mediaVersion, setMediaVersion] = useState(0);
+
   const [backgroundAnalyser, setBackgroundAnalyser] = useState<AnalyserNode | null>(null);
   const [scrambledWaveform, setScrambledWaveform] = useState(false);
   const [preparing, setPreparing] = useState(false);
@@ -105,21 +114,21 @@ export default function CandidateAiInterviewRoom({
   const snapshotCapturedRef = useRef(false);
   const resumeQuestionIndexRef = useRef(0);
   const startedAt = useRef<number | null>(null);
+  const deadlineRef = useRef<number | null>(null);
   const questionStartedAt = useRef<number | null>(null);
-  const finishInterviewRef = useRef<() => Promise<void>>(async () => {});
-  const cancelInterviewRef = useRef<(reason?: string) => Promise<void>>(async () => {});
   const captureDesktopSnapshotRef = useRef<() => Promise<void>>(async () => {});
   const hiddenAtRef = useRef<number | null>(null);
   const blurAtRef = useRef<number | null>(null);
 
   const captureIncidentSnapshot = useCallback(async () => {
-    if (!videoRef.current || videoRef.current.readyState < 2) return;
+    const video = videoRef.current;
+    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
     const canvas = document.createElement("canvas");
-    canvas.width = videoRef.current.videoWidth;
-    canvas.height = videoRef.current.videoHeight;
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
     canvas.toBlob((blob) => {
       if (!blob) return;
       fetch("/api/ai-interview/incident-snapshot", {
@@ -181,32 +190,48 @@ export default function CandidateAiInterviewRoom({
     );
     setStep(d.consented ? "system" : "intro");
   }, []);
-  useEffect(() => {
-    void (async () => {
-      try {
-        if (secureToken) {
-          const r = await fetch("/api/ai-interview/session", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ token: secureToken }),
-          });
-          const text = await r.text();
-          let d;
-          try {
-            d = text ? JSON.parse(text) : {};
-          } catch {
-            throw new Error(r.status >= 400 ? `Error ${r.status}: ${text || r.statusText}` : "Invalid response from server");
-          }
-          if (!r.ok) throw new Error(d.error || "Unable to open interview");
-          window.history.replaceState({}, "", "/ai-interview/session");
+  const initSession = useCallback(async () => {
+    setError("");
+    setStep("loading");
+    try {
+      if (secureToken) {
+        const r = await fetch("/api/ai-interview/session", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: secureToken }),
+        });
+        const text = await r.text();
+        let d;
+        try {
+          d = text ? JSON.parse(text) : {};
+        } catch {
+          throw new Error(r.status >= 400 ? `Error ${r.status}: ${text || r.statusText}` : "Invalid response from server");
         }
-        await loadState();
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "Unable to open interview");
-        setStep("error");
+        if (!r.ok) throw new Error(d.error || "Unable to open interview");
+        window.history.replaceState({}, "", "/ai-interview/session");
       }
-    })();
+      await loadState();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Unable to open interview");
+      setStep("error");
+    }
   }, [secureToken, loadState]);
+
+  useEffect(() => {
+    void initSession();
+  }, [initSession]);
+
+  useEffect(() => {
+    setIsOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
 
   const sendEvent = useCallback(
     (event_type: string, metadata: Record<string, unknown> = {}) => {
@@ -239,34 +264,42 @@ export default function CandidateAiInterviewRoom({
       setListening(false);
     };
     let blurTimeout: ReturnType<typeof setTimeout> | null = null;
+    let hiddenTimeout: ReturnType<typeof setTimeout> | null = null;
     const hidden = () => {
       if (document.hidden) {
         if (blurTimeout) {
           clearTimeout(blurTimeout);
           blurTimeout = null;
         }
-        stopVoice();
+        if (hiddenTimeout) clearTimeout(hiddenTimeout);
         hiddenAtRef.current = Date.now();
-        sendEvent("TAB_HIDDEN");
-        setTabSwitchCount((c) => c + 1);
-        setWarning("Tab switching was detected and logged for human review.");
+        hiddenTimeout = setTimeout(() => {
+          if (document.hidden) {
+            stopVoice();
+            sendEvent("TAB_HIDDEN");
+            setWarning("Tab switching was detected and logged for human review.");
+          }
+        }, 1500);
       } else {
+        if (hiddenTimeout) {
+          clearTimeout(hiddenTimeout);
+          hiddenTimeout = null;
+        }
         if (hiddenAtRef.current) {
           const duration = Math.round((Date.now() - hiddenAtRef.current) / 1000);
-          sendEvent("TAB_RESTORED", { duration_seconds: duration });
+          if (duration >= 2) sendEvent("TAB_RESTORED", { duration_seconds: duration });
           hiddenAtRef.current = null;
         }
       }
     };
     const blur = () => {
       if (document.hidden) return;
-      stopVoice();
       blurAtRef.current = Date.now();
       if (blurTimeout) clearTimeout(blurTimeout);
       blurTimeout = setTimeout(() => {
         if (document.hidden) return;
+        stopVoice();
         sendEvent("WINDOW_BLUR");
-        setTabSwitchCount((c) => c + 1);
         setWarning("Window focus loss was detected and logged for human review.");
       }, 3500);
     };
@@ -294,30 +327,35 @@ export default function CandidateAiInterviewRoom({
     };
     const offline = () => sendEvent("CONNECTION_LOST");
     const online = () => sendEvent("CONNECTION_RESTORED");
-    const isInsideCodeEditor = (target: EventTarget | null) =>
-      target instanceof Element && Boolean(target.closest(".monaco-editor"));
+    const isEditableTarget = (target: EventTarget | null) =>
+      target instanceof Element &&
+      Boolean(target.closest(".monaco-editor, textarea, input"));
     const copy = (e: ClipboardEvent) => {
-      if (isInsideCodeEditor(e.target)) return;
+      if (isEditableTarget(e.target)) return;
       e.preventDefault();
       const text = document.getSelection()?.toString() || "";
       sendEvent("COPY_ATTEMPT", { text: text.substring(0, 1000) });
-      setCopyPasteCount((c) => c + 1);
-      setWarning("Copying text outside the code editor is flagged for human review.");
+      setWarning("Copying text outside your answer box is flagged for human review.");
     };
     const paste = (e: ClipboardEvent) => {
-      if (isInsideCodeEditor(e.target)) return;
+      if (isEditableTarget(e.target)) return;
       e.preventDefault();
       const text = e.clipboardData?.getData("text") || "";
       sendEvent("PASTE_ATTEMPT", { text: text.substring(0, 1000) });
-      setCopyPasteCount((c) => c + 1);
-      setWarning("Pasting text outside the code editor is flagged for human review.");
+      setWarning("Pasting text outside your answer box is flagged for human review.");
     };
     const keydown = (e: KeyboardEvent) => {
-      // Block F12, Ctrl+Shift+I, Ctrl+Shift+J, Ctrl+U
+      if (e.key === "Escape") {
+        setConfirmSkip(false);
+        setShowCancelConfirm(false);
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      // Block F12, Ctrl/Cmd+Shift+I/J, Ctrl/Cmd+U
       if (
         e.key === "F12" ||
-        (e.ctrlKey && e.shiftKey && (e.key === "I" || e.key === "J" || e.key === "i" || e.key === "j")) ||
-        (e.ctrlKey && (e.key === "U" || e.key === "u"))
+        (mod && e.shiftKey && (e.key === "I" || e.key === "J" || e.key === "i" || e.key === "j")) ||
+        (mod && (e.key === "U" || e.key === "u"))
       ) {
         e.preventDefault();
         setWarning("Developer tools are prohibited during the exam.");
@@ -334,6 +372,7 @@ export default function CandidateAiInterviewRoom({
     document.addEventListener("keydown", keydown);
     return () => {
       if (blurTimeout) clearTimeout(blurTimeout);
+      if (hiddenTimeout) clearTimeout(hiddenTimeout);
       document.removeEventListener("visibilitychange", hidden);
       window.removeEventListener("blur", blur);
       window.removeEventListener("focus", focus);
@@ -345,28 +384,24 @@ export default function CandidateAiInterviewRoom({
       document.removeEventListener("keydown", keydown);
     };
   }, [step, sendEvent, interview]);
-  const listeningRef = useRef(listening);
-  useEffect(() => { listeningRef.current = listening; }, [listening]);
-  useEffect(() => { 
-    finishInterviewRef.current = finishInterview; 
-    cancelInterviewRef.current = cancelInterview;
+  useEffect(() => {
     captureDesktopSnapshotRef.current = captureDesktopSnapshot;
   });
   useEffect(() => {
     if (step !== "interview") return;
-    const timer = setInterval(
-      () =>
-        setTimeLeft((value) => {
-          if (value <= 1) {
-            clearInterval(timer);
-            setTimeUp(true);
-            return 0;
-          }
-          return value - 1;
-        }),
-      1000,
-    );
+    if (deadlineRef.current == null) {
+      deadlineRef.current = Date.now() + timeLeft * 1000;
+    }
+    const timer = setInterval(() => {
+      const remaining = Math.max(0, Math.round(((deadlineRef.current || Date.now()) - Date.now()) / 1000));
+      setTimeLeft(remaining);
+      if (remaining <= 0) {
+        clearInterval(timer);
+        setTimeUp(true);
+      }
+    }, 1000);
     return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step]);
   useEffect(() => {
     if (step !== "interview" || !interview?.screen_share_enabled) return;
@@ -399,7 +434,7 @@ export default function CandidateAiInterviewRoom({
       videoRef.current.srcObject = mediaRef.current;
       void videoRef.current.play().catch(() => {});
     }
-  }, [step]);
+  }, [step, preparing, mediaVersion]);
   useEffect(() => {
     if (
       step !== "interview" ||
@@ -409,7 +444,7 @@ export default function CandidateAiInterviewRoom({
       return;
     let cancelled = false;
     let timer: ReturnType<typeof setInterval> | null = null;
-    let detector: {
+    type FaceDetectorHandle = {
       detectForVideo: (
         video: HTMLVideoElement,
         time: number,
@@ -417,7 +452,8 @@ export default function CandidateAiInterviewRoom({
         faceLandmarks?: Array<Array<{ x: number; y: number; z?: number }>>;
       };
       close: () => void;
-    } | null = null;
+    };
+    let detector: FaceDetectorHandle | null = null;
     let noFaceSince = 0,
       multipleSince = 0,
       awaySince = 0,
@@ -427,25 +463,47 @@ export default function CandidateAiInterviewRoom({
     void (async () => {
       try {
         const vision = await import("@mediapipe/tasks-vision");
+        if (cancelled) return;
         const files = await vision.FilesetResolver.forVisionTasks(
           "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.0.1/wasm",
         );
-        detector = await vision.FaceLandmarker.createFromOptions(files, {
-          baseOptions: {
-            modelAssetPath:
-              "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
-            delegate: "GPU",
-          },
-          runningMode: "VIDEO",
-          numFaces: 2,
-          minFaceDetectionConfidence: 0.55,
-          minTrackingConfidence: 0.55,
-        });
+        if (cancelled) return;
+        const modelUrl =
+          "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+        let created: FaceDetectorHandle | null = null;
+        try {
+          created = await vision.FaceLandmarker.createFromOptions(files, {
+            baseOptions: { modelAssetPath: modelUrl, delegate: "GPU" },
+            runningMode: "VIDEO",
+            numFaces: 2,
+            minFaceDetectionConfidence: 0.55,
+            minTrackingConfidence: 0.55,
+          });
+        } catch {
+          if (cancelled) return;
+          created = await vision.FaceLandmarker.createFromOptions(files, {
+            baseOptions: { modelAssetPath: modelUrl, delegate: "CPU" },
+            runningMode: "VIDEO",
+            numFaces: 2,
+            minFaceDetectionConfidence: 0.55,
+            minTrackingConfidence: 0.55,
+          });
+        }
+        if (cancelled) {
+          created?.close();
+          return;
+        }
+        detector = created;
         timer = setInterval(() => {
           const video = videoRef.current;
-          if (cancelled || !video || video.readyState < 2 || !detector) return;
-          const now = performance.now();
-          const faces = detector.detectForVideo(video, now).faceLandmarks || [];
+          if (cancelled || !video || video.readyState < 2 || !video.videoWidth || !video.videoHeight || !detector) return;
+          let faces: Array<Array<{ x: number; y: number; z?: number }>> = [];
+          try {
+            const now = performance.now();
+            faces = detector.detectForVideo(video, now).faceLandmarks || [];
+          } catch {
+            return;
+          }
           if (faces.length === 0) {
             if (!noFaceSince) noFaceSince = Date.now();
             if (
@@ -516,10 +574,10 @@ export default function CandidateAiInterviewRoom({
     interview?.face_missing_threshold_seconds,
   ]);
 
-      // Background Voice Audio Monitoring
+  // Audio level visualization (avoids falsely flagging normal candidate speech)
   useEffect(() => {
     if (step !== "interview" || !mediaRef.current) return;
-    
+
     let cancelled = false;
     let audioCtx: AudioContext | null = null;
     let analyser: AnalyserNode | null = null;
@@ -528,30 +586,30 @@ export default function CandidateAiInterviewRoom({
     let loudCount = 0;
 
     try {
-      audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      const AudioCtor = window.AudioContext || (window as any).webkitAudioContext;
+      audioCtx = new AudioCtor();
       analyser = audioCtx.createAnalyser();
       analyser.fftSize = 256;
       analyser.smoothingTimeConstant = 0.8;
       source = audioCtx.createMediaStreamSource(mediaRef.current);
       source.connect(analyser);
-      
+
       setBackgroundAnalyser(analyser);
 
       const bufferLength = analyser.frequencyBinCount;
       const dataArray = new Uint8Array(bufferLength);
 
       checkInterval = setInterval(() => {
-        if (cancelled) return;
-        analyser!.getByteFrequencyData(dataArray);
+        if (cancelled || !analyser) return;
+        analyser.getByteFrequencyData(dataArray);
         let sum = 0;
         for (let i = 0; i < bufferLength; i++) sum += dataArray[i];
         const avg = sum / bufferLength;
-        
-        if (avg > 35) { // sustained loud audio indicator (never auto-cancels candidate speech)
+
+        if (avg > 85) {
           loudCount++;
-          if (loudCount > 4) { // Sustained for ~2 seconds (4 * 500ms)
+          if (loudCount > 8) {
             setScrambledWaveform(true);
-            setBackgroundVoicesCount((c) => c + 1);
             loudCount = 0;
           }
         } else {
@@ -566,16 +624,28 @@ export default function CandidateAiInterviewRoom({
     return () => {
       cancelled = true;
       if (checkInterval) clearInterval(checkInterval);
-      if (audioCtx?.state !== 'closed') void audioCtx?.close();
+      try { source?.disconnect(); } catch {}
+      try { analyser?.disconnect(); } catch {}
+      setBackgroundAnalyser(null);
+      if (audioCtx && audioCtx.state !== "closed") void audioCtx.close().catch(() => {});
     };
-  }, [step]);
+  }, [step, mediaVersion]);
 
   useEffect(
     () => () => {
-      answerAudioRecorderRef.current?.stop?.();
+      if (answerAudioRecorderRef.current && answerAudioRecorderRef.current.state !== "inactive") {
+        try { answerAudioRecorderRef.current.stop(); } catch {}
+      }
+      if (recorderRef.current && recorderRef.current.state !== "inactive") {
+        try { recorderRef.current.stop(); } catch {}
+      }
       mediaRef.current?.getTracks().forEach((t) => t.stop());
       screenRef.current?.getTracks().forEach((t) => t.stop());
-      recognitionRef.current?.stop?.();
+      try { recognitionRef.current?.stop?.(); } catch {}
+      try { window.speechSynthesis?.cancel(); } catch {}
+      if (typeof document !== "undefined" && document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => {});
+      }
     },
     [],
   );
@@ -608,46 +678,85 @@ export default function CandidateAiInterviewRoom({
   async function runChecks() {
     setChecking(true);
     setError("");
+    setBrowserWarning("");
+    let stage: "media" | "screen" = "media";
     try {
-      const browser = /Chrome|Edg/.test(navigator.userAgent);
+      const ua = navigator.userAgent;
+      const isPreferredBrowser = /Chrome|Edg|CriOS|EdgiOS/.test(ua);
+      const hasMediaSupport =
+        typeof navigator.mediaDevices?.getUserMedia === "function" &&
+        typeof MediaRecorder !== "undefined";
+      if (!isPreferredBrowser && hasMediaSupport) {
+        setBrowserWarning(
+          "Chrome or Edge is recommended for the best experience. Your browser supports media recording, so you may continue."
+        );
+      } else if (!hasMediaSupport) {
+        setBrowserWarning(
+          "Your browser does not fully support required camera/audio recording. Please switch to Chrome or Edge."
+        );
+      }
+      const needVideo = interview?.camera_required !== false;
+      const needAudio = interview?.microphone_required !== false;
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: true,
-        audio: true,
+        video: needVideo,
+        audio: needAudio,
       });
+      let screenStream: MediaStream | null = null;
+      if (interview?.screen_share_enabled) {
+        stage = "screen";
+        try {
+          screenStream = await navigator.mediaDevices.getDisplayMedia({
+            video: true,
+          });
+        } catch (screenErr) {
+          stream.getTracks().forEach((track) => track.stop());
+          throw screenErr;
+        }
+      }
       mediaRef.current?.getTracks().forEach((track) => track.stop());
       mediaRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
+      setMediaVersion((v) => v + 1);
+      const vTrack = stream.getVideoTracks()[0];
+      const aTrack = stream.getAudioTracks()[0];
+      setCameraLive(needVideo ? Boolean(vTrack && vTrack.readyState === "live" && !vTrack.muted) : true);
+      setMicLive(needAudio ? Boolean(aTrack && aTrack.readyState === "live" && !aTrack.muted) : true);
+      if (vTrack) {
+        vTrack.addEventListener("ended", () => { setCameraLive(false); sendEvent("CAMERA_DISABLED"); });
+        vTrack.addEventListener("mute", () => { setCameraLive(false); sendEvent("CAMERA_MUTED"); });
+        vTrack.addEventListener("unmute", () => setCameraLive(true));
       }
-      stream
-        .getVideoTracks()[0]
-        ?.addEventListener("ended", () => sendEvent("CAMERA_DISABLED"));
-      stream
-        .getAudioTracks()[0]
-        ?.addEventListener("ended", () => sendEvent("MICROPHONE_DISABLED"));
-      let screen = true;
-      if (interview?.screen_share_enabled) {
-        screenRef.current = await navigator.mediaDevices.getDisplayMedia({
-          video: true,
-        });
-        screenRef.current
+      if (aTrack) {
+        aTrack.addEventListener("ended", () => { setMicLive(false); sendEvent("MICROPHONE_DISABLED"); });
+        aTrack.addEventListener("mute", () => { setMicLive(false); sendEvent("MICROPHONE_MUTED"); });
+        aTrack.addEventListener("unmute", () => setMicLive(true));
+      }
+      if (videoRef.current && needVideo) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => {});
+      }
+      if (screenStream) {
+        screenRef.current?.getTracks().forEach((track) => track.stop());
+        screenRef.current = screenStream;
+        screenStream
           .getVideoTracks()[0]
           ?.addEventListener("ended", () => sendEvent("SCREEN_SHARE_STOPPED"));
       }
       setChecks((value) => ({
         ...value,
-        browser,
-        camera: stream.getVideoTracks().length > 0,
-        microphone: stream.getAudioTracks().length > 0,
+        browser: hasMediaSupport,
+        camera: needVideo ? stream.getVideoTracks().length > 0 : true,
+        microphone: needAudio ? stream.getAudioTracks().length > 0 : true,
         network: navigator.onLine,
-        screen,
+        screen: interview?.screen_share_enabled ? Boolean(screenStream) : true,
       }));
     } catch (e) {
       setError(
-        "Camera or microphone permission was denied. Allow access and retry the system check.",
+        stage === "screen"
+          ? "Screen sharing permission was denied or cancelled. Please allow screen sharing and retry."
+          : "Camera or microphone permission was denied. Allow access and retry the system check.",
       );
       sendEvent("PERMISSION_DENIED", {
+        stage,
         message: e instanceof Error ? e.message : "permission denied",
       });
     } finally {
@@ -655,16 +764,31 @@ export default function CandidateAiInterviewRoom({
     }
   }
   function playSpeakerTest() {
-    const Context = window.AudioContext || (window as any).webkitAudioContext;
-    const ctx = new Context();
-    const oscillator = ctx.createOscillator();
-    const gain = ctx.createGain();
-    gain.gain.value = 0.08;
-    oscillator.connect(gain);
-    gain.connect(ctx.destination);
-    oscillator.start();
-    oscillator.stop(ctx.currentTime + 0.35);
-    setChecks((value) => ({ ...value, speaker: true }));
+    try {
+      const Context = window.AudioContext || (window as any).webkitAudioContext;
+      const ctx = new Context();
+      if (ctx.state === "suspended") {
+        void ctx.resume().catch(() => {});
+      }
+      const oscillator = ctx.createOscillator();
+      const gain = ctx.createGain();
+      gain.gain.value = 0.08;
+      oscillator.connect(gain);
+      gain.connect(ctx.destination);
+      let closed = false;
+      const closeCtx = () => {
+        if (closed) return;
+        closed = true;
+        if (ctx.state !== "closed") void ctx.close().catch(() => {});
+      };
+      oscillator.onended = closeCtx;
+      oscillator.start();
+      oscillator.stop(ctx.currentTime + 0.35);
+      setTimeout(closeCtx, 1000);
+      setChecks((value) => ({ ...value, speaker: true }));
+    } catch {
+      setError("Could not play speaker test tone. Check your audio output and retry.");
+    }
   }
   async function captureSnapshot(attempt = 0): Promise<void> {
     if (snapshotCapturedRef.current) return;
@@ -774,10 +898,13 @@ export default function CandidateAiInterviewRoom({
     ].every((key) => checks[key] === true);
   }
   async function beginInterview() {
+    if (starting) return;
     if (!requiredChecksPassed()) {
       setError("Run and complete every required system check before starting.");
       return;
     }
+    setStarting(true);
+    setError("");
     try {
       const checkResponse = await fetch("/api/ai-interview/system-check", {
         method: "POST",
@@ -793,46 +920,63 @@ export default function CandidateAiInterviewRoom({
         await document.documentElement.requestFullscreen();
       const r = await fetch("/api/ai-interview/start", { method: "POST" });
       const d = await r.json();
-      if (!r.ok) throw new Error(d.error);
+      if (!r.ok) throw new Error(d.error || "Interview could not start");
       uploadIdRef.current = d.upload_id;
       startedAt.current = Date.now();
-      setStep("interview");
+      deadlineRef.current = Date.now() + timeLeft * 1000;
       await beginQuestion(resumeQuestionIndexRef.current);
+      setStep("interview");
       if (interview?.recording_enabled && mediaRef.current)
         startRecording(mediaRef.current);
       sendEvent("INTERVIEW_STARTED");
       void captureSnapshot();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Interview could not start");
+    } finally {
+      setStarting(false);
     }
   }
   function startRecording(stream: MediaStream) {
-    const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9,opus")
-      ? "video/webm;codecs=vp9,opus"
-      : "video/webm";
-    const recorder = new MediaRecorder(stream, { mimeType });
+    if (typeof MediaRecorder === "undefined") {
+      setWarning("Browser recording is unavailable. Answers will still be recorded.");
+      return;
+    }
+    const preferred = [
+      "video/webm;codecs=vp9,opus",
+      "video/webm;codecs=vp8,opus",
+      "video/webm",
+      "video/mp4",
+    ].find((type) => {
+      try { return MediaRecorder.isTypeSupported(type); } catch { return false; }
+    });
+    const recorder = preferred ? new MediaRecorder(stream, { mimeType: preferred }) : new MediaRecorder(stream);
     recorderRef.current = recorder;
     chunkRef.current = 0;
+    recorder.onerror = () => {
+      setRecording(false);
+      sendEvent("RECORDING_INTERRUPTED", { scope: "video_recorder_error" });
+    };
+    const uploadChunkWithRetry = async (seq: number, blob: Blob) => {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const res = await fetch("/api/ai-interview/recording/chunk", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "x-upload-id": uploadIdRef.current,
+            "x-chunk-sequence": String(seq),
+          },
+          body: blob,
+        });
+        if (res.ok) return;
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 800));
+        else throw new Error("Recording upload failed");
+      }
+    };
     recorder.ondataavailable = (event) => {
       if (!event.data.size) return;
       const seq = chunkRef.current++;
       uploadChain.current = uploadChain.current
-        .then(() =>
-          fetch("/api/ai-interview/recording/chunk", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/octet-stream",
-              "x-upload-id": uploadIdRef.current,
-              "x-chunk-sequence": String(seq),
-            },
-            body: event.data,
-          }).then(async (r) => {
-            if (!r.ok)
-              throw new Error(
-                (await r.json()).error || "Recording upload failed",
-              );
-          }),
-        )
+        .then(() => uploadChunkWithRetry(seq, event.data))
         .catch(() => {
           sendEvent("RECORDING_INTERRUPTED");
         });
@@ -842,13 +986,23 @@ export default function CandidateAiInterviewRoom({
   }
   function startAnswerAudioRecording() {
     if (!interview?.answer_audio_enabled || !mediaRef.current) return;
+    if (typeof MediaRecorder === "undefined") return;
     const tracks = mediaRef.current.getAudioTracks();
     if (!tracks.length) return;
-    const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-      ? "audio/webm;codecs=opus"
-      : "audio/webm";
-    const recorder = new MediaRecorder(new MediaStream(tracks), { mimeType });
+    const preferred = [
+      "audio/webm;codecs=opus",
+      "audio/webm",
+      "audio/mp4",
+    ].find((type) => {
+      try { return MediaRecorder.isTypeSupported(type); } catch { return false; }
+    });
+    const recorder = preferred
+      ? new MediaRecorder(new MediaStream(tracks), { mimeType: preferred })
+      : new MediaRecorder(new MediaStream(tracks));
     answerAudioChunksRef.current = [];
+    recorder.onerror = () => {
+      sendEvent("RECORDING_INTERRUPTED", { scope: "answer_audio_error" });
+    };
     recorder.ondataavailable = (event) => {
       if (event.data.size) answerAudioChunksRef.current.push(event.data);
     };
@@ -859,11 +1013,26 @@ export default function CandidateAiInterviewRoom({
     const recorder = answerAudioRecorderRef.current;
     if (!recorder) return;
     answerAudioRecorderRef.current = null;
-    await new Promise<void>((resolve) => {
-      recorder.addEventListener("stop", () => resolve(), { once: true });
-      recorder.stop();
-    });
-    const chunks = answerAudioChunksRef.current;
+    if (recorder.state !== "inactive") {
+      await new Promise<void>((resolve) => {
+        const timeout = setTimeout(resolve, 1500);
+        recorder.addEventListener(
+          "stop",
+          () => {
+            clearTimeout(timeout);
+            resolve();
+          },
+          { once: true },
+        );
+        try {
+          recorder.stop();
+        } catch {
+          clearTimeout(timeout);
+          resolve();
+        }
+      });
+    }
+    const chunks = answerAudioChunksRef.current.slice();
     answerAudioChunksRef.current = [];
     if (!chunks.length) return;
     const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
@@ -885,23 +1054,18 @@ export default function CandidateAiInterviewRoom({
     }
   }
   async function beginQuestion(index: number) {
-    recognitionRef.current?.stop?.();
+    try { recognitionRef.current?.stop?.(); } catch {}
     recognitionRef.current = null;
     setListening(false);
     setCurrent(index);
     setAnswer("");
     // Pre-fill code editor with the question's starter code
     const q = questions[index];
-    if (q?.question_type === "CODING") {
-      setCodeAnswer(q.starter_code || "");
-      setCodeResults([]);
-    } else {
-      setCodeAnswer("");
-      setCodeResults([]);
-    }
+    setCodeAnswer(q?.question_type === "CODING" ? (q.starter_code || "") : "");
+    setCodeResults([]);
     questionStartedAt.current = Date.now();
     if (q) {
-      await fetch("/api/ai-interview/answer", {
+      const res = await fetch("/api/ai-interview/answer", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -910,6 +1074,10 @@ export default function CandidateAiInterviewRoom({
           idempotency_key: `start-${q.id}`,
         }),
       });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.error || "Could not start question");
+      }
       startAnswerAudioRecording();
     }
   }
@@ -920,11 +1088,12 @@ export default function CandidateAiInterviewRoom({
     const utterance = new SpeechSynthesisUtterance(q.question_text);
     utterance.onstart = () => setSpeaking(true);
     utterance.onend = () => setSpeaking(false);
+    utterance.onerror = () => setSpeaking(false);
     window.speechSynthesis.speak(utterance);
   }
   function startDictation() {
     if (listening) {
-      recognitionRef.current?.stop?.();
+      try { recognitionRef.current?.stop?.(); } catch {}
       recognitionRef.current = null;
       setListening(false);
       return;
@@ -941,7 +1110,7 @@ export default function CandidateAiInterviewRoom({
     const recognition = new Ctor();
     recognition.continuous = true;
     recognition.interimResults = true;
-    recognition.lang = "en-IN";
+    recognition.lang = (typeof navigator !== "undefined" && navigator.language) || "en-US";
     recognition.onstart = () => setListening(true);
     recognition.onresult = (event: any) => {
       let text = "";
@@ -960,22 +1129,29 @@ export default function CandidateAiInterviewRoom({
         "Voice transcription paused or could not hear you. Retry or continue by typing.",
       );
     };
-    recognition.start();
-    recognitionRef.current = recognition;
+    try {
+      recognition.start();
+      recognitionRef.current = recognition;
+    } catch {
+      setError("Could not start voice transcription. You can continue by typing.");
+    }
   }
   async function submitAnswer() {
+    if (submitting || preparing) return;
     const q = questions[current];
-    const isCoding = q?.question_type === "CODING";
-    // For coding questions, use the code editor value and results as the transcript
-    const transcript = isCoding 
-      ? `[CANDIDATE CODE]\n${codeAnswer}\n\n[EXECUTION RESULTS]\n${JSON.stringify(codeResults, null, 2)}` 
+    if (!q) return;
+    const isCoding = q.question_type === "CODING";
+    const transcript = isCoding
+      ? `[CANDIDATE CODE]\n${codeAnswer}\n\n[EXECUTION RESULTS]\n${JSON.stringify(codeResults, null, 2)}`
       : answer;
-    recognitionRef.current?.stop?.();
+    try { recognitionRef.current?.stop?.(); } catch {}
     recognitionRef.current = null;
     setListening(false);
+    setSubmitting(true);
     setPreparing(interview?.interview_mode === "ADAPTIVE");
-    await stopAndUploadAnswerAudio(q.id);
+    setError("");
     try {
+      await stopAndUploadAnswerAudio(q.id).catch(() => {});
       const r = await fetch("/api/ai-interview/answer", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -989,7 +1165,7 @@ export default function CandidateAiInterviewRoom({
           idempotency_key: `complete-${q.id}`,
         }),
       });
-      const d = await r.json();
+      const d = await r.json().catch(() => ({ error: "Server error or connection lost" }));
       if (!r.ok) {
         setError(d.error || "Answer could not be saved");
         return;
@@ -1006,8 +1182,9 @@ export default function CandidateAiInterviewRoom({
         setCurrent(current + 1);
         setAnswer("");
         setCodeAnswer(next.starter_code || "");
+        setCodeResults([]);
         questionStartedAt.current = Date.now();
-        await fetch("/api/ai-interview/answer", {
+        const startRes = await fetch("/api/ai-interview/answer", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1016,83 +1193,109 @@ export default function CandidateAiInterviewRoom({
             idempotency_key: `start-${next.id}`,
           }),
         });
+        if (!startRes.ok) {
+          setWarning("Connection issue while starting next question. Please continue carefully.");
+        }
         startAnswerAudioRecording();
         return;
       }
       if (current < questions.length - 1) await beginQuestion(current + 1);
       else await finishInterview();
-    } catch (error) {
+    } catch {
       setError("Network error: Could not submit answer. Please try again.");
     } finally {
       setPreparing(false);
+      setSubmitting(false);
     }
   }
   async function skipAnswer() {
+    if (submitting || preparing) return;
     setConfirmSkip(false);
     const q = questions[current];
+    if (!q) return;
     const transcript = "[Candidate skipped this question]";
-    recognitionRef.current?.stop?.();
+    try { recognitionRef.current?.stop?.(); } catch {}
     recognitionRef.current = null;
     setListening(false);
+    setSubmitting(true);
     setPreparing(interview?.interview_mode === "ADAPTIVE");
+    setError("");
     try {
-        await stopAndUploadAnswerAudio(q.id);
-        const r = await fetch("/api/ai-interview/answer", {
+      await stopAndUploadAnswerAudio(q.id).catch(() => {});
+      const r = await fetch("/api/ai-interview/answer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "complete",
+          question_id: q.id,
+          transcript,
+          duration_seconds: Math.round((Date.now() - (questionStartedAt.current || Date.now())) / 1000),
+          idempotency_key: `skip-${q.id}`,
+        }),
+      });
+      const d = await r.json().catch(() => ({ error: "Server error or connection lost" }));
+      if (!r.ok) {
+        setError(d.error || "Answer could not be saved");
+        return;
+      }
+      if (d.interview_complete) {
+        await finishInterview();
+        return;
+      }
+      if (interview?.interview_mode === "ADAPTIVE" && d.next_question) {
+        const next = d.next_question as Question;
+        setQuestions((value) => value.some((item) => item.id === next.id) ? value : [...value, next]);
+        setCurrent(current + 1);
+        setAnswer("");
+        setCodeAnswer(next.starter_code || "");
+        setCodeResults([]);
+        questionStartedAt.current = Date.now();
+        const startRes = await fetch("/api/ai-interview/answer", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "complete",
-            question_id: q.id,
-            transcript,
-            duration_seconds: Math.round((Date.now() - (questionStartedAt.current || Date.now())) / 1000),
-            idempotency_key: `skip-${q.id}`,
-          }),
+          body: JSON.stringify({ action: "start", question_id: next.id, idempotency_key: `start-${next.id}` }),
         });
-        const d = await r.json().catch(() => ({ error: "Server error or connection lost" }));
-        if (!r.ok) {
-          setError(d.error || "Answer could not be saved");
-          return;
+        if (!startRes.ok) {
+          setWarning("Connection issue while starting next question. Please continue carefully.");
         }
-        if (d.interview_complete) {
-          await finishInterview();
-          return;
-        }
-        if (interview?.interview_mode === "ADAPTIVE" && d.next_question) {
-          const next = d.next_question as Question;
-          setQuestions((value) => value.some((item) => item.id === next.id) ? value : [...value, next]);
-          setCurrent(current + 1);
-          setAnswer("");
-          setCodeAnswer(next.starter_code || "");
-          questionStartedAt.current = Date.now();
-          await fetch("/api/ai-interview/answer", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "start", question_id: next.id, idempotency_key: `start-${next.id}` }),
-          });
-          startAnswerAudioRecording();
-          return;
-        }
-        if (current < questions.length - 1) await beginQuestion(current + 1);
-        else await finishInterview();
-      } catch (error) {
-        setError("Network error: Could not save skip state.");
-      } finally {
-        setPreparing(false);
+        startAnswerAudioRecording();
+        return;
       }
+      if (current < questions.length - 1) await beginQuestion(current + 1);
+      else await finishInterview();
+    } catch {
+      setError("Network error: Could not save skip state.");
+    } finally {
+      setPreparing(false);
+      setSubmitting(false);
+    }
   }
   async function finishRecording() {
     const recorder = recorderRef.current;
     if (recorder && recorder.state !== "inactive") {
       await new Promise<void>((resolve) => {
-        recorder.addEventListener("stop", () => resolve(), { once: true });
-        recorder.stop();
+        const timeout = setTimeout(resolve, 3000);
+        recorder.addEventListener(
+          "stop",
+          () => {
+            clearTimeout(timeout);
+            resolve();
+          },
+          { once: true },
+        );
+        try {
+          recorder.stop();
+        } catch {
+          clearTimeout(timeout);
+          resolve();
+        }
       });
     }
     await uploadChain.current.catch(() => {});
     setRecording(false);
     if (interview?.recording_enabled && uploadIdRef.current) {
       try {
-        await fetch("/api/ai-interview/recording/finalize", {
+        const res = await fetch("/api/ai-interview/recording/finalize", {
           method: "POST",
           keepalive: true,
           headers: { "Content-Type": "application/json" },
@@ -1102,7 +1305,12 @@ export default function CandidateAiInterviewRoom({
             duration_seconds: Math.round((Date.now() - (startedAt.current || Date.now())) / 1000),
           }),
         });
-      } catch {}
+        if (!res.ok) {
+          setWarning("Recording finalization had an issue; your saved answers will still be reviewed.");
+        }
+      } catch {
+        setWarning("Recording finalization had a network issue; your saved answers will still be reviewed.");
+      }
     }
   }
   async function finishInterview() {
@@ -1113,23 +1321,26 @@ export default function CandidateAiInterviewRoom({
       if (activeQuestion) await stopAndUploadAnswerAudio(activeQuestion.id).catch(() => {});
       await finishRecording();
 
-      await fetch("/api/ai-interview/complete", {
+      const completeRes = await fetch("/api/ai-interview/complete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         keepalive: true,
         body: JSON.stringify({ idempotency_key: `complete-${interview?.id}` }),
-      }).catch(() => {});
+      });
+      if (!completeRes.ok) {
+        const body = await completeRes.json().catch(() => ({}));
+        setError(body.error || "Could not finalize interview submission. Please check your connection and retry.");
+        return;
+      }
 
       mediaRef.current?.getTracks().forEach((t) => t.stop());
       screenRef.current?.getTracks().forEach((t) => t.stop());
       if (document.fullscreenElement)
         await document.exitFullscreen().catch(() => {});
+      setTimeUp(false);
       setStep("thanks");
     } catch {
-      setWarning(
-        "Your answers were submitted. Recording processing may require recruiter review.",
-      );
-      setStep("thanks");
+      setError("Network error while submitting your interview. Please click Submit again.");
     } finally {
       finishingRef.current = false;
     }
@@ -1182,11 +1393,18 @@ export default function CandidateAiInterviewRoom({
   if (step === "error")
     return (
       <Shell>
-        <div className={`${card} text-center`}>
+        <div role="alert" className={`${card} text-center`}>
           <h1 className="text-xl font-bold text-white">
             Unable to open interview
           </h1>
           <p className="mt-3 text-slate-300">{error}</p>
+          <button
+            type="button"
+            onClick={() => void initSession()}
+            className="mt-5 rounded-xl bg-[#0f766e] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#14b8a6] hover:text-slate-950"
+          >
+            Retry
+          </button>
         </div>
       </Shell>
     );
@@ -1238,7 +1456,7 @@ export default function CandidateAiInterviewRoom({
       <Shell>
         <div className={`${card} mx-auto max-w-3xl`}>
           <div className="flex items-start gap-3">
-            <ShieldCheck className="mt-1 h-7 w-7 text-cyan-400" />
+            <ShieldCheck className="mt-1 h-7 w-7 text-teal-400" />
             <div>
               <h1 className="text-2xl font-bold text-white">
                 {interview?.title}
@@ -1272,11 +1490,12 @@ export default function CandidateAiInterviewRoom({
               and browser integrity monitoring described above.
             </span>
           </label>
-          {error && <p className="mt-3 text-sm text-rose-300">{error}</p>}
+          {error && <p role="alert" className="mt-3 text-sm text-rose-300">{error}</p>}
           <button
+            type="button"
             disabled={!consent || checking}
             onClick={() => void acceptConsent()}
-            className="mt-5 w-full rounded-xl bg-cyan-500 px-5 py-3 font-bold text-slate-950 disabled:opacity-40"
+            className="mt-5 w-full rounded-xl bg-[#14b8a6] px-5 py-3 font-bold text-slate-950 hover:bg-teal-300 disabled:opacity-40"
           >
             Continue to system check
           </button>
@@ -1293,32 +1512,40 @@ export default function CandidateAiInterviewRoom({
             </h1>
             <video
               ref={videoRef}
+              aria-label="Camera preview"
               muted
               playsInline
               className="mt-4 aspect-video w-full rounded-xl bg-black object-cover"
             />
             <div className="mt-4 flex gap-2">
               <button
+                type="button"
                 onClick={() => void runChecks()}
                 disabled={checking}
-                className="flex-1 rounded-xl bg-cyan-500 px-4 py-2.5 font-bold text-slate-950"
+                className="flex-1 rounded-xl bg-[#14b8a6] px-4 py-2.5 font-bold text-slate-950 hover:bg-teal-300 disabled:opacity-50"
               >
                 {checking ? "Checking..." : "Run system check"}
               </button>
               <button
+                type="button"
                 onClick={playSpeakerTest}
                 className="rounded-xl border border-slate-600 px-4 py-2.5 text-sm font-semibold text-white"
               >
                 Test speaker
               </button>
             </div>
-            {error && <p className="mt-3 text-sm text-rose-300">{error}</p>}
+            {browserWarning && (
+              <p role="status" className="mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-200">
+                {browserWarning}
+              </p>
+            )}
+            {error && <p role="alert" className="mt-3 text-sm text-rose-300">{error}</p>}
           </div>
           <div className={card}>
             <h2 className="text-xl font-bold text-white">System readiness</h2>
             <div className="mt-4 space-y-3">
               {[
-                ["browser", "Chrome or Edge", MonitorUp],
+                ["browser", "Browser media support", MonitorUp],
                 ["camera", "Camera", Camera],
                 ["microphone", "Microphone", Mic],
                 ["speaker", "Speaker", Mic],
@@ -1346,11 +1573,12 @@ export default function CandidateAiInterviewRoom({
               ))}
             </div>
             <button
+              type="button"
               onClick={() => void beginInterview()}
-              disabled={!requiredChecksPassed()}
+              disabled={!requiredChecksPassed() || starting}
               className="mt-5 w-full rounded-xl bg-emerald-500 px-4 py-3 font-bold text-slate-950 disabled:opacity-40"
             >
-              Start interview
+              {starting ? "Starting interview..." : "Start interview"}
             </button>
             {!requiredChecksPassed() && (
               <p className="mt-2 text-center text-xs text-slate-400">
@@ -1358,23 +1586,6 @@ export default function CandidateAiInterviewRoom({
               </p>
             )}
           </div>
-        </div>
-      </Shell>
-    );
-  if (preparing)
-    return (
-      <Shell>
-        <div className={`${card} mx-auto max-w-xl py-12 text-center`}>
-          <BrainCircuit className="mx-auto h-12 w-12 animate-pulse text-cyan-400" />
-          <h1 className="mt-4 text-xl font-bold text-white">
-            Analysing your response
-          </h1>
-          <p className="mt-2 text-slate-300">
-            Preparing the next evidence-based question...
-          </p>
-          <p className="mt-4 text-xs text-slate-500">
-            Please keep this interview window open.
-          </p>
         </div>
       </Shell>
     );
@@ -1402,40 +1613,73 @@ export default function CandidateAiInterviewRoom({
   }
 
   const q = questions[current];
+  const totalQuestions = Math.max(
+    1,
+    interview?.interview_mode === "ADAPTIVE"
+      ? Number(interview.question_count || questions.length)
+      : questions.length,
+  );
+  const progressPct = Math.min(100, Math.round(((current + 1) / totalQuestions) * 100));
   return (
     <Shell>
+      {!isOnline && (
+        <div role="alert" className="mb-4 rounded-xl border border-rose-500/40 bg-rose-500/15 p-3 text-center text-sm font-semibold text-rose-200">
+          You appear to be offline. Reconnect to save your answers and recording.
+        </div>
+      )}
       <div className="grid gap-5 lg:grid-cols-[1fr_320px]">
-        <main className={card}>
+        <main className={card} aria-busy={preparing || submitting}>
+          {preparing ? (
+            <div role="status" aria-live="polite" className="py-16 text-center">
+              <BrainCircuit className="mx-auto h-12 w-12 animate-pulse text-teal-400" />
+              <h1 className="mt-4 text-xl font-bold text-white">
+                Analysing your response
+              </h1>
+              <p className="mt-2 text-slate-300">
+                Preparing the next evidence-based question...
+              </p>
+              <p className="mt-4 text-xs text-slate-500">
+                Please keep this interview window open.
+              </p>
+            </div>
+          ) : (
+          <>
           <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-slate-300">
             <span>
               {interview?.interview_mode === "ADAPTIVE" && interview?.question_count
                 ? `Question ${current + 1} of ${interview.question_count}`
                 : `Question ${current + 1} of ${questions.length}`}
             </span>
-            <span className="flex items-center gap-2">
+            <span className={`flex items-center gap-2 ${timeLeft <= 60 ? "font-bold text-rose-300" : ""}`} aria-live="off">
               <Clock className="h-4 w-4" />
               {Math.floor(timeLeft / 60)}:
               {String(timeLeft % 60).padStart(2, "0")}
             </span>
           </div>
-          <div className="mt-3 h-2 rounded-full bg-slate-800">
+          <div
+            className="mt-3 h-2 rounded-full bg-slate-800"
+            role="progressbar"
+            aria-valuenow={current + 1}
+            aria-valuemin={1}
+            aria-valuemax={totalQuestions}
+            aria-label="Interview progress"
+          >
             <div
-              className="h-full rounded-full bg-cyan-400"
-              style={{
-                width: `${((current + 1) / Math.max(1, interview?.interview_mode === "ADAPTIVE" ? Number(interview.question_count || questions.length) : questions.length)) * 100}%`,
-              }}
+              className="h-full rounded-full bg-teal-400 transition-all"
+              style={{ width: `${progressPct}%` }}
             />
           </div>
-          <div className="mt-6 text-xs font-bold uppercase tracking-[.18em] text-cyan-400">
+          <div className="mt-6 text-xs font-bold uppercase tracking-[.18em] text-teal-400">
             {q?.skill_name || "Interview"} · {q?.difficulty}
           </div>
           <h1 className="mt-3 text-2xl font-bold leading-9 text-white">
             {q?.question_text}
           </h1>
           <button
+            type="button"
             onClick={speakQuestion}
             disabled={speaking}
-            className="mt-3 text-sm font-semibold text-cyan-300"
+            className="mt-3 text-sm font-semibold text-teal-300 hover:text-teal-200 disabled:opacity-60"
           >
             {speaking ? "Reading question..." : "Read question aloud"}
           </button>
@@ -1444,8 +1688,8 @@ export default function CandidateAiInterviewRoom({
             <div className="mt-6 overflow-hidden rounded-xl border border-slate-700">
               <div className="flex items-center justify-between bg-slate-800 px-4 py-2">
                 <span className="text-xs font-semibold text-slate-300">
-                  💻 Code editor
-                  <span className="ml-2 rounded bg-slate-700 px-1.5 py-0.5 font-mono text-cyan-300">
+                  Code editor
+                  <span className="ml-2 rounded bg-slate-700 px-1.5 py-0.5 font-mono text-teal-300">
                     {q.coding_language || "python"}
                   </span>
                 </span>
@@ -1470,19 +1714,21 @@ export default function CandidateAiInterviewRoom({
               
               {/* Output Console for Code Execution */}
               {codeResults.length > 0 && (
-                <div className="border-t border-slate-700 bg-slate-900 p-4">
+                <div className="border-t border-slate-700 bg-slate-900 p-4" aria-live="polite">
                   <h3 className="text-xs font-bold text-slate-400 mb-2 uppercase tracking-wider">Execution Results</h3>
                   <div className="space-y-3">
                     {codeResults.map((res, i) => (
                       <div key={i} className={`rounded-lg border p-3 ${res.passed ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-rose-500/30 bg-rose-500/10'}`}>
                         <div className="flex items-center gap-2 mb-2">
                           <span className={`text-sm font-bold ${res.passed ? 'text-emerald-400' : 'text-rose-400'}`}>
-                            {res.passed ? "✅ Passed" : "❌ Failed"}
+                            {res.passed ? "Passed" : "Failed"}
                           </span>
-                          <span className="text-xs text-slate-500">Test Case {i + 1}</span>
+                          <span className="text-xs text-slate-500">
+                            Test Case {i + 1}{res.hidden ? " (hidden)" : ""}
+                          </span>
                         </div>
                         
-                        {(q.test_cases_json && q.test_cases_json.length > 0) && (
+                        {!res.hidden && q.test_cases_json && q.test_cases_json.length > 0 && (
                           <div className="grid grid-cols-2 gap-2 mb-2 text-xs font-mono">
                             <div className="bg-slate-950 p-2 rounded">
                               <span className="text-slate-500 block mb-1">Input:</span>
@@ -1517,16 +1763,18 @@ export default function CandidateAiInterviewRoom({
             </div>
           ) : (
             <textarea
+              aria-label="Your interview answer"
               value={answer}
               onChange={(e) => setAnswer(e.target.value)}
               rows={9}
-              className="mt-6 w-full rounded-xl border border-slate-700 bg-slate-950/70 p-4 text-slate-100 outline-none focus:border-cyan-400"
+              className="mt-6 w-full rounded-xl border border-slate-700 bg-slate-950/70 p-4 text-slate-100 outline-none focus:border-teal-400"
               placeholder="Speak or type your answer here..."
             />
           )}
           <div className="mt-3 flex flex-wrap justify-between gap-2">
             {q?.question_type !== "CODING" && (
               <button
+                type="button"
                 onClick={startDictation}
                 aria-pressed={listening}
                 className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2 text-sm font-semibold ${listening ? "border-rose-400 bg-rose-500/15 text-rose-200" : "border-slate-600 text-white"}`}
@@ -1541,6 +1789,7 @@ export default function CandidateAiInterviewRoom({
             )}
             {q?.question_type === "CODING" ? (
               <button
+                type="button"
                 onClick={runCode}
                 disabled={isRunningCode || !codeAnswer.trim()}
                 className="inline-flex items-center gap-2 rounded-xl bg-slate-800 border border-slate-600 px-5 py-2.5 font-bold text-slate-200 disabled:opacity-50 hover:bg-slate-700"
@@ -1551,29 +1800,33 @@ export default function CandidateAiInterviewRoom({
             <div className="flex gap-2">
               {!confirmSkip ? (
                 <button
+                  type="button"
                   onClick={() => setConfirmSkip(true)}
-                  disabled={preparing}
+                  disabled={preparing || submitting}
                   className="rounded-xl border border-slate-600 bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-300 hover:bg-slate-700 disabled:opacity-50"
                 >
                   Skip question
                 </button>
               ) : (
-                <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1">
+                <div role="dialog" aria-label="Confirm skip question" className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1">
                   <span className="text-xs font-semibold text-amber-300 mr-2">Are you sure? Score will be 0.</span>
-                  <button onClick={() => void skipAnswer()} className="rounded bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-500">Confirm Skip</button>
-                  <button onClick={() => setConfirmSkip(false)} className="rounded border border-slate-500 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-700">Cancel</button>
+                  <button type="button" disabled={preparing || submitting} onClick={() => void skipAnswer()} className="rounded bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-500 disabled:opacity-50">Confirm Skip</button>
+                  <button type="button" disabled={preparing || submitting} onClick={() => setConfirmSkip(false)} className="rounded border border-slate-500 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-700 disabled:opacity-50">Cancel</button>
                 </div>
               )}
               <button
+                type="button"
                 onClick={() => void submitAnswer()}
-                disabled={preparing}
-                className="rounded-xl bg-cyan-500 px-5 py-2.5 font-bold text-slate-950 disabled:opacity-50"
+                disabled={preparing || submitting}
+                className="rounded-xl bg-[#14b8a6] px-5 py-2.5 font-bold text-slate-950 hover:bg-teal-300 disabled:opacity-50"
               >
-                {interview?.interview_mode === "ADAPTIVE"
-                  ? "Submit answer"
-                  : current === questions.length - 1
-                    ? "Submit interview"
-                    : "Save and next"}
+                {submitting
+                  ? "Submitting..."
+                  : interview?.interview_mode === "ADAPTIVE"
+                    ? "Submit answer"
+                    : current === questions.length - 1
+                      ? "Submit interview"
+                      : "Save and next"}
               </button>
             </div>
           </div>
@@ -1581,13 +1834,14 @@ export default function CandidateAiInterviewRoom({
           <div className="mt-4 border-t border-slate-800 pt-4">
             {!showCancelConfirm ? (
               <button
+                type="button"
                 onClick={() => setShowCancelConfirm(true)}
                 className="text-xs font-medium text-slate-500 underline underline-offset-2 hover:text-rose-400 transition-colors"
               >
                 Cancel exam and exit
               </button>
             ) : (
-              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4">
+              <div role="dialog" aria-label="Confirm cancel interview" className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4">
                 <p className="text-sm font-semibold text-rose-300">
                   Are you sure you want to cancel and exit?
                 </p>
@@ -1597,6 +1851,7 @@ export default function CandidateAiInterviewRoom({
                 </p>
                 <div className="mt-3 flex gap-2">
                   <button
+                    type="button"
                     disabled={cancelling}
                     onClick={() => void cancelInterview()}
                     className="rounded-lg bg-rose-600 px-4 py-1.5 text-sm font-bold text-white disabled:opacity-50"
@@ -1604,6 +1859,7 @@ export default function CandidateAiInterviewRoom({
                     {cancelling ? "Exiting..." : "Yes, cancel interview"}
                   </button>
                   <button
+                    type="button"
                     disabled={cancelling}
                     onClick={() => setShowCancelConfirm(false)}
                     className="rounded-lg border border-slate-600 px-4 py-1.5 text-sm font-semibold text-slate-200 disabled:opacity-50"
@@ -1615,16 +1871,19 @@ export default function CandidateAiInterviewRoom({
             )}
           </div>
           {listening && (
-            <p className="mt-2 text-sm font-semibold text-rose-300">
+            <p role="status" aria-live="polite" className="mt-2 text-sm font-semibold text-rose-300">
               Microphone is listening. Spoken words will appear in the answer
               box.
             </p>
           )}
-          {error && <p className="mt-3 text-sm text-rose-300">{error}</p>}
+          {error && <p role="alert" className="mt-3 text-sm text-rose-300">{error}</p>}
+          </>
+          )}
         </main>
         <aside className={card}>
           <video
             ref={videoRef}
+            aria-label="Live candidate camera preview"
             muted
             autoPlay
             playsInline
@@ -1634,11 +1893,15 @@ export default function CandidateAiInterviewRoom({
           <div className="mt-4 space-y-2 text-sm text-slate-300">
             <div className="flex justify-between">
               <span>Camera</span>
-              <strong className="text-emerald-400">On</strong>
+              <strong className={cameraLive ? "text-emerald-400" : "text-rose-400"}>
+                {cameraLive ? "On" : "Off"}
+              </strong>
             </div>
             <div className="flex justify-between">
               <span>Microphone</span>
-              <strong className="text-emerald-400">On</strong>
+              <strong className={micLive ? "text-emerald-400" : "text-rose-400"}>
+                {micLive ? "On" : "Off"}
+              </strong>
             </div>
             <div className="flex justify-between">
               <span>Voice input</span>
@@ -1658,13 +1921,16 @@ export default function CandidateAiInterviewRoom({
             </div>
             <div className="flex justify-between">
               <span>Network</span>
-              <strong className="text-emerald-400">Online</strong>
+              <strong className={isOnline ? "text-emerald-400" : "text-rose-400"}>
+                {isOnline ? "Online" : "Offline"}
+              </strong>
             </div>
           </div>
           {warning && (
-            <div className="mt-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-200">
+            <div role="status" aria-live="polite" className="mt-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-200">
               {warning}
               <button
+                type="button"
                 onClick={() => setWarning("")}
                 className="mt-2 block font-bold"
               >
@@ -1682,38 +1948,52 @@ export default function CandidateAiInterviewRoom({
 
       {/* Time Up Modal */}
       {timeUp && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm">
+        <div role="dialog" aria-modal="true" aria-labelledby="time-up-title" className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm">
           <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-8 shadow-2xl text-center">
-            <h2 className="text-2xl font-bold text-rose-400 mb-3">Time is Up!</h2>
+            <h2 id="time-up-title" className="text-2xl font-bold text-rose-400 mb-3">Time is Up!</h2>
             <p className="text-slate-300 mb-6">
               The time limit for this exam has been reached. Please submit your answers to complete the interview.
             </p>
             <button
+              type="button"
+              disabled={submitting}
               onClick={async () => {
-                setTimeUp(false);
-                const q = questions[current];
-                if (q) {
-                  const text = q.question_type === "CODING" ? codeAnswer : answer;
-                  if (text.trim()) {
-                    await fetch("/api/ai-interview/answer", {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json" },
-                      keepalive: true,
-                      body: JSON.stringify({
-                        action: "complete",
-                        question_id: q.id,
-                        transcript: text,
-                        duration_seconds: Math.round((Date.now() - (questionStartedAt.current || Date.now())) / 1000),
-                        idempotency_key: `timeout-${q.id}`,
-                      }),
-                    }).catch(() => {});
+                if (submitting) return;
+                setSubmitting(true);
+                try {
+                  try { recognitionRef.current?.stop?.(); } catch {}
+                  recognitionRef.current = null;
+                  setListening(false);
+                  const q = questions[current];
+                  if (q) {
+                    await stopAndUploadAnswerAudio(q.id).catch(() => {});
+                    const text =
+                      q.question_type === "CODING"
+                        ? `[CANDIDATE CODE]\n${codeAnswer}\n\n[EXECUTION RESULTS]\n${JSON.stringify(codeResults, null, 2)}`
+                        : answer;
+                    if (text.trim()) {
+                      await fetch("/api/ai-interview/answer", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        keepalive: true,
+                        body: JSON.stringify({
+                          action: "complete",
+                          question_id: q.id,
+                          transcript: text,
+                          duration_seconds: Math.round((Date.now() - (questionStartedAt.current || Date.now())) / 1000),
+                          idempotency_key: `timeout-${q.id}`,
+                        }),
+                      }).catch(() => {});
+                    }
                   }
+                  await finishInterview();
+                } finally {
+                  setSubmitting(false);
                 }
-                void finishInterview();
               }}
-              className="w-full rounded-xl bg-cyan-500 py-3 font-bold text-slate-950 hover:bg-cyan-400 transition-colors"
+              className="w-full rounded-xl bg-[#14b8a6] py-3 font-bold text-slate-950 hover:bg-teal-300 transition-colors disabled:opacity-50"
             >
-              Submit Exam
+              {submitting ? "Submitting Exam..." : "Submit Exam"}
             </button>
           </div>
         </div>
@@ -1724,15 +2004,15 @@ export default function CandidateAiInterviewRoom({
 
 function Shell({ children }: { children: React.ReactNode }) {
   return (
-    <main className="min-h-screen bg-[radial-gradient(circle_at_top_left,_#172554,_#020617_48%,_#020617)] px-4 py-8 text-white sm:px-6">
+    <main className="min-h-screen bg-[radial-gradient(circle_at_top_left,_#0d3b38,_#041514_50%,_#020c0b)] px-4 py-8 text-white sm:px-6">
       <div className="mx-auto max-w-7xl">
         <div className="mb-7 flex items-center gap-3">
-          <div className="rounded-xl bg-cyan-400 p-2 text-slate-950">
+          <div className="rounded-xl bg-[#14b8a6] p-2 text-slate-950">
             <BrainCircuit className="h-6 w-6" />
           </div>
           <div>
             <div className="font-bold">AASTHIX AI Interview</div>
-            <div className="text-xs text-slate-400">
+            <div className="text-xs text-teal-200/70">
               Secure candidate assessment
             </div>
           </div>

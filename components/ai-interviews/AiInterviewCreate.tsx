@@ -13,15 +13,15 @@ type Option = {
   email?: string;
 };
 
-function getDefaultWindowStartDate() {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function getDefaultWindowStartTime() {
+function getDefaultWindowStartLocal() {
   const date = new Date();
   date.setMinutes(0, 0, 0);
   date.setHours(date.getHours() + 1);
-  return String(date.getHours()).padStart(2, "0") + ":00";
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  const hh = String(date.getHours()).padStart(2, "0");
+  return { date: `${y}-${m}-${d}`, time: `${hh}:00` };
 }
 
 export default function AiInterviewCreate() {
@@ -31,11 +31,13 @@ export default function AiInterviewCreate() {
   const paramCandidateId = searchParams.get("candidate_id") || "";
   const paramApplicationId = searchParams.get("application_id") || "";
 
-  const [windowStartDate, setWindowStartDate] = useState(getDefaultWindowStartDate());
-  const [windowStartTime, setWindowStartTime] = useState(getDefaultWindowStartTime());
+  const [initialWindow] = useState(() => getDefaultWindowStartLocal());
+  const [windowStartDate, setWindowStartDate] = useState(initialWindow.date);
+  const [windowStartTime, setWindowStartTime] = useState(initialWindow.time);
   const [windowHours, setWindowHours] = useState(3);
   const [jobs, setJobs] = useState<Option[]>([]);
   const [candidates, setCandidates] = useState<Option[]>([]);
+  const [loadingOptions, setLoadingOptions] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [form, setForm] = useState({
@@ -49,7 +51,7 @@ export default function AiInterviewCreate() {
     skills: "",
     question_count: 7,
     duration_minutes: 40,
-    send_email: true,
+    send_email: false,
     interview_mode: "ADAPTIVE",
     project_questions_enabled: true,
     min_project_questions: 2,
@@ -68,29 +70,47 @@ export default function AiInterviewCreate() {
   });
 
   useEffect(() => {
+    let active = true;
+    setLoadingOptions(true);
     void Promise.all([
-      fetch("/api/jobs").then((r) => r.json()),
-      fetch("/api/candidates").then((r) => r.json()),
-    ]).then(([j, c]) => {
-      const jobList: Option[] = Array.isArray(j) ? j : j.jobs || j.data || [];
-      const candidateList: Option[] = Array.isArray(c) ? c : c.candidates || c.data || [];
-      setJobs(jobList);
-      setCandidates(candidateList);
+      fetch("/api/jobs").then(async (r) => {
+        if (!r.ok) throw new Error("Unable to load jobs");
+        return r.json();
+      }),
+      fetch("/api/candidates").then(async (r) => {
+        if (!r.ok) throw new Error("Unable to load candidates");
+        return r.json();
+      }),
+    ])
+      .then(([j, c]) => {
+        if (!active) return;
+        const jobList: Option[] = Array.isArray(j) ? j : j.jobs || j.data || [];
+        const candidateList: Option[] = Array.isArray(c) ? c : c.candidates || c.data || [];
+        setJobs(jobList);
+        setCandidates(candidateList);
 
-      if (paramJobId) {
-        const foundJob = jobList.find((item) => String(item.id) === paramJobId);
-        if (foundJob?.title) {
-          setForm((prev) => ({
-            ...prev,
-            job_id: paramJobId,
-            title: `AASTHIX - AI Interview - ${foundJob.title}`,
-          }));
+        if (paramJobId) {
+          const foundJob = jobList.find((item) => String(item.id) === paramJobId);
+          if (foundJob?.title) {
+            setForm((prev) => ({
+              ...prev,
+              job_id: paramJobId,
+              title: `AASTHIX - AI Interview - ${foundJob.title}`,
+            }));
+          }
         }
-      }
-      if (paramCandidateId) {
-        setForm((prev) => ({ ...prev, candidate_id: paramCandidateId }));
-      }
-    });
+        if (paramCandidateId) {
+          setForm((prev) => ({ ...prev, candidate_id: paramCandidateId }));
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : "Failed to load jobs or candidates.");
+      })
+      .finally(() => {
+        if (active) setLoadingOptions(false);
+      });
+    return () => { active = false; };
   }, [paramJobId, paramCandidateId]);
 
   async function submit(e: React.FormEvent) {
@@ -158,29 +178,34 @@ export default function AiInterviewCreate() {
     }
   }
   const input =
-    "mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100";
+    "mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-[#0f766e] focus:ring-2 focus:ring-teal-100";
   return (
     <form onSubmit={submit} className="mx-auto max-w-5xl space-y-5">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-slate-950">
+          <h1 className="text-2xl font-bold text-[var(--ats-text)]">
             Create AI Interview
           </h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <p className="mt-1 text-sm text-[var(--ats-text-muted)]">
             Questions are generated from the selected job and candidate resume,
             then remain editable before activation.
           </p>
         </div>
         <Link
           href="/ai-interviews"
-          className="text-sm font-semibold text-slate-600"
+          className="text-sm font-semibold text-[#0f766e] hover:text-[#0d5f59]"
         >
           Back
         </Link>
       </div>
       {error && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
+        <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
           {error}
+        </div>
+      )}
+      {loadingOptions && (
+        <div role="status" className="rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-500">
+          Loading jobs and candidates…
         </div>
       )}
       <section className="grid gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm md:grid-cols-2">
@@ -211,8 +236,8 @@ export default function AiInterviewCreate() {
             ))}
           </select>
         </label>
-        <label className="text-sm font-semibold text-slate-700">
-          Candidate
+        <div className="text-sm font-semibold text-slate-700">
+          <span>Candidate</span>
           <SearchableSelect
             options={candidates.map(c => ({
               value: String(c.id),
@@ -223,17 +248,18 @@ export default function AiInterviewCreate() {
             placeholder="Select candidate"
             className="mt-1"
           />
-        </label>
+        </div>
         <label className="text-sm font-semibold text-slate-700 md:col-span-2">
           Interview title
           <input
-            readOnly
             required
+            maxLength={200}
             value={form.title}
-            className={`${input} bg-slate-50`}
+            onChange={(e) => setForm({ ...form, title: e.target.value })}
+            className={input}
           />
           <span className="mt-1 block text-xs font-normal text-slate-500">
-            Generated automatically from the selected job.
+            Auto-filled from the selected job — you can customize it before creating.
           </span>
         </label>
         <label className="text-sm font-semibold text-slate-700">
@@ -277,7 +303,7 @@ export default function AiInterviewCreate() {
               type="checkbox"
               checked={form.ask_gap_justification}
               onChange={(e) => setForm({ ...form, ask_gap_justification: e.target.checked })}
-              className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              className="rounded border-slate-300 text-[#0f766e] focus:ring-[#0f766e]"
             />
             Ask for gap justification
           </label>
@@ -311,18 +337,18 @@ export default function AiInterviewCreate() {
           />
         </label>
         <div className="grid grid-cols-2 gap-4">
-          <label className="text-sm font-semibold text-slate-700">
-            Window opens (date)
+          <div className="text-sm font-semibold text-slate-700">
+            <span>Window opens (date)</span>
             <div className="mt-1">
               <DatePicker value={windowStartDate} onChange={setWindowStartDate} />
             </div>
-          </label>
-          <label className="text-sm font-semibold text-slate-700">
-            Window opens (time)
+          </div>
+          <div className="text-sm font-semibold text-slate-700">
+            <span>Window opens (time)</span>
             <div className="mt-1">
               <TimePicker value={windowStartTime} onChange={setWindowStartTime} />
             </div>
-          </label>
+          </div>
         </div>
         <label className="text-sm font-semibold text-slate-700">
           Window duration (expires after)
@@ -353,7 +379,7 @@ export default function AiInterviewCreate() {
         </label>
       </section>
       {form.interview_mode === "ADAPTIVE" && (
-        <section className="rounded-2xl border border-cyan-200 bg-cyan-50/50 p-5 shadow-sm">
+        <section className="rounded-2xl border border-teal-200 bg-teal-50/50 p-5 shadow-sm">
           <div>
             <h2 className="font-bold text-slate-950">
               Adaptive interview configuration
@@ -445,7 +471,7 @@ export default function AiInterviewCreate() {
             ).map(([key, label]) => (
               <label
                 key={key}
-                className="flex items-center gap-2 rounded-xl border border-cyan-200 bg-white p-3 text-sm text-slate-700"
+                className="flex items-center gap-2 rounded-xl border border-teal-200 bg-white p-3 text-sm text-slate-700"
               >
                 <input
                   type="checkbox"
@@ -486,20 +512,20 @@ export default function AiInterviewCreate() {
           ))}
         </div>
       </section>
-      <section className="rounded-2xl border border-blue-200 bg-blue-50/60 p-5 shadow-sm">
+      <section className="rounded-2xl border border-teal-200 bg-teal-50/60 p-5 shadow-sm">
         <h2 className="font-bold text-slate-900 flex items-center gap-2">
           Candidate invitation
         </h2>
         <p className="mt-1 text-xs text-slate-600">
-          Automatically send an email to the candidate with the AI generated interview link, instructions, and duration.
+          Optionally send an email to the candidate right away. Leave unchecked to review and edit generated questions first.
         </p>
         <div className="mt-3">
-          <label className="flex items-center gap-3 rounded-xl border border-blue-200 bg-white p-3.5 text-sm font-semibold text-slate-800 cursor-pointer">
+          <label className="flex items-center gap-3 rounded-xl border border-teal-200 bg-white p-3.5 text-sm font-semibold text-slate-800 cursor-pointer">
             <input
               type="checkbox"
               checked={form.send_email}
               onChange={(e) => setForm({ ...form, send_email: e.target.checked })}
-              className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              className="h-4 w-4 rounded border-slate-300 text-[#0f766e] focus:ring-[#0f766e]"
             />
             Send invitation email with AI link to candidate immediately
           </label>
@@ -508,8 +534,8 @@ export default function AiInterviewCreate() {
 
       <div className="flex justify-end">
         <button
-          disabled={saving}
-          className="rounded-xl bg-blue-600 px-6 py-3 text-sm font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50"
+          disabled={saving || loadingOptions}
+          className="rounded-xl bg-[#0f766e] px-6 py-3 text-sm font-bold text-white shadow-sm hover:bg-[#0d5f59] disabled:opacity-50"
         >
           {saving
             ? "Creating and generating questions..."
