@@ -18,9 +18,12 @@ export type EmployeeDeleteTarget = {
 
 export type EmployeeDeleteInspection = {
   can_delete: boolean;
+  can_force_delete: boolean;
   blocked_reason: string | null;
   target: EmployeeDeleteTarget;
   blockers: EmployeeDeleteCountItem[];
+  hard_blockers: EmployeeDeleteCountItem[];
+  purgeable_records: EmployeeDeleteCountItem[];
   warnings: EmployeeDeleteCountItem[];
 };
 
@@ -83,28 +86,31 @@ const TABLE_LABELS: Record<string, string> = {
 };
 
 /**
- * Even when a table has ON DELETE CASCADE, deleting an employee must NEVER silently
- * wipe real financial, payroll, payslip, tax, reimbursement, or HR compliance records.
+ * Per-employee HR/payroll tables that block a plain delete, but can be explicitly
+ * purged by an admin/workspace_owner via `purgeLinkedRecords: true` (as long as
+ * no hard blockers like approved/locked payroll runs or Finance ledger rows exist).
  */
-const PROTECTED_TABLES: Array<{
+const PURGEABLE_SPECS: Array<{
   table: string;
-  columns: string[];
+  ownerColumn: string;
   label: string;
   category: "finance_payroll" | "hr_history";
 }> = [
-  { table: "salary_structures", columns: ["employee_id"], label: "Salary structures", category: "finance_payroll" },
-  { table: "payslips", columns: ["employee_id"], label: "Payslips", category: "finance_payroll" },
-  { table: "payroll_run_items", columns: ["employee_id"], label: "Payroll run items", category: "finance_payroll" },
-  { table: "hrms_payroll_batch_items", columns: ["employee_id"], label: "CTC payroll batch items", category: "finance_payroll" },
-  { table: "hrms_employee_tax_versions", columns: ["employee_id"], label: "Employee tax declarations", category: "finance_payroll" },
-  { table: "hrms_salary_drafts", columns: ["employee_id"], label: "Salary drafts", category: "finance_payroll" },
-  { table: "hrms_reimbursements", columns: ["employee_id"], label: "Reimbursement / loan claims", category: "finance_payroll" },
-  { table: "hrms_correction_requests", columns: ["employee_id"], label: "HRMS correction requests", category: "hr_history" },
-  { table: "employee_documents", columns: ["user_id"], label: "Employee documents", category: "hr_history" },
-  { table: "leave_requests", columns: ["user_id"], label: "Leave requests", category: "hr_history" },
-  { table: "employee_onboarding_exit", columns: ["user_id"], label: "Onboarding / exit records", category: "hr_history" },
-  { table: "performance_reviews", columns: ["employee_id"], label: "Performance reviews", category: "hr_history" },
+  { table: "salary_structures", ownerColumn: "employee_id", label: "Salary structures", category: "finance_payroll" },
+  { table: "payslips", ownerColumn: "employee_id", label: "Payslips", category: "finance_payroll" },
+  { table: "payroll_run_items", ownerColumn: "employee_id", label: "Payroll run items", category: "finance_payroll" },
+  { table: "hrms_payroll_batch_items", ownerColumn: "employee_id", label: "CTC payroll batch items", category: "finance_payroll" },
+  { table: "hrms_employee_tax_versions", ownerColumn: "employee_id", label: "Employee tax declarations", category: "finance_payroll" },
+  { table: "hrms_salary_drafts", ownerColumn: "employee_id", label: "Salary drafts", category: "finance_payroll" },
+  { table: "hrms_reimbursements", ownerColumn: "employee_id", label: "Reimbursement / loan claims", category: "finance_payroll" },
+  { table: "hrms_correction_requests", ownerColumn: "employee_id", label: "HRMS correction requests", category: "hr_history" },
+  { table: "employee_documents", ownerColumn: "user_id", label: "Employee documents", category: "hr_history" },
+  { table: "leave_requests", ownerColumn: "user_id", label: "Leave requests", category: "hr_history" },
+  { table: "employee_onboarding_exit", ownerColumn: "user_id", label: "Onboarding / exit records", category: "hr_history" },
+  { table: "performance_reviews", ownerColumn: "employee_id", label: "Performance reviews", category: "hr_history" },
 ];
+
+const PURGEABLE_BY_TABLE = new Map(PURGEABLE_SPECS.map((s) => [s.table, s.ownerColumn]));
 
 const CASCADE_PREVIEW_TABLES: Array<{ table: string; column: string; label: string }> = [
   { table: "user_permissions", column: "user_id", label: "Custom permission overrides" },
@@ -112,6 +118,14 @@ const CASCADE_PREVIEW_TABLES: Array<{ table: string; column: string; label: stri
   { table: "alerts", column: "user_id", label: "Alerts" },
   { table: "user_saved_views", column: "user_id", label: "Saved views" },
   { table: "user_workspace_preferences", column: "user_id", label: "Workspace preferences" },
+];
+
+/** Immutability triggers temporarily paused during explicit single-employee purge (restored before COMMIT). */
+const PURGE_TRIGGERS: Array<{ table: string; trigger: string }> = [
+  { table: "hrms_payslip_revisions", trigger: "immutable_payslip_revision" },
+  { table: "salary_structures", trigger: "protect_approved_ctc" },
+  { table: "hrms_salary_drafts", trigger: "immutable_salary_drafts" },
+  { table: "hrms_employee_tax_versions", trigger: "immutable_employee_tax" },
 ];
 
 function safeIdent(name: string): string {
@@ -164,6 +178,22 @@ async function tableExistsAndHasColumns(db: Queryable, table: string, columns: s
   return (res.rows || []).map((row) => String((row as { column_name: string }).column_name));
 }
 
+async function triggerExists(db: Queryable, table: string, trigger: string): Promise<boolean> {
+  const res = await db.query(
+    `SELECT 1
+     FROM pg_trigger t
+     JOIN pg_class c ON c.oid = t.tgrelid
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public'
+       AND c.relname = $1
+       AND t.tgname = $2
+       AND NOT t.tgisinternal
+     LIMIT 1`,
+    [table, trigger],
+  );
+  return (res.rowCount || 0) > 0;
+}
+
 export async function inspectEmployeeDeleteBlockers(
   db: Queryable,
   params: { employeeId: number; actorUserId: number; actorRole: string },
@@ -207,10 +237,10 @@ export async function inspectEmployeeDeleteBlockers(
     actorRole: params.actorRole,
   });
 
-  const blockers: EmployeeDeleteCountItem[] = [];
-  const checkedTables = new Set<string>();
+  const hardBlockers: EmployeeDeleteCountItem[] = [];
+  const purgeableRecords: EmployeeDeleteCountItem[] = [];
 
-  // 1. Direct reports (users.reporting_manager_user_id)
+  // 1. Direct reports (always hard blocker)
   if (hasManagerCol) {
     const drRes = await db.query(
       `SELECT COUNT(*)::int AS c FROM users WHERE reporting_manager_user_id = $1`,
@@ -218,7 +248,7 @@ export async function inspectEmployeeDeleteBlockers(
     );
     const count = Number(drRes.rows[0]?.c || 0);
     if (count > 0) {
-      blockers.push({
+      hardBlockers.push({
         key: "users.reporting_manager_user_id",
         label: "Direct reports assigned to this employee",
         count,
@@ -227,18 +257,40 @@ export async function inspectEmployeeDeleteBlockers(
     }
   }
 
-  // 2. Explicit Finance / Payroll / Salary / HRMS compliance tables (even if ON DELETE CASCADE)
-  for (const spec of PROTECTED_TABLES) {
-    const existingCols = await tableExistsAndHasColumns(db, spec.table, spec.columns);
+  // 2. Approved/locked payroll runs containing this employee's payslip (always hard blocker)
+  const payslipCols = await tableExistsAndHasColumns(db, "payslips", ["employee_id", "month", "year"]);
+  const runCols = await tableExistsAndHasColumns(db, "payroll_runs", ["month", "year", "status"]);
+  if (payslipCols.length === 3 && runCols.length === 3) {
+    const lockedRes = await db.query(
+      `SELECT COUNT(*)::int AS c
+       FROM payslips p
+       JOIN payroll_runs r ON r.month = p.month AND r.year = p.year
+       WHERE p.employee_id = $1
+         AND r.status IN ('approved', 'locked')`,
+      [params.employeeId],
+    );
+    const lockedCount = Number(lockedRes.rows[0]?.c || 0);
+    if (lockedCount > 0) {
+      hardBlockers.push({
+        key: "payroll_runs.locked",
+        label: "Payslips in approved/locked payroll runs",
+        count: lockedCount,
+        category: "finance_payroll",
+      });
+    }
+  }
+
+  // 3. Explicit per-employee HR/payroll tables (purgeable when opted in)
+  for (const spec of PURGEABLE_SPECS) {
+    const existingCols = await tableExistsAndHasColumns(db, spec.table, [spec.ownerColumn]);
     if (existingCols.length === 0) continue;
-    const where = existingCols.map((col) => `${safeIdent(col)} = $1`).join(" OR ");
-    const res = await db.query(`SELECT COUNT(*)::int AS c FROM ${safeIdent(spec.table)} WHERE ${where}`, [
-      params.employeeId,
-    ]);
+    const res = await db.query(
+      `SELECT COUNT(*)::int AS c FROM ${safeIdent(spec.table)} WHERE ${safeIdent(spec.ownerColumn)} = $1`,
+      [params.employeeId],
+    );
     const count = Number(res.rows[0]?.c || 0);
-    checkedTables.add(spec.table);
     if (count > 0) {
-      blockers.push({
+      purgeableRecords.push({
         key: spec.table,
         label: spec.label,
         count,
@@ -247,7 +299,7 @@ export async function inspectEmployeeDeleteBlockers(
     }
   }
 
-  // 3. Dynamic discovery of ALL NO ACTION / RESTRICT foreign keys referencing public.users(id)
+  // 4. Dynamic discovery of ALL NO ACTION / RESTRICT foreign keys referencing public.users(id)
   const fkRes = await db.query(
     `SELECT
        cls.relname AS table_name,
@@ -278,28 +330,79 @@ export async function inspectEmployeeDeleteBlockers(
   }
 
   for (const [tableName, cols] of Array.from(fkByTable.entries())) {
-    // If already checked as protected, still check any additional non-protected FK columns (e.g. closed_by)
-    const alreadyBlocker = blockers.some((b) => b.key === tableName);
-    if (alreadyBlocker) continue;
-    const where = cols.map((col) => `${safeIdent(col)} = $1`).join(" OR ");
+    const ownerCol = PURGEABLE_BY_TABLE.get(tableName);
+
+    // Special case: hrms_payslip_revisions rows belonging to THIS employee's payslips are purgeable;
+    // revisions where revised_by = $1 on someone ELSE's payslip stay hard blockers.
+    if (tableName === "hrms_payslip_revisions" && payslipCols.includes("employee_id")) {
+      const otherRevRes = await db.query(
+        `SELECT COUNT(*)::int AS c
+         FROM hrms_payslip_revisions r
+         JOIN payslips p ON p.id = r.payslip_id
+         WHERE r.revised_by = $1
+           AND p.employee_id <> $1`,
+        [params.employeeId],
+      );
+      const otherCount = Number(otherRevRes.rows[0]?.c || 0);
+      if (otherCount > 0) {
+        hardBlockers.push({
+          key: "hrms_payslip_revisions.other_employees",
+          label: "Payslip revisions authored for other employees",
+          count: otherCount,
+          category: "finance_payroll",
+        });
+      }
+      const ownRevRes = await db.query(
+        `SELECT COUNT(*)::int AS c
+         FROM hrms_payslip_revisions r
+         JOIN payslips p ON p.id = r.payslip_id
+         WHERE p.employee_id = $1`,
+        [params.employeeId],
+      );
+      const ownCount = Number(ownRevRes.rows[0]?.c || 0);
+      if (ownCount > 0) {
+        purgeableRecords.push({
+          key: "hrms_payslip_revisions",
+          label: "Payslip revisions",
+          count: ownCount,
+          category: "finance_payroll",
+        });
+      }
+      continue;
+    }
+
+    // For purgeable per-employee tables, only OTHER columns (e.g. approved_by / created_by / closed_by)
+    // referencing SOMEONE ELSE'S row are hard blockers.
+    const checkCols = ownerCol ? cols.filter((c) => c !== ownerCol) : cols;
+    if (checkCols.length === 0) continue;
+
+    const whereCols = checkCols.map((col) => `${safeIdent(col)} = $1`).join(" OR ");
+    const where = ownerCol
+      ? `(${whereCols}) AND ${safeIdent(ownerCol)} <> $1`
+      : whereCols;
+
     const res = await db.query(`SELECT COUNT(*)::int AS c FROM ${safeIdent(tableName)} WHERE ${where}`, [
       params.employeeId,
     ]);
     const count = Number(res.rows[0]?.c || 0);
     if (count > 0) {
-      const category = tableName.startsWith("finance_") || tableName.includes("payroll") || tableName.includes("payslip") || tableName.includes("salary")
-        ? "finance_payroll"
-        : "linked_record";
-      blockers.push({
-        key: `${tableName}.${cols.join("+")}`,
-        label: humanizeTable(tableName),
+      const category =
+        tableName.startsWith("finance_") ||
+        tableName.includes("payroll") ||
+        tableName.includes("payslip") ||
+        tableName.includes("salary")
+          ? "finance_payroll"
+          : "linked_record";
+      hardBlockers.push({
+        key: `${tableName}.${checkCols.join("+")}`,
+        label: ownerCol ? `${humanizeTable(tableName)} (other employees)` : humanizeTable(tableName),
         count,
         category,
       });
     }
   }
 
-  // 4. Harmless cascade preview (shown when user has no blockers)
+  // 5. Harmless cascade preview
   const warnings: EmployeeDeleteCountItem[] = [];
   for (const item of CASCADE_PREVIEW_TABLES) {
     const existingCols = await tableExistsAndHasColumns(db, item.table, [item.column]);
@@ -319,24 +422,116 @@ export async function inspectEmployeeDeleteBlockers(
     }
   }
 
+  const blockers = [...hardBlockers, ...purgeableRecords];
   const can_delete = !roleGuardError && blockers.length === 0;
-  const blocked_reason =
-    roleGuardError ||
-    (blockers.length > 0
-      ? "This employee has linked business, finance, payroll, or audit records and cannot be permanently deleted. Deactivate the account instead to preserve history."
-      : null);
+  const can_force_delete = !roleGuardError && hardBlockers.length === 0 && purgeableRecords.length > 0;
+
+  let blocked_reason: string | null = null;
+  if (roleGuardError) {
+    blocked_reason = roleGuardError;
+  } else if (hardBlockers.length > 0) {
+    blocked_reason =
+      "This employee is linked to protected finance, approved/locked payroll, direct report, or shared audit records and cannot be permanently deleted. Deactivate the account instead.";
+  } else if (purgeableRecords.length > 0) {
+    blocked_reason =
+      "This employee has linked per-employee salary, payslip, tax, or HR records. You can deactivate to keep them, or explicitly opt in below to permanently delete the employee and those records.";
+  }
 
   return {
     can_delete,
+    can_force_delete,
     blocked_reason,
     target,
     blockers,
+    hard_blockers: hardBlockers,
+    purgeable_records: purgeableRecords,
     warnings,
   };
 }
 
+async function deleteIfExists(db: Queryable, table: string, whereSql: string, requiredCols: string[], employeeId: number) {
+  const existingCols = await tableExistsAndHasColumns(db, table, requiredCols);
+  if (existingCols.length !== requiredCols.length) return;
+  await db.query(`DELETE FROM ${safeIdent(table)} WHERE ${whereSql}`, [employeeId]);
+}
+
+async function purgeEmployeeLinkedRecords(db: Queryable, employeeId: number): Promise<void> {
+  const pausedTriggers: Array<{ table: string; trigger: string }> = [];
+  for (const spec of PURGE_TRIGGERS) {
+    if (await triggerExists(db, spec.table, spec.trigger)) {
+      await db.query(`ALTER TABLE ${safeIdent(spec.table)} DISABLE TRIGGER ${safeIdent(spec.trigger)}`);
+      pausedTriggers.push(spec);
+    }
+  }
+
+  try {
+    // Delete child payroll / payslip rows in strict FK order.
+    await deleteIfExists(db, "hrms_payroll_batch_items", `"employee_id" = $1`, ["employee_id"], employeeId);
+    if (
+      (await tableExistsAndHasColumns(db, "hrms_payslip_revisions", ["payslip_id"])).length === 1 &&
+      (await tableExistsAndHasColumns(db, "payslips", ["id", "employee_id"])).length === 2
+    ) {
+      await db.query(
+        `DELETE FROM "hrms_payslip_revisions" WHERE "payslip_id" IN (SELECT "id" FROM "payslips" WHERE "employee_id" = $1)`,
+        [employeeId],
+      );
+    }
+    if (
+      (await tableExistsAndHasColumns(db, "payslip_line_items", ["payslip_id"])).length === 1 &&
+      (await tableExistsAndHasColumns(db, "payslips", ["id", "employee_id"])).length === 2
+    ) {
+      await db.query(
+        `DELETE FROM "payslip_line_items" WHERE "payslip_id" IN (SELECT "id" FROM "payslips" WHERE "employee_id" = $1)`,
+        [employeeId],
+      );
+    }
+    await deleteIfExists(db, "payslips", `"employee_id" = $1`, ["employee_id"], employeeId);
+    if (
+      (await tableExistsAndHasColumns(db, "salary_components", ["salary_structure_id"])).length === 1 &&
+      (await tableExistsAndHasColumns(db, "salary_structures", ["id", "employee_id"])).length === 2
+    ) {
+      await db.query(
+        `DELETE FROM "salary_components" WHERE "salary_structure_id" IN (SELECT "id" FROM "salary_structures" WHERE "employee_id" = $1)`,
+        [employeeId],
+      );
+    }
+    await deleteIfExists(db, "salary_structures", `"employee_id" = $1`, ["employee_id"], employeeId);
+    await deleteIfExists(db, "hrms_salary_drafts", `"employee_id" = $1`, ["employee_id"], employeeId);
+    await deleteIfExists(db, "hrms_employee_tax_versions", `"employee_id" = $1`, ["employee_id"], employeeId);
+    await deleteIfExists(db, "payroll_run_items", `"employee_id" = $1`, ["employee_id"], employeeId);
+    await deleteIfExists(db, "hrms_reimbursements", `"employee_id" = $1`, ["employee_id"], employeeId);
+    await deleteIfExists(db, "hrms_correction_requests", `"employee_id" = $1`, ["employee_id"], employeeId);
+    await deleteIfExists(db, "employee_documents", `"user_id" = $1`, ["user_id"], employeeId);
+    await deleteIfExists(db, "employee_onboarding_exit", `"user_id" = $1`, ["user_id"], employeeId);
+    await deleteIfExists(db, "leave_requests", `"user_id" = $1`, ["user_id"], employeeId);
+    await deleteIfExists(db, "attendance_corrections", `"user_id" = $1`, ["user_id"], employeeId);
+    await deleteIfExists(db, "wfh_requests", `"user_id" = $1`, ["user_id"], employeeId);
+    await deleteIfExists(
+      db,
+      "performance_peer_feedback",
+      `"employee_id" = $1 OR "reviewer_user_id" = $1`,
+      ["employee_id", "reviewer_user_id"],
+      employeeId,
+    );
+    await deleteIfExists(db, "performance_reviews", `"employee_id" = $1`, ["employee_id"], employeeId);
+    await deleteIfExists(db, "performance_goals", `"employee_id" = $1`, ["employee_id"], employeeId);
+  } finally {
+    // Re-enable in same transaction; if an error occurred, caller's ROLLBACK also restores them.
+    for (const spec of pausedTriggers) {
+      await db
+        .query(`ALTER TABLE ${safeIdent(spec.table)} ENABLE TRIGGER ${safeIdent(spec.trigger)}`)
+        .catch(() => undefined);
+    }
+  }
+}
+
 export type PermanentDeleteResult =
-  | { ok: true; deleted: EmployeeDeleteTarget; warnings: EmployeeDeleteCountItem[] }
+  | {
+      ok: true;
+      deleted: EmployeeDeleteTarget;
+      purged_records: EmployeeDeleteCountItem[];
+      warnings: EmployeeDeleteCountItem[];
+    }
   | { ok: false; status: number; code: string; message: string; blockers?: EmployeeDeleteCountItem[] };
 
 export async function executePermanentEmployeeDelete(
@@ -346,6 +541,7 @@ export async function executePermanentEmployeeDelete(
     actorUserId: number;
     actorRole: string;
     confirmEmail: string;
+    purgeLinkedRecords?: boolean;
   },
 ): Promise<PermanentDeleteResult> {
   await client.query("BEGIN");
@@ -373,7 +569,12 @@ export async function executePermanentEmployeeDelete(
     });
     if (roleGuardError) {
       await client.query("ROLLBACK");
-      return { ok: false, status: inspection.target.id === params.actorUserId ? 409 : 403, code: "FORBIDDEN", message: roleGuardError };
+      return {
+        ok: false,
+        status: inspection.target.id === params.actorUserId ? 409 : 403,
+        code: "FORBIDDEN",
+        message: roleGuardError,
+      };
     }
 
     const expectedEmail = inspection.target.email.trim().toLowerCase();
@@ -388,7 +589,21 @@ export async function executePermanentEmployeeDelete(
       };
     }
 
-    if (inspection.blockers.length > 0) {
+    if (inspection.hard_blockers.length > 0) {
+      await client.query("ROLLBACK");
+      return {
+        ok: false,
+        status: 409,
+        code: "HAS_HARD_BLOCKERS",
+        message:
+          inspection.blocked_reason ||
+          "Protected finance, locked payroll, direct report, or audit records prevent permanent deletion.",
+        blockers: inspection.hard_blockers,
+      };
+    }
+
+    const purge = Boolean(params.purgeLinkedRecords);
+    if (inspection.purgeable_records.length > 0 && !purge) {
       await client.query("ROLLBACK");
       return {
         ok: false,
@@ -396,8 +611,8 @@ export async function executePermanentEmployeeDelete(
         code: "HAS_LINKED_RECORDS",
         message:
           inspection.blocked_reason ||
-          "Linked records prevent permanent deletion. Deactivate this employee instead.",
-        blockers: inspection.blockers,
+          "Linked per-employee records exist. Opt in to purge linked records or deactivate instead.",
+        blockers: inspection.purgeable_records,
       };
     }
 
@@ -417,10 +632,17 @@ export async function executePermanentEmployeeDelete(
             deleted_role: inspection.target.role,
             deleted_employee_code: inspection.target.employee_code || null,
             deleted_status: inspection.target.employment_status,
+            purged_linked_records: purge
+              ? inspection.purgeable_records.map((r) => ({ table: r.key, count: r.count }))
+              : [],
             cascade_cleanup_counts: inspection.warnings.map((w) => ({ table: w.key, count: w.count })),
           }),
         ],
       );
+    }
+
+    if (purge && inspection.purgeable_records.length > 0) {
+      await purgeEmployeeLinkedRecords(client, params.employeeId);
     }
 
     await client.query(`DELETE FROM users WHERE id = $1`, [params.employeeId]);
@@ -429,6 +651,7 @@ export async function executePermanentEmployeeDelete(
     return {
       ok: true,
       deleted: inspection.target,
+      purged_records: purge ? inspection.purgeable_records : [],
       warnings: inspection.warnings,
     };
   } catch (error) {
@@ -442,6 +665,15 @@ export async function executePermanentEmployeeDelete(
         code: "FOREIGN_KEY_CONSTRAINT",
         message:
           "Cannot permanently delete this employee because other records still reference this account. Deactivate instead to preserve history.",
+      };
+    }
+    if (pgCode === "42501") {
+      return {
+        ok: false,
+        status: 409,
+        code: "TRIGGER_PERMISSION_DENIED",
+        message:
+          "Database role does not have permission to pause payroll immutability triggers for purging this employee. Remove the records manually or deactivate instead.",
       };
     }
     throw error;

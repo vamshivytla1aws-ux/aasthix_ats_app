@@ -62,8 +62,12 @@ export async function DELETE(request: Request, context: { params: { id: string }
     return NextResponse.json({ error: "Invalid employee id." }, { status: 400, headers: NO_STORE });
   }
 
-  const body = (await request.json().catch(() => null)) as { confirmEmail?: unknown } | null;
+  const body = (await request.json().catch(() => null)) as {
+    confirmEmail?: unknown;
+    purgeLinkedRecords?: unknown;
+  } | null;
   const confirmEmail = typeof body?.confirmEmail === "string" ? body.confirmEmail : "";
+  const purgeLinkedRecords = body?.purgeLinkedRecords === true;
 
   const client = await pool.connect();
   try {
@@ -72,6 +76,7 @@ export async function DELETE(request: Request, context: { params: { id: string }
       actorUserId: access.user_id,
       actorRole: access.role,
       confirmEmail,
+      purgeLinkedRecords,
     });
     if (!result.ok) {
       return NextResponse.json(

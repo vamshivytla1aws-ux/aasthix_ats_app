@@ -29,6 +29,7 @@ export default function DeleteEmployeeModal({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [confirmEmail, setConfirmEmail] = useState("");
+  const [purgeConfirmed, setPurgeConfirmed] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
@@ -37,6 +38,7 @@ export default function DeleteEmployeeModal({
       setInspection(null);
       setLoadError(null);
       setConfirmEmail("");
+      setPurgeConfirmed(false);
       setSubmitError(null);
       return;
     }
@@ -45,6 +47,7 @@ export default function DeleteEmployeeModal({
     setLoadError(null);
     setSubmitError(null);
     setConfirmEmail("");
+    setPurgeConfirmed(false);
     setInspection(null);
     apiFetchJson<EmployeeDeleteInspection>(`/api/hrms/employees/${employee.id}/permanent`)
       .then((data) => {
@@ -76,7 +79,14 @@ export default function DeleteEmployeeModal({
 
   const expectedEmail = (inspection?.target.email || employee.email || "").trim().toLowerCase();
   const emailMatches = expectedEmail.length > 0 && confirmEmail.trim().toLowerCase() === expectedEmail;
-  const canConfirm = Boolean(inspection?.can_delete && emailMatches && !deleting);
+  const isCleanDelete = Boolean(inspection?.can_delete);
+  const isForceDelete = Boolean(inspection && !inspection.can_delete && inspection.can_force_delete);
+  const isHardBlocked = Boolean(inspection && !inspection.can_delete && !inspection.can_force_delete);
+  const canConfirm = Boolean(
+    !deleting &&
+      emailMatches &&
+      (isCleanDelete || (isForceDelete && purgeConfirmed)),
+  );
 
   async function handleConfirmDelete() {
     if (!employee || !canConfirm) return;
@@ -86,7 +96,10 @@ export default function DeleteEmployeeModal({
       await apiFetchJson(`/api/hrms/employees/${employee.id}/permanent`, {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ confirmEmail: confirmEmail.trim() }),
+        body: JSON.stringify({
+          confirmEmail: confirmEmail.trim(),
+          purgeLinkedRecords: isForceDelete && purgeConfirmed,
+        }),
       });
       onDeleted(employee);
     } catch (err) {
@@ -146,7 +159,7 @@ export default function DeleteEmployeeModal({
               <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
                 {loadError}
               </div>
-            ) : inspection && !inspection.can_delete ? (
+            ) : isHardBlocked && inspection ? (
               <div className="space-y-3">
                 <div role="alert" className="flex gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
                   <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
@@ -157,13 +170,13 @@ export default function DeleteEmployeeModal({
                     </p>
                   </div>
                 </div>
-                {inspection.blockers.length > 0 ? (
+                {inspection.hard_blockers.length > 0 ? (
                   <div className="max-h-48 overflow-y-auto rounded-xl border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] p-3">
                     <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--ats-text-soft)]">
-                      Linked records found
+                      Protected records preventing deletion
                     </div>
                     <ul className="space-y-1.5 text-xs">
-                      {inspection.blockers.map((b) => (
+                      {inspection.hard_blockers.map((b) => (
                         <li key={b.key} className="flex items-center justify-between gap-2 text-[var(--ats-text)]">
                           <span>{b.label}</span>
                           <span className="rounded-md border border-[var(--ats-border)] bg-[var(--ats-bg-elevated)] px-2 py-0.5 font-semibold tabular-nums">
@@ -180,10 +193,39 @@ export default function DeleteEmployeeModal({
                 <div className="flex gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs leading-relaxed text-rose-800">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
                   <div>
-                    This action is <strong>irreversible</strong>. No finance, payroll, payslip, or HR compliance records
-                    are linked to this account. The deletion event will be recorded in the audit log.
+                    {isForceDelete ? (
+                      <>
+                        This employee has linked per-employee records below. Deleting them is{" "}
+                        <strong>irreversible</strong> and will also wipe those records (only the audit log entry
+                        remains). Protected company finance books and approved/locked payroll runs are not affected.
+                      </>
+                    ) : (
+                      <>
+                        This action is <strong>irreversible</strong>. No finance, payroll, payslip, or HR compliance
+                        records are linked to this account. The deletion event will be recorded in the audit log.
+                      </>
+                    )}
                   </div>
                 </div>
+
+                {isForceDelete && inspection.purgeable_records.length > 0 ? (
+                  <div className="max-h-44 overflow-y-auto rounded-xl border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] p-3">
+                    <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--ats-text-soft)]">
+                      Linked employee records to permanently remove
+                    </div>
+                    <ul className="space-y-1.5 text-xs">
+                      {inspection.purgeable_records.map((r) => (
+                        <li key={r.key} className="flex items-center justify-between gap-2 text-[var(--ats-text)]">
+                          <span>{r.label}</span>
+                          <span className="rounded-md border border-[var(--ats-border)] bg-[var(--ats-bg-elevated)] px-2 py-0.5 font-semibold tabular-nums">
+                            {r.count}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+
                 {inspection.warnings.length > 0 ? (
                   <div className="rounded-xl border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] p-3">
                     <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--ats-text-soft)]">
@@ -199,6 +241,23 @@ export default function DeleteEmployeeModal({
                     </ul>
                   </div>
                 ) : null}
+
+                {isForceDelete ? (
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900">
+                    <input
+                      type="checkbox"
+                      checked={purgeConfirmed}
+                      disabled={deleting}
+                      onChange={(e) => setPurgeConfirmed(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 shrink-0 rounded accent-rose-600"
+                    />
+                    <span>
+                      I understand this will permanently delete <strong>{inspection.target.full_name}</strong> and all
+                      listed linked salary, payslip, tax, and HR records.
+                    </span>
+                  </label>
+                ) : null}
+
                 <div>
                   <label htmlFor="confirm-delete-email" className="mb-1.5 block text-xs font-medium text-[var(--ats-text-muted)]">
                     Type <span className="font-semibold text-[var(--ats-text)]">{inspection.target.email}</span> to confirm
@@ -234,7 +293,7 @@ export default function DeleteEmployeeModal({
             >
               Cancel
             </button>
-            {inspection && !inspection.can_delete && onDeactivateInstead && employee.employment_status === "active" ? (
+            {inspection && !isCleanDelete && onDeactivateInstead && employee.employment_status === "active" ? (
               <button
                 type="button"
                 onClick={() => {
@@ -247,7 +306,7 @@ export default function DeleteEmployeeModal({
                 Deactivate instead
               </button>
             ) : null}
-            {inspection?.can_delete ? (
+            {isCleanDelete || isForceDelete ? (
               <button
                 type="button"
                 onClick={() => void handleConfirmDelete()}
@@ -255,7 +314,11 @@ export default function DeleteEmployeeModal({
                 className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden />
-                {deleting ? "Deleting…" : "Delete permanently"}
+                {deleting
+                  ? "Deleting…"
+                  : isForceDelete
+                    ? "Delete employee & records"
+                    : "Delete permanently"}
               </button>
             ) : null}
           </div>
