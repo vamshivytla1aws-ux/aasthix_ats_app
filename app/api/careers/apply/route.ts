@@ -16,6 +16,7 @@ import { buildResumeBlobRecord } from "@/lib/resumeStorage";
 import { parsePositiveInt } from "@/lib/security";
 import { checkSlidingRateLimit, getClientIp } from "@/lib/chat/rateLimit";
 import { writeAuditLog } from "@/lib/auditLog";
+import { normalizePhoneToE164 } from "@/lib/whatsapp/config";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -105,12 +106,14 @@ export async function POST(request: Request) {
   if (!publicJob.configured || !publicJob.job) {
     return NextResponse.json({ error: "Job is no longer available" }, { status: 404, headers: NO_STORE });
   }
-  const owningUserId = Number(publicJob.job.created_by_user_id || 0);
+  const owningUserId = Number(publicJob.job.created_by_user_id || getCareersPublisherUserId() || 0);
   if (!Number.isInteger(owningUserId) || owningUserId <= 0) {
     return NextResponse.json({ error: "Job owner is not configured" }, { status: 400, headers: NO_STORE });
   }
 
   const consent = String(form.get("consent") || "");
+  const whatsappOptInRaw = String(form.get("whatsapp_opt_in") || "");
+  const whatsappOptIn = whatsappOptInRaw === "true" || whatsappOptInRaw === "on" || whatsappOptInRaw === "1";
   if (consent !== "true" && consent !== "on" && consent !== "1") {
     return NextResponse.json({ error: "Please accept data processing to apply" }, { status: 400, headers: NO_STORE });
   }
@@ -297,6 +300,27 @@ export async function POST(request: Request) {
         ]
       );
       candidateId = Number(ins.rows[0].id);
+    }
+
+    if (whatsappOptIn) {
+      await client.query("SAVEPOINT sp_wa_optin");
+      try {
+        await client.query(
+          `UPDATE candidates
+           SET whatsapp_opt_in = TRUE,
+               whatsapp_opt_in_at = COALESCE(whatsapp_opt_in_at, NOW()),
+               whatsapp_opt_in_source = 'careers_form',
+               whatsapp_opted_out_at = NULL,
+               whatsapp_e164 = COALESCE(whatsapp_e164, $2)
+           WHERE id = $1`,
+          [candidateId, normalizePhoneToE164(phoneRaw)]
+        );
+        await client.query("RELEASE SAVEPOINT sp_wa_optin");
+      } catch {
+        // Safe before migration 0140 is applied
+        await client.query("ROLLBACK TO SAVEPOINT sp_wa_optin");
+        await client.query("RELEASE SAVEPOINT sp_wa_optin");
+      }
     }
 
     const dup = await client.query(

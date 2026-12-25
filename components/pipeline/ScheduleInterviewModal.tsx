@@ -67,6 +67,7 @@ export default function ScheduleInterviewModal({
   const [draftBusy, setDraftBusy] = useState(false);
   const [draftError, setDraftError] = useState<string | null>(null);
   const [draftSource, setDraftSource] = useState<"ai" | "fallback" | null>(null);
+  const [sendWhatsApp, setSendWhatsApp] = useState(false);
 
   const [checklist, setChecklist] = useState<ChecklistItem[]>([]);
   const [checklistLoading, setChecklistLoading] = useState(false);
@@ -309,6 +310,7 @@ export default function ScheduleInterviewModal({
             duration_minutes: durationMinutes,
             allow_email_fallback: false,
             idempotency_key: idempotencyRef.current,
+            send_whatsapp: sendWhatsApp,
           }),
         });
         if (inviteResult) {
@@ -661,7 +663,20 @@ export default function ScheduleInterviewModal({
               </div>
             </div>
 
-            <div className="sticky -bottom-4 z-10 -mx-4 mt-6 flex flex-wrap justify-end gap-2 border-t border-slate-100 bg-white px-4 pb-1 pt-4 sm:-bottom-6 sm:-mx-6 sm:px-6 sm:pb-2">
+            <label className="mt-4 flex cursor-pointer items-center gap-2.5 rounded-xl border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] px-3.5 py-2.5 text-xs text-[var(--ats-text-muted)]">
+              <input
+                type="checkbox"
+                checked={sendWhatsApp}
+                disabled={busy}
+                onChange={(e) => setSendWhatsApp(e.target.checked)}
+                className="h-4 w-4 rounded accent-[#0f766e]"
+              />
+              <span>
+                Also send interview details on <strong>WhatsApp</strong> (only sends if candidate opted in &amp; WhatsApp is enabled)
+              </span>
+            </label>
+
+            <div className="sticky -bottom-4 z-10 -mx-4 mt-4 flex flex-wrap justify-end gap-2 border-t border-slate-100 bg-white px-4 pb-1 pt-4 sm:-bottom-6 sm:-mx-6 sm:px-6 sm:pb-2">
               <button
                 type="button"
                 onClick={() => void handleSubmit(false)}

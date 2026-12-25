@@ -16,7 +16,9 @@ type TimelineItem = {
     | "onboarding_link_sent"
     | "onboarding_started"
     | "onboarding_submitted"
-    | "onboarding_exported";
+    | "onboarding_exported"
+    | "whatsapp_sent"
+    | "whatsapp_received";
   description: string;
   created_at: string;
 };
@@ -36,6 +38,8 @@ function tone(type: TimelineItem["type"]) {
   if (type === "onboarding_started") return "bg-purple-500";
   if (type === "onboarding_submitted") return "bg-emerald-500";
   if (type === "onboarding_exported") return "bg-sky-600";
+  if (type === "whatsapp_sent") return "bg-teal-500";
+  if (type === "whatsapp_received") return "bg-emerald-500";
   return "bg-slate-500";
 }
 
@@ -57,6 +61,8 @@ function label(type: TimelineItem["type"]) {
     onboarding_started: "Onboarding started",
     onboarding_submitted: "Onboarding submitted",
     onboarding_exported: "Onboarding exported",
+    whatsapp_sent: "WhatsApp sent",
+    whatsapp_received: "WhatsApp reply",
   };
   return map[type] || "Activity";
 }

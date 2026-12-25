@@ -6,8 +6,9 @@ import { apiFetchJson } from "@/lib/apiClient";
 import { UI } from "@/lib/ui";
 import {
   Settings, User, Bell, Palette, LayoutGrid, Monitor, Sun, Moon,
-  Shield, Save, CheckCircle2, AlertCircle, Info, Clock, KeyRound, Calendar,
+  Shield, Save, CheckCircle2, AlertCircle, Info, Clock, KeyRound, Calendar, MessageCircle,
 } from "lucide-react";
+import WhatsAppSettingsSection from "@/components/settings/WhatsAppSettingsSection";
 import { useDashboardTheme } from "@/components/DashboardThemeProvider";
 import type { DashboardThemeMode } from "@/lib/dashboardTheme";
 
@@ -38,7 +39,7 @@ const DENSITY_STORAGE_KEY = "ats-settings-density";
 /* ------------------------------------------------------------------ */
 
 export default function SettingsPage() {
-  const [tab, setTab] = useState<"profile" | "appearance" | "notifications" | "calendar" | "session">("profile");
+  const [tab, setTab] = useState<"profile" | "appearance" | "notifications" | "calendar" | "whatsapp" | "session">("profile");
   const [user, setUser] = useState<UserProfile | null>(null);
   const [permissions, setPermissions] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
@@ -83,7 +84,10 @@ export default function SettingsPage() {
     { id: "appearance" as const, label: "Appearance", icon: <Palette className="h-4 w-4" /> },
     { id: "notifications" as const, label: "Notifications", icon: <Bell className="h-4 w-4" /> },
     ...(permissions["settings.manage"] === true
-      ? [{ id: "calendar" as const, label: "Calendar & Meet", icon: <Calendar className="h-4 w-4" /> }]
+      ? [
+          { id: "calendar" as const, label: "Calendar & Meet", icon: <Calendar className="h-4 w-4" /> },
+          { id: "whatsapp" as const, label: "WhatsApp", icon: <MessageCircle className="h-4 w-4" /> },
+        ]
       : []),
     { id: "session" as const, label: "Session & Security", icon: <KeyRound className="h-4 w-4" /> },
   ];
@@ -138,6 +142,7 @@ export default function SettingsPage() {
               {tab === "appearance" && <AppearanceSection />}
               {tab === "notifications" && <NotificationsSection />}
               {tab === "calendar" && <CalendarMeetSection user={user} initialNotice={calendarNotice} onClearNotice={() => setCalendarNotice(null)} />}
+              {tab === "whatsapp" && <WhatsAppSettingsSection />}
               {tab === "session" && <SessionSection user={user} />}
             </>
           )}

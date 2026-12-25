@@ -88,7 +88,9 @@ export type TimelineItem = {
     | "onboarding_link_sent"
     | "onboarding_started"
     | "onboarding_submitted"
-    | "onboarding_exported";
+    | "onboarding_exported"
+    | "whatsapp_sent"
+    | "whatsapp_received";
   description: string;
   created_at: string;
 };
@@ -174,6 +176,7 @@ export type CandidateProfileResponse = {
 export const PROFILE_TABS = [
   { id: "overview", label: "Overview & Resume" },
   { id: "notes_activity", label: "Notes & Activity" },
+  { id: "whatsapp", label: "WhatsApp" },
   { id: "interviews", label: "Interviews" },
   { id: "screening_feedback", label: "Screening & Feedback" },
   { id: "similar", label: "Similar Jobs" },

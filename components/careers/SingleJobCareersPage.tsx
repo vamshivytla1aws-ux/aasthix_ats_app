@@ -16,6 +16,7 @@ const EMPTY_SINGLE_JOB_FORM = {
   expected_salary: "",
   location: "",
   consent: false,
+  whatsapp_opt_in: false,
 };
 
 const INPUT_CLASS =
@@ -158,6 +159,7 @@ export default function SingleJobCareersPage({ job }: { job: PublicCareersJob })
     fd.set("role_title", job.title);
     fd.set("session_id", sessionKey());
     fd.set("consent", form.consent ? "true" : "false");
+    fd.set("whatsapp_opt_in", form.whatsapp_opt_in ? "true" : "false");
     try {
       const res = await fetch("/api/careers/apply", { method: "POST", body: fd });
       const data = await res.json().catch(() => ({}));
@@ -376,6 +378,19 @@ export default function SingleJobCareersPage({ job }: { job: PublicCareersJob })
                     *{" "}
                   </span>
                   I agree to the secure processing of my application data for this hiring process.
+                </span>
+              </label>
+
+              <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-[#27272a] bg-[#09090b] px-4 py-3 text-xs text-[#a1a1aa]">
+                <input
+                  type="checkbox"
+                  name="whatsapp_opt_in"
+                  checked={form.whatsapp_opt_in}
+                  onChange={(e) => setForm((s) => ({ ...s, whatsapp_opt_in: e.target.checked }))}
+                  className="mt-0.5 h-4 w-4 rounded border-[#3f3f46] bg-[#121214]"
+                />
+                <span>
+                  Optional: Send me interview updates &amp; reminders on WhatsApp (reply STOP anytime to opt out).
                 </span>
               </label>
 

@@ -33,6 +33,7 @@ import CandidateScreeningFeedbackTab from "@/components/candidate/CandidateScree
 import CandidateAiAnalysisTab from "@/components/candidate/CandidateAiAnalysisTab";
 import CandidateSimilarJobsTab from "@/components/candidate/CandidateSimilarJobsTab";
 import CandidateOnboardingTab from "@/components/candidate/CandidateOnboardingTab";
+import CandidateWhatsAppTab from "@/components/candidate/CandidateWhatsAppTab";
 import AddToJobModal from "@/components/candidates/AddToJobModal";
 import Toast, { type ToastTone } from "@/components/Toast";
 import ViewportPortal from "@/components/ui/ViewportPortal";
@@ -76,7 +77,10 @@ function CandidateProfilePageContent() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<CandidateProfileResponse | null>(null);
-  const [tab, setTab] = useState<ProfileTabId>("overview");
+  const [tab, setTab] = useState<ProfileTabId>(() => {
+    const requested = searchParams.get("tab");
+    return PROFILE_TABS.some((t) => t.id === requested) ? (requested as ProfileTabId) : "overview";
+  });
 
   const [meLoaded, setMeLoaded] = useState(false);
   const [meCanManage, setMeCanManage] = useState(false);
@@ -927,6 +931,15 @@ function CandidateProfilePageContent() {
               ) : null}
 
               {tab === "onboarding" ? <CandidateOnboardingTab packets={onboardingPackets} /> : null}
+              {tab === "whatsapp" ? (
+                <CandidateWhatsAppTab
+                  candidateId={c.id}
+                  candidateName={c.name}
+                  jobTitle={c.job_title}
+                  applicationId={c.latest_application_id ?? null}
+                  canManage={canManageCandidate}
+                />
+              ) : null}
             </div>
           </div>
         </section>
