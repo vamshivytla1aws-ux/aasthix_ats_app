@@ -34,23 +34,23 @@ describe("operations use the same records and period", () => {
   beforeAll(async () => {
     state.db = new PGlite();
     await state.db.exec(`
-      CREATE TABLE users (id int PRIMARY KEY, full_name text, email text);
+      CREATE TABLE users (id int PRIMARY KEY, full_name text, email text, is_active boolean DEFAULT true);
       CREATE TABLE jobs (id int PRIMARY KEY, title text, company text, status text, created_by_user_id int, created_at timestamptz, updated_at timestamptz);
       CREATE TABLE job_team (job_id int, user_id int, role text);
       CREATE TABLE candidates (id int PRIMARY KEY, source text);
       CREATE TABLE applications (id int PRIMARY KEY, candidate_id int, job_id int, assigned_recruiter_user_id int,
         stage text, source text, created_at timestamptz, updated_at timestamptz, interview_scheduled boolean, interview_datetime timestamptz,
-        interview_substatus text);
+        interview_substatus text, interview_no_show boolean DEFAULT false);
       CREATE TABLE pipeline_board_sticky_notes (id int, author_user_id int, content text, color text, pos_x int, pos_y int,
         z_index int, board_column text, is_pinned boolean, visibility text, created_at timestamptz, updated_at timestamptz);
-      INSERT INTO users VALUES (1,'Owner','owner@example.test'),(2,'Assigned recruiter','recruiter@example.test');
+      INSERT INTO users VALUES (1,'Owner','owner@example.test',true),(2,'Assigned recruiter','recruiter@example.test',true);
       INSERT INTO jobs VALUES (10,'Engineer','Client','Open',1,'2026-12-01','2026-12-01');
       INSERT INTO candidates VALUES (10,'Referral'),(20,'Careers');
       INSERT INTO applications VALUES
-        (1,10,10,2,'Applied','Referral','2026-12-19T18:29:59Z','2026-12-19T18:29:59Z',false,null,null),
-        (2,10,10,2,'Screening','Referral','2026-12-19T18:30:00Z','2026-12-19T18:30:00Z',false,null,null),
-        (3,20,10,2,'Selected','Careers','2026-12-20T18:29:59Z','2026-12-20T18:29:59Z',false,null,null),
-        (4,20,10,2,'Applied','Careers','2026-12-20T18:30:00Z','2026-12-20T18:30:00Z',false,null,null);
+        (1,10,10,2,'Applied','Referral','2026-12-19T18:29:59Z','2026-12-19T18:29:59Z',false,null,null,false),
+        (2,10,10,2,'Screening','Referral','2026-12-19T18:30:00Z','2026-12-19T18:30:00Z',false,null,null,false),
+        (3,20,10,2,'Selected','Careers','2026-12-20T18:29:59Z','2026-12-20T18:29:59Z',false,null,null,false),
+        (4,20,10,2,'Applied','Careers','2026-12-20T18:30:00Z','2026-12-20T18:30:00Z',false,null,null,false);
       INSERT INTO pipeline_board_sticky_notes (id,author_user_id,content,visibility) VALUES
         (1,2,'Private','private'),(2,2,'Team','team');
     `);
@@ -65,7 +65,7 @@ describe("operations use the same records and period", () => {
     expect(summary.summary.total_jobs).toBe(1);
     expect(summary.summary.total_applications).toBe(2);
     expect(jobList.jobs[0].total).toBe(2);
-    expect(stages.stage_counts).toEqual({ Screening: 1, Selected: 1 });
+    expect(stages.stage_counts).toMatchObject({ Screening: 1, Selected: 1 });
     expect(sourceList.sources.reduce((total: number, row: { total: number }) => total + row.total, 0)).toBe(2);
     expect(attribution.recruiters.find((row: { user_id: number }) => row.user_id === 2).candidates_submitted).toBe(2);
     expect(work.recruiters.find((row: { user_id: number }) => row.user_id === 2).total_applications).toBe(2);

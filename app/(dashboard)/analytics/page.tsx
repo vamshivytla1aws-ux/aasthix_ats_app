@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useMemo, useState } from"react";
+import React, { useMemo, useState } from "react";
 import useSWR from"swr";
 import { atsIsoDate } from "@/lib/timezones";
 import { dashboardFetcher } from"@/lib/swrFetcher";
@@ -158,13 +158,14 @@ function getTimeParams(range: TimeRange, customFrom?: string, customTo?: string)
 /* Color palette */
 /* ------------------------------------------------------------------ */
 
-const CHART_COLORS = ["#6366f1","#06b6d4","#10b981","#f59e0b","#ef4444","#8b5cf6","#ec4899"];
+const CHART_COLORS = ["#0f766e", "#0d3b38", "#14b8a6", "#f59e0b", "#64748b", "#059669", "#dc2626"];
 const FUNNEL_COLORS: Record<string, string> = {
- Applied:"#6366f1",
- Screening:"#06b6d4",
- Interview:"#f59e0b",
- Selected:"#10b981",
- Rejected:"#ef4444",
+  Applied: "#0d3b38",
+  Screening: "#0f766e",
+  "Screening Failed": "#dc2626",
+  Interview: "#f59e0b",
+  Selected: "#059669",
+  Rejected: "#64748b",
 };
 
 /* ------------------------------------------------------------------ */
@@ -201,18 +202,20 @@ export default function AnalyticsPage() {
  }
  >
  {/* Tab bar */}
- <div className="flex flex-wrap items-center gap-1 rounded-xl border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] p-1 shadow-sm">
+ <div role="tablist" aria-label="Analytics sections" className="flex flex-wrap items-center gap-1 rounded-xl border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] p-1 shadow-sm">
  {TABS.map((t) => (
  <button
  key={t}
  type="button"
+ role="tab"
+ aria-selected={tab === t}
  onClick={() => setTab(t)}
  className={[
 "inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition",
  tab === t
- ?"bg-[var(--ats-primary)] text-[var(--ats-primary-foreground)] shadow-sm"
- :"text-[var(--ats-text-muted)] hover:bg-[var(--ats-bg-subtle)] dark:hover:bg-slate-800",
- ].join("")}
+ ?"bg-[#0f766e] text-white shadow-sm"
+ :"text-[var(--ats-text-muted)] hover:bg-[#f5f7f6]",
+ ].join(" ")}
  >
  {TAB_ICONS[t]}
  {t}
@@ -260,6 +263,8 @@ function TimeFilter({
  <div className="relative">
  <button
  type="button"
+ aria-expanded={open}
+ aria-haspopup="true"
  onClick={() => setOpen(!open)}
  className={UI.secondaryButton +" inline-flex items-center gap-1.5 py-2 text-xs"}
  >
@@ -277,9 +282,9 @@ function TimeFilter({
  className={[
 "block w-full rounded-lg px-3 py-2 text-left text-xs font-medium transition",
  range === r
- ?"bg-[var(--ats-primary)]\/10 text-[var(--ats-primary)]"
- :"text-[var(--ats-text)] hover:bg-[var(--ats-bg-elevated)] dark:hover:bg-slate-800",
- ].join("")}
+ ?"bg-teal-50 text-[#0f766e]"
+ :"text-[var(--ats-text)] hover:bg-[#f5f7f6]",
+ ].join(" ")}
  >
  {labels[r]}
  </button>
@@ -466,7 +471,7 @@ function RecruitersTab({ qs }: { qs: string }) {
  const leaderboard = [...recruiters].sort((a, b) => b.selected - a.selected).slice(0, 10);
 
  const columns: ModuleDataTableColumn<RecruiterRow>[] = [
- { id:"name", header:"Recruiter", csvValue: (r) => r.full_name, cell: (r) => <Link className="font-medium hover:underline" href={`/recruiter/workload?user_id=${r.user_id}&${qs}`}>{r.full_name}</Link>, sortValue: (r) => r.full_name },
+ { id:"name", header:"Recruiter", csvValue: (r) => r.full_name, cell: (r) => <Link className="font-medium text-[#0f766e] hover:underline" href={`/recruiter/workload?user_id=${r.user_id}${qs ? `&${qs}` : ""}`}>{r.full_name}</Link>, sortValue: (r) => r.full_name },
  { id:"assigned", header:"Assigned JDs", csvValue: (r) => String(r.assigned_jds), cell: (r) => r.assigned_jds, sortValue: (r) => r.assigned_jds, align:"right" },
  { id:"active", header:"Active JDs", csvValue: (r) => String(r.active_jds), cell: (r) => r.active_jds, sortValue: (r) => r.active_jds, align:"right" },
  { id:"submitted", header:"Submitted", csvValue: (r) => String(r.candidates_submitted), cell: (r) => r.candidates_submitted, sortValue: (r) => r.candidates_submitted, align:"right" },
@@ -499,7 +504,7 @@ function RecruitersTab({ qs }: { qs: string }) {
  {/* Leaderboard chart */}
  {leaderboard.length > 0 && (
  <div className="rounded-2xl border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] p-5 shadow-sm">
- <h3 className="mb-4 text-sm font-semibold text-[var(--ats-text)]">Recruiter Leaderboard — Closures</h3>
+ <h3 className="mb-4 text-sm font-semibold text-[var(--ats-text)]">Recruiter Leaderboard — Selected &amp; Interviews</h3>
  <ResponsiveContainer width="100%" height={Math.max(200, leaderboard.length * 40)}>
  <BarChart data={leaderboard} layout="vertical" barSize={24}>
  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
@@ -512,8 +517,8 @@ function RecruitersTab({ qs }: { qs: string }) {
  tickFormatter={(v: string) => v.length > 18 ? v.slice(0, 18) +"…" : v}
  />
  <Tooltip contentStyle={{ borderRadius: 12, fontSize: 12 }} />
- <Bar dataKey="selected" fill="#10b981" name="Selected" radius={[0, 6, 6, 0]} />
- <Bar dataKey="interviews_scheduled" fill="#6366f1" name="Interviews" radius={[0, 6, 6, 0]} />
+ <Bar dataKey="selected" fill="#059669" name="Selected" radius={[0, 6, 6, 0]} />
+ <Bar dataKey="interviews_scheduled" fill="#0f766e" name="Interviews" radius={[0, 6, 6, 0]} />
  </BarChart>
  </ResponsiveContainer>
  </div>
@@ -660,7 +665,7 @@ function JobDetailPanel({ job, onClose }: { job: JobRow; onClose: () => void }) 
 
 function PipelineTab({ qs }: { qs: string }) {
  const { data, isLoading, mutate } = useSWR<PipelineData>(
- `/api/analytics/pipeline?${qs}`,
+ `/api/analytics/pipeline${qs ? `?${qs}` : ""}`,
  dashboardFetcher,
  { refreshInterval: 120_000 }
  );
@@ -668,7 +673,7 @@ function PipelineTab({ qs }: { qs: string }) {
  if (isLoading) return <SkeletonCards count={3} />;
  if (!data) return <ErrorBanner message="Failed to load pipeline analytics" onRetry={() => void mutate()} />;
 
- const stages = ["Applied","Screening","Interview","Selected","Rejected"];
+ const stages = ["Applied","Screening","Screening Failed","Interview","Selected","Rejected"];
  const stageData = stages.map((s) => ({
  stage: s,
  count: data.stage_counts[s] ?? 0,
@@ -726,7 +731,7 @@ function PipelineTab({ qs }: { qs: string }) {
  <span className={`text-sm font-bold ${f.conversion_pct > 40 ?"text-emerald-600" :"text-amber-600"}`}>
  {f.conversion_pct}%
  </span>
- <svg className="h-3 w-6 text-slate-400" viewBox="0 0 24 12"><path d="M0 6h20m-4-4 4 4-4 4" stroke="currentColor" fill="none" strokeWidth="2" /></svg>
+ <svg aria-hidden="true" className="h-3 w-6 text-slate-400" viewBox="0 0 24 12"><path d="M0 6h20m-4-4 4 4-4 4" stroke="currentColor" fill="none" strokeWidth="2" /></svg>
  </div>
  <div className="rounded-lg bg-[var(--ats-bg-subtle)] px-3 py-2 text-xs font-semibold">{f.to}</div>
  </div>
@@ -767,7 +772,7 @@ function PipelineTab({ qs }: { qs: string }) {
 
 function SourcesTab({ qs }: { qs: string }) {
  const { data, isLoading, mutate } = useSWR<SourceData>(
- `/api/analytics/sources?${qs}`,
+ `/api/analytics/sources${qs ? `?${qs}` : ""}`,
  dashboardFetcher,
  { refreshInterval: 120_000 }
  );

@@ -230,16 +230,34 @@ async function runCandidatesTool(ctx: ToolExecutionContext, raw: unknown): Promi
               LEFT(COALESCE(st.weaknesses,''), 180) AS weaknesses,
               st.expires_at, st.submitted_at
        FROM screening_tests st
+       JOIN applications a ON a.id = st.application_id
        WHERE st.candidate_id = ANY($1::bigint[])
+         AND ${atsPredicate("a", "$4", "$5")}
          AND ($2::text IS NULL OR st.status = $2)
          AND ($3::numeric IS NULL OR st.score >= $3)
        ORDER BY st.created_at DESC, st.id DESC`,
-      [ids, args.screening_status ?? null, args.min_screening_score ?? null]
+      [ids, args.screening_status ?? null, args.min_screening_score ?? null, all, userId]
     );
     for (const row of screen.rows) {
       const k = Number(row.candidate_id);
       const list = screenByCand.get(k) ?? [];
-      if (list.length < 3) list.push({ status: row.status, score: row.score, quality_flag: row.quality_flag, feedback: row.feedback, strengths: row.strengths, weaknesses: row.weaknesses, submitted_at: row.submitted_at, expires_at: row.expires_at });
+      const redact = (v: unknown) =>
+        String(v || "")
+          .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[redacted-email]")
+          .replace(/(?:\+?\d[\d\s().-]{7,}\d)/g, "[redacted-phone]")
+          .replace(/https?:\/\/\S+/gi, "[redacted-url]");
+      if (list.length < 3) {
+        list.push({
+          status: row.status,
+          score: row.score,
+          quality_flag: row.quality_flag,
+          feedback: redact(row.feedback),
+          strengths: redact(row.strengths),
+          weaknesses: redact(row.weaknesses),
+          submitted_at: row.submitted_at,
+          expires_at: row.expires_at,
+        });
+      }
       screenByCand.set(k, list);
     }
 
@@ -273,18 +291,21 @@ async function runCandidatesTool(ctx: ToolExecutionContext, raw: unknown): Promi
     }
 
     if (args.include_notes && ctx.surface === "private") {
+      // Never send raw candidate notes (may contain PII) to OpenAI; expose count only.
       const notes = await safeQuery(
         ctx.db,
-        `SELECT candidate_id, LEFT(note, 220) AS note, created_at
-         FROM candidate_notes WHERE candidate_id = ANY($1::bigint[])
-         ORDER BY created_at DESC LIMIT 30`,
+        `SELECT candidate_id, COUNT(*)::int AS note_count
+         FROM candidate_notes
+         WHERE candidate_id = ANY($1::bigint[])
+         GROUP BY candidate_id`,
         [ids]
       );
       for (const row of notes.rows) {
         const k = Number(row.candidate_id);
-        const list = notesByCand.get(k) ?? [];
-        if (list.length < 3) list.push(cleanText(row.note, 220));
-        notesByCand.set(k, list);
+        const count = Number(row.note_count ?? 0);
+        if (count > 0) {
+          notesByCand.set(k, [`${count} internal note(s) recorded — open candidate profile to read.`]);
+        }
       }
     }
   }
@@ -406,13 +427,14 @@ async function runJobsClientsTool(ctx: ToolExecutionContext, raw: unknown): Prom
     if (clientIds.length) {
       const sp = await safeQuery(
         ctx.db,
-        `SELECT client_id, name, designation, email, phone FROM client_contacts WHERE client_id = ANY($1::bigint[]) ORDER BY id DESC`,
+        `SELECT client_id, name, designation FROM client_contacts WHERE client_id = ANY($1::bigint[]) ORDER BY id DESC`,
         [clientIds]
       );
       for (const s of sp.rows) {
         const k = Number(s.client_id);
         const list = spocs.get(k) ?? [];
-        if (list.length < 3) list.push(ctx.surface === "group" ? { name: s.name, designation: s.designation } : { name: s.name, designation: s.designation, email: s.email, phone: s.phone });
+        // Zero-PII-to-OpenAI: never include SPOC email/phone in LLM tool results.
+        if (list.length < 3) list.push({ name: s.name, designation: s.designation });
         spocs.set(k, list);
       }
       if (args.include_renewals) {
@@ -871,6 +893,9 @@ const offersAnalyticsArgs = z.object({
 
 async function runOffersAnalyticsTool(ctx: ToolExecutionContext, raw: unknown): Promise<ToolResult> {
   const args = offersAnalyticsArgs.parse(raw ?? {});
+  if (!ctx.access.permissions["pipeline.view"] && !ctx.access.permissions["jobs.view"]) {
+    return { tool: "query_offers_joining_and_analytics", summary: "You do not have permission to view offers or analytics.", total: 0, rows: [], truncated: false, sources: [] };
+  }
   const all = canSeeAll(ctx.access);
   const userId = ctx.access.user_id;
   const limit = Math.min(args.limit ?? 15, MAX_ROWS);
@@ -1023,6 +1048,9 @@ const activityArgs = z.object({
 
 async function runRecruiterActivityTool(ctx: ToolExecutionContext, raw: unknown): Promise<ToolResult> {
   const args = activityArgs.parse(raw ?? {});
+  if (!ctx.access.permissions["jobs.view"] && !ctx.access.permissions["pipeline.view"]) {
+    return { tool: "query_recruiter_activity", summary: "You do not have permission to view recruiter activity.", total: 0, rows: [], truncated: false, sources: [] };
+  }
   const all = canSeeAll(ctx.access);
   const userId = ctx.access.user_id;
   const range = resolveIstDateRange(args.period, args.date_from, args.date_to, ctx.askedAt) ?? resolveIstDateRange("today", null, null, ctx.askedAt)!;

@@ -35,6 +35,24 @@ type OpenAiResponse = {
   }[];
 };
 
+function redactToolPayload(value: unknown): unknown {
+  if (typeof value === "string") {
+    return value
+      .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[redacted-email]")
+      .replace(/(?:\+?\d[\d\s().-]{7,}\d)/g, "[redacted-phone]");
+  }
+  if (Array.isArray(value)) return value.map(redactToolPayload);
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (k === "email" || k === "phone" || k === "mobile" || k === "contact_number") continue;
+      out[k] = redactToolPayload(v);
+    }
+    return out;
+  }
+  return value;
+}
+
 function sanitizeUserQuestion(text: string) {
   return stripBotMention(text)
     .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, "[email]")
@@ -162,7 +180,14 @@ export async function runRecruitmentAgent(input: {
           return {
             role: "tool",
             tool_call_id: call.id,
-            content: JSON.stringify(result),
+            content: JSON.stringify({
+              tool: result.tool,
+              summary: redactToolPayload(result.summary),
+              total: result.total,
+              rows: redactToolPayload(result.rows),
+              truncated: result.truncated,
+              ...(result.freshnessNote ? { freshnessNote: result.freshnessNote } : {}),
+            }),
           };
         })
       );

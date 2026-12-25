@@ -92,12 +92,26 @@ type Existing = Incoming["fields"] & {
   fingerprint: string; suggested_status: string | null; missing_since: string | null;
 };
 
+function replaceInsensitive(text: string, term: string, replacement: string): string {
+  const clean = String(term || "").trim();
+  if (!clean) return text;
+  const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.replace(new RegExp(escaped, "gi"), replacement);
+}
+
 async function modelClassification(db: Sql, row: Incoming) {
   const rule = { ...row.classified, origin: "rules" };
   const key = process.env.OPENAI_API_KEY;
   if (rule.status !== "REVIEW_REQUIRED" || !key || process.env.RECRUITMENT_FEEDBACK_AI_ENABLED !== "true") return rule;
-  const minimized = row.fields.feedback.replaceAll(row.fields.candidate, "[candidate]")
-    .replaceAll(row.fields.recruiter, "[recruiter]").replaceAll(row.fields.client, "[client]").slice(0, 700);
+  let minimized = row.fields.feedback;
+  minimized = replaceInsensitive(minimized, row.fields.candidate, "[candidate]");
+  minimized = replaceInsensitive(minimized, row.fields.recruiter, "[recruiter]");
+  minimized = replaceInsensitive(minimized, row.fields.client, "[client]");
+  minimized = minimized
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[email]")
+    .replace(/(?:\+?\d[\d\s().-]{7,}\d)/g, "[phone]")
+    .replace(/https?:\/\/\S+/gi, "[url]")
+    .slice(0, 700);
   const model = process.env.RECRUITMENT_OPENAI_MODEL || "gpt-4o-mini";
   const cacheKey = digest(["feedback-v1", model, minimized]);
   const saved = (await db.query("SELECT result FROM recruitment_feedback_cache WHERE cache_key=$1", [cacheKey])).rows[0];
@@ -246,9 +260,11 @@ export async function synchronize(actor: number | null, now = new Date()) {
     await db.query("COMMIT");
     return { counts };
   } catch (error) {
-    await db.query("ROLLBACK");
+    await db.query("ROLLBACK").catch(() => {});
     const message = error instanceof Error && !("code" in error) ? error.message : "Could not save Sheet changes. Check server diagnostics.";
-    if (runId) await db.query("UPDATE recruitment_sheet_sync_runs SET ok=FALSE, finished_at=NOW(), error=$2 WHERE id=$1", [runId, message]);
+    if (runId) {
+      await db.query("UPDATE recruitment_sheet_sync_runs SET ok=FALSE, finished_at=NOW(), error=$2 WHERE id=$1", [runId, message]).catch(() => {});
+    }
     return { error: message };
   } finally {
     try {

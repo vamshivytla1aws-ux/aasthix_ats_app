@@ -1,9 +1,12 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { hasJobTeamTable } from "@/lib/applicationVisibility";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" };
 
 /**
  * Enterprise recruiter assistant: actionable items from live data.
@@ -11,24 +14,16 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   try {
     const auth = await requirePermission("jobs.view");
-    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
-    const user = auth.access;
-    const uid = user.user_id;
-
-    let hasTeamTable = false;
-    try {
-      await query(`SELECT 1 FROM job_team LIMIT 0`, []);
-      hasTeamTable = true;
-    } catch {
-      // not migrated yet
-    }
+    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status, headers: NO_STORE_HEADERS });
+    const uid = auth.access.user_id;
+    const hasTeamTable = await hasJobTeamTable();
 
     const jobOwnerOrTeam = hasTeamTable
       ? `(j.created_by_user_id = $1 OR EXISTS (SELECT 1 FROM job_team jt WHERE jt.job_id = j.id AND jt.user_id = $1))`
       : `j.created_by_user_id = $1`;
     const appOwnerOrTeam = hasTeamTable
-      ? `(a.created_by_user_id = $1 OR EXISTS (SELECT 1 FROM job_team jt WHERE jt.job_id = a.job_id AND jt.user_id = $1))`
-      : `a.created_by_user_id = $1`;
+      ? `(a.created_by_user_id = $1 OR a.assigned_recruiter_user_id = $1 OR EXISTS (SELECT 1 FROM job_team jt WHERE jt.job_id = a.job_id AND jt.user_id = $1))`
+      : `(a.created_by_user_id = $1 OR a.assigned_recruiter_user_id = $1)`;
 
     const stuck = await query(
       `SELECT a.id, a.stage, a.updated_at, c.full_name, j.title AS job_title, j.id AS job_id
@@ -37,11 +32,11 @@ export async function GET() {
        JOIN jobs j ON j.id = a.job_id
        WHERE ${appOwnerOrTeam}
          AND ${jobOwnerOrTeam}
-         AND a.stage NOT IN ('Selected', 'Rejected')
+         AND a.stage NOT IN ('Selected', 'Rejected', 'Screening Failed')
          AND a.updated_at < NOW() - INTERVAL '7 days'
        ORDER BY a.updated_at ASC
        LIMIT 12`,
-      [uid]
+      [uid],
     );
 
     const thinPipeline = await query(
@@ -54,7 +49,7 @@ export async function GET() {
        HAVING COUNT(a.id) < 3
        ORDER BY app_count ASC, j.created_at DESC
        LIMIT 8`,
-      [uid]
+      [uid],
     );
 
     let strongPool: { job_id: number; job_title: string; strong_matches: number }[] = [];
@@ -70,7 +65,7 @@ export async function GET() {
          HAVING COUNT(*) FILTER (WHERE m.match_score >= 70 AND NOT m.already_applied) > 0
          ORDER BY strong_matches DESC
          LIMIT 6`,
-        [uid]
+        [uid],
       );
       strongPool = poolRes.rows as typeof strongPool;
     } catch {
@@ -84,18 +79,22 @@ export async function GET() {
        WHERE ${appOwnerOrTeam}
          AND a.stage = 'Interview'
          AND a.interview_scheduled = TRUE
-         AND a.interview_datetime::date = CURRENT_DATE`,
-      [uid]
+         AND COALESCE(a.interview_no_show, FALSE) = FALSE
+         AND (a.interview_datetime AT TIME ZONE 'Asia/Kolkata')::date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date`,
+      [uid],
     );
 
-    return NextResponse.json({
-      stuck_candidates: stuck.rows,
-      open_jobs_low_pipeline: thinPipeline.rows,
-      rediscovery: strongPool,
-      interviews_today: interviewToday.rows[0]?.n ?? 0,
-    });
+    return NextResponse.json(
+      {
+        stuck_candidates: stuck.rows,
+        open_jobs_low_pipeline: thinPipeline.rows,
+        rediscovery: strongPool,
+        interviews_today: Number(interviewToday.rows[0]?.n ?? 0),
+      },
+      { headers: NO_STORE_HEADERS },
+    );
   } catch (error) {
     console.error("copilot", error);
-    return NextResponse.json({ error: "Copilot unavailable" }, { status: 500 });
+    return NextResponse.json({ error: "Copilot unavailable" }, { status: 500, headers: NO_STORE_HEADERS });
   }
 }

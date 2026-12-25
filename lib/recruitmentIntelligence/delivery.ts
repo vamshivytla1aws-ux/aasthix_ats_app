@@ -157,13 +157,12 @@ async function loadGroupHistory(conversationId: number, requesterId: number): Pr
     const res = await query(
       `SELECT question, assistant_reply, entity_context
        FROM recruitment_chat_turns
-       WHERE conversation_id=$1 AND created_at>NOW()-INTERVAL '2 hours'
+       WHERE conversation_id=$1 AND user_id=$2 AND created_at>NOW()-INTERVAL '2 hours'
        ORDER BY id DESC LIMIT 6`,
-      [conversationId]
+      [conversationId, requesterId]
     );
     return (res.rows as ConversationTurn[]).reverse();
   } catch {
-    void requesterId;
     return [];
   }
 }

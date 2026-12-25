@@ -41,7 +41,8 @@ export async function recomputeApplicationRisks(limit = 1000) {
     interview_substatus: string | null;
   }>) {
     const staleHours = hoursAgo(row.updated_at);
-    const interviewEtaHours = row.interview_datetime ? Math.abs(hoursAgo(row.interview_datetime)) : 999;
+    const interviewMs = row.interview_datetime ? Date.parse(row.interview_datetime) : NaN;
+    const interviewEtaHours = Number.isFinite(interviewMs) ? Math.abs((interviewMs - Date.now()) / (1000 * 60 * 60)) : 999;
     const reasons: string[] = [];
     let dropoffScore = 25;
     let noShowScore = 20;

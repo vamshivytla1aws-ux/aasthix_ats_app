@@ -109,7 +109,7 @@ export async function POST(request: Request) {
     await audit({ query }, access.user_id, "daily_activity.sheet_pushed", { from, to, ...result }).catch(() => null);
     return NextResponse.json({ ok: true, ...result, from, to }, { headers: noCache });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Could not push daily activity to Google Sheet.";
-    return NextResponse.json({ error: message }, { status: 502, headers: noCache });
+    console.error("POST /api/recruitment-intelligence/daily-activity", error);
+    return NextResponse.json({ error: "Could not push daily activity to Google Sheet." }, { status: 502, headers: noCache });
   }
 }
