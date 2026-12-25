@@ -6,6 +6,7 @@ import { employeeModules } from "@/lib/hrms/selfService";
 import { UI } from "@/lib/ui";
 import { useAuthSession } from "@/lib/useAuthSession";
 import { clearGlobalSearchRecent } from "@/components/GlobalHeaderSearch";
+import ThemeToggleButton from "@/components/ThemeToggleButton";
 
 export default function EmployeeNavbar({ name, permissions }: { name: string | null; permissions: Record<string, boolean> }) {
   const pathname = usePathname();
@@ -22,6 +23,7 @@ export default function EmployeeNavbar({ name, permissions }: { name: string | n
           <Link href="/hrms" className="text-lg font-semibold">AASTHIX · My HRMS</Link>
           <div className="flex items-center gap-3">
             <span className="hidden text-sm sm:block">{me?.user?.full_name || name}</span>
+            <ThemeToggleButton variant="surface" />
             <button type="button" onClick={() => void logout()} className={UI.secondaryButton}>Sign out</button>
           </div>
         </div>

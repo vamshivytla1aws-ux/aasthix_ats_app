@@ -29,6 +29,7 @@ import { IA_V2_ENABLED } from "@/lib/featureFlags";
 import EmployeeNavbar from "@/components/hrms/EmployeeNavbar";
 import { useAuthSession } from "@/lib/useAuthSession";
 import CommandPalette from "@/components/CommandPalette";
+import ThemeToggleButton from "@/components/ThemeToggleButton";
 
 const ADMIN_LINKS = [
   { label: "Access control", href: "/admin/permissions" },
@@ -327,6 +328,7 @@ export default function MegaMenuNavbar() {
                   </Link>
                 ) : null}
                 <AlertBell variant="shell" />
+                <ThemeToggleButton variant="shell" className="hidden sm:inline-flex" />
 
                 {/* Profile dropdown */}
                 <div className="relative hidden sm:block" ref={profileRef}>
@@ -441,6 +443,7 @@ export default function MegaMenuNavbar() {
 
                       {/* Help & info */}
                       <div className="border-b border-slate-100 py-1 dark:border-slate-700">
+                        <ThemeToggleButton variant="menu" />
                         <ProfileMenuItem
                           icon={<Keyboard className="h-4 w-4" />}
                           label="Keyboard Shortcuts"
@@ -712,6 +715,9 @@ export default function MegaMenuNavbar() {
                 >
                   Settings
                 </Link>
+                <div className="px-3 pt-2">
+                  <ThemeToggleButton variant="surface" showLabel className="w-full justify-center" />
+                </div>
               </nav>
               <div className="mobile-safe-bottom border-t border-slate-100 p-4 dark:border-slate-700 sm:pb-4">
                 <form

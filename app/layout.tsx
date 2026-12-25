@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 import { APP_CONFIG } from "@/lib/config";
 import { DashboardThemeProvider } from "@/components/DashboardThemeProvider";
+import { DASHBOARD_THEME_INIT_SCRIPT } from "@/lib/dashboardTheme";
 import { getPublicBaseUrl } from "@/lib/publicUrl";
 import { Manrope, Sora } from "next/font/google";
 import { UI_REFRESH_V2_ENABLED } from "@/lib/featureFlags";
@@ -29,8 +30,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className={`${manrope.variable} ${sora.variable}`}>
-      <body className={`min-h-screen bg-[var(--ats-bg-page)] text-[var(--ats-text)] ${UI_REFRESH_V2_ENABLED ? "ui-refresh-v2" : ""}`}>
+    <html lang="en" className={`${manrope.variable} ${sora.variable}`} suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: DASHBOARD_THEME_INIT_SCRIPT }} />
+      </head>
+      <body className={`min-h-screen bg-[var(--ats-bg-page)] text-[var(--ats-text)] ${UI_REFRESH_V2_ENABLED ? "ui-refresh-v2" : ""}`} suppressHydrationWarning>
         <DashboardThemeProvider>{children}</DashboardThemeProvider>
       </body>
     </html>

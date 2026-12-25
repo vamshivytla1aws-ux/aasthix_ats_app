@@ -39,17 +39,17 @@ export const UI = {
     shellGhostButton:
       "inline-flex items-center justify-center rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm font-semibold text-white transition backdrop-blur-sm hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/35",
     secondaryNavBar:
-      "border-b border-[var(--ats-border)] bg-[color:rgb(255_255_255_/_0.92)] backdrop-blur-xl dark:bg-[color:rgb(13_33_32_/_0.9)]",
+      "border-b border-[var(--ats-border)] bg-[color:rgb(255_255_255_/_0.92)] backdrop-blur-xl dark:bg-[color:rgb(18_24_33_/_0.92)]",
     secondaryNavLink:
-      "relative inline-flex items-center justify-center whitespace-nowrap rounded-xl border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] px-3.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--ats-text-muted)] shadow-[var(--ats-shadow-sm)] transition-all duration-200 hover:border-[var(--ats-border-strong)] hover:bg-[var(--ats-bg-panel-strong)] hover:text-[var(--ats-text)] hover:shadow-[var(--ats-shadow-md)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:rgb(15_118_110_/_0.22)]",
+      "relative inline-flex items-center justify-center whitespace-nowrap rounded-xl border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] px-3.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--ats-text-muted)] shadow-[var(--ats-shadow-sm)] transition-all duration-200 hover:border-[var(--ats-border-strong)] hover:bg-[var(--ats-bg-panel-strong)] hover:text-[var(--ats-text)] hover:shadow-[var(--ats-shadow-md)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:rgb(20_184_166_/_0.28)]",
     secondaryNavLinkActive:
-      "border-[color:rgb(15_118_110_/_0.35)] bg-[color:rgb(15_118_110_/_0.1)] text-[var(--ats-primary)] shadow-[var(--ats-shadow-sm)] ring-1 ring-[color:rgb(15_118_110_/_0.14)]",
+      "border-[color:rgb(20_184_166_/_0.42)] bg-[var(--ats-selection)] text-[var(--ats-primary-text)] shadow-[var(--ats-shadow-sm)] ring-1 ring-[color:rgb(20_184_166_/_0.2)]",
     elevatedCard:
       "rounded-2xl border border-[var(--ats-border)] bg-[var(--ats-bg-elevated)] shadow-[var(--ats-shadow-sm)]",
     metricCard:
       "rounded-2xl border border-[var(--ats-border)] bg-[var(--ats-bg-elevated)] p-5 shadow-[var(--ats-shadow-sm)]",
     commandRail:
-      "rounded-2xl border border-[var(--ats-border)] bg-[linear-gradient(135deg,color-mix(in_oklab,var(--ats-primary)_10%,var(--ats-bg-elevated)),var(--ats-bg-elevated))] p-5 shadow-[var(--ats-shadow-sm)]",
+      "rounded-2xl border border-[var(--ats-border)] bg-[linear-gradient(135deg,color-mix(in_oklab,var(--ats-primary)_12%,var(--ats-bg-elevated)),var(--ats-bg-elevated))] p-5 shadow-[var(--ats-shadow-sm)]",
     tableHeaderSticky:
       "sticky top-0 z-20 border-b border-[var(--enterprise-table-border)] bg-[var(--enterprise-table-header)] shadow-sm",
     tableRow:
@@ -57,10 +57,10 @@ export const UI = {
     pillInactive:
       "rounded-full border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] px-3 py-1 text-xs font-semibold text-[var(--ats-text-muted)] shadow-[var(--ats-shadow-sm)] transition hover:border-[var(--ats-border-strong)] hover:bg-[var(--ats-bg-panel-strong)] hover:text-[var(--ats-text)]",
     pillActive:
-      "rounded-full border border-[color:rgb(15_118_110_/_0.3)] bg-[color:rgb(15_118_110_/_0.12)] px-3 py-1 text-xs font-semibold text-[var(--ats-primary)]",
+      "rounded-full border border-[color:rgb(20_184_166_/_0.38)] bg-[var(--ats-selection)] px-3 py-1 text-xs font-semibold text-[var(--ats-primary-text)]",
     subtleText: "text-[var(--ats-text-muted)]",
     headingText: "text-[var(--ats-text)]",
     workspaceStrip:
-      "border-b border-[var(--ats-border)] bg-[color:rgb(255_255_255_/_0.9)] backdrop-blur-xl dark:bg-[color:rgb(13_33_32_/_0.88)]",
+      "border-b border-[var(--ats-border)] bg-[color:rgb(255_255_255_/_0.9)] backdrop-blur-xl dark:bg-[color:rgb(18_24_33_/_0.9)]",
   },
 };

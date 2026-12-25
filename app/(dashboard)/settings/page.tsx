@@ -5,9 +5,11 @@ import Link from "next/link";
 import { apiFetchJson } from "@/lib/apiClient";
 import { UI } from "@/lib/ui";
 import {
-  Settings, User, Bell, Palette, LayoutGrid, Monitor,
+  Settings, User, Bell, Palette, LayoutGrid, Monitor, Sun, Moon,
   Shield, Save, CheckCircle2, AlertCircle, Info, Clock, KeyRound, Calendar,
 } from "lucide-react";
+import { useDashboardTheme } from "@/components/DashboardThemeProvider";
+import type { DashboardThemeMode } from "@/lib/dashboardTheme";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -247,6 +249,7 @@ function ProfileSection({ user }: { user: UserProfile | null }) {
 /* ================================================================== */
 
 function AppearanceSection() {
+  const { mode, setMode } = useDashboardTheme();
   const [density, setDensity] = useState<"comfortable" | "compact" | "ultra">("compact");
 
   useEffect(() => {
@@ -261,6 +264,63 @@ function AppearanceSection() {
     try { localStorage.setItem(DENSITY_STORAGE_KEY, d); } catch { /* ignore */ }
   }
 
+  const themeOptions: Array<{
+    value: DashboardThemeMode;
+    label: string;
+    desc: string;
+    icon: React.ReactNode;
+    preview: React.ReactNode;
+  }> = [
+    {
+      value: "light",
+      label: "Light",
+      desc: "Crisp neutral daytime surface",
+      icon: <Sun className="h-4 w-4" />,
+      preview: (
+        <div className="mb-2.5 overflow-hidden rounded-lg border border-slate-200 bg-[#f5f7f6] p-2">
+          <div className="mb-1.5 h-2.5 w-full rounded bg-[#0d3b38]" />
+          <div className="space-y-1">
+            <div className="h-2 w-3/4 rounded bg-white ring-1 ring-slate-200" />
+            <div className="h-2 w-1/2 rounded bg-white ring-1 ring-slate-200" />
+          </div>
+        </div>
+      ),
+    },
+    {
+      value: "dark",
+      label: "Dark",
+      desc: "Obsidian slate with teal accents",
+      icon: <Moon className="h-4 w-4" />,
+      preview: (
+        <div className="mb-2.5 overflow-hidden rounded-lg border border-[#253041] bg-[#0b0f14] p-2">
+          <div className="mb-1.5 h-2.5 w-full rounded bg-[#0d3231]" />
+          <div className="space-y-1">
+            <div className="h-2 w-3/4 rounded bg-[#171f2b] ring-1 ring-[#253041]" />
+            <div className="h-2 w-1/2 rounded bg-[#14b8a6]/30 ring-1 ring-[#2dd4bf]/40" />
+          </div>
+        </div>
+      ),
+    },
+    {
+      value: "auto",
+      label: "System",
+      desc: "Matches your OS preference",
+      icon: <Monitor className="h-4 w-4" />,
+      preview: (
+        <div className="mb-2.5 flex overflow-hidden rounded-lg border border-slate-300 dark:border-[#253041]">
+          <div className="w-1/2 bg-[#f5f7f6] p-2">
+            <div className="mb-1.5 h-2.5 rounded bg-[#0d3b38]" />
+            <div className="h-2 w-full rounded bg-white ring-1 ring-slate-200" />
+          </div>
+          <div className="w-1/2 bg-[#0b0f14] p-2">
+            <div className="mb-1.5 h-2.5 rounded bg-[#0d3231]" />
+            <div className="h-2 w-full rounded bg-[#171f2b] ring-1 ring-[#253041]" />
+          </div>
+        </div>
+      ),
+    },
+  ];
+
   const densities: Array<{ value: "comfortable" | "compact" | "ultra"; label: string; desc: string }> = [
     { value: "comfortable", label: "Comfortable", desc: "More spacing, larger text" },
     { value: "compact", label: "Compact", desc: "Default, balanced density" },
@@ -272,9 +332,39 @@ function AppearanceSection() {
       <div className="space-y-6">
         {/* Theme */}
         <div>
-          <h4 className="mb-3 text-sm font-semibold text-slate-900 dark:text-slate-100">Theme</h4>
-          <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
-            Light mode is enforced across the ATS. Auto and dark themes are disabled.
+          <h4 className="mb-1 text-sm font-semibold text-slate-900 dark:text-slate-100">Theme</h4>
+          <p className="mb-3 text-xs text-slate-500">Applies immediately across the ATS workspace and syncs across browser tabs.</p>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3" role="radiogroup" aria-label="Workspace theme">
+            {themeOptions.map((opt) => {
+              const selected = mode === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => setMode(opt.value)}
+                  className={[
+                    "rounded-xl border-2 p-3 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ats-focus)]",
+                    selected
+                      ? "border-[var(--ats-primary)] bg-[var(--ats-selection)]"
+                      : "border-[var(--ats-border)] bg-[var(--ats-bg-elevated)] hover:border-[var(--ats-border-strong)]",
+                  ].join(" ")}
+                >
+                  {opt.preview}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--ats-text)]">
+                      {opt.icon}
+                      {opt.label}
+                    </span>
+                    {selected ? (
+                      <CheckCircle2 className="h-4 w-4 text-[var(--ats-primary-text)]" aria-hidden />
+                    ) : null}
+                  </div>
+                  <p className="mt-0.5 text-xs text-[var(--ats-text-soft)]">{opt.desc}</p>
+                </button>
+              );
+            })}
           </div>
         </div>
 
