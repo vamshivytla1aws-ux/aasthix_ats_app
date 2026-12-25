@@ -110,6 +110,23 @@ export default function RowActionsMenu({ ariaLabel = "Row actions", items, onOpe
             <Trash2 className="h-3.5 w-3.5" />
           ) : null);
         if (item.type === "link") {
+          const isExternal = /^https?:\/\//i.test(item.href);
+          if (isExternal) {
+            return (
+              <a
+                key={i}
+                href={item.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                role="menuitem"
+                className="flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus-visible:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:bg-slate-800"
+                onClick={() => setOpen(false)}
+              >
+                {icon}
+                {item.label}
+              </a>
+            );
+          }
           return (
             <Link
               key={i}
@@ -150,7 +167,7 @@ export default function RowActionsMenu({ ariaLabel = "Row actions", items, onOpe
       <button
         ref={triggerRef}
         type="button"
-        className="inline-flex h-9 min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 dark:ring-offset-slate-900 md:min-h-0 md:h-8 md:min-w-0"
+        className="inline-flex h-9 min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0f766e] focus-visible:ring-offset-2 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 dark:ring-offset-slate-900 md:min-h-0 md:h-8 md:min-w-0"
         aria-expanded={open}
         aria-haspopup="menu"
         aria-label={ariaLabel}

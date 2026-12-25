@@ -2,9 +2,9 @@
 
 import React, { useEffect, useState } from "react";
 import useSWR from "swr";
+import { Lock } from "lucide-react";
 import { apiFetchJson } from "@/lib/apiClient";
 import { dashboardFetcher } from "@/lib/swrFetcher";
-import { UI } from "@/lib/ui";
 
 type CompetencyDef = {
   key: string;
@@ -35,9 +35,11 @@ const RECOMMENDATIONS = [
 export default function InterviewScorecardPanel({
   applicationId,
   jobId,
+  canEdit = true,
 }: {
   applicationId: number;
   jobId?: number | null;
+  canEdit?: boolean;
 }) {
   const swrKey = jobId ? `/api/interviews/scorecard-template?job_id=${encodeURIComponent(String(jobId))}` : null;
   const { data, error, isLoading } = useSWR<TemplateResponse>(swrKey, dashboardFetcher, {
@@ -54,20 +56,21 @@ export default function InterviewScorecardPanel({
     setRatings({});
     setNotes({});
     setRoundLabel("");
+    setRecommendation("hire");
     setFeedback(null);
   }, [applicationId]);
 
   if (!jobId) return null;
   if (isLoading) {
-    return <div className="rounded-xl bg-slate-50 p-4 text-xs text-slate-500">Loading scorecard template…</div>;
+    return <div className="rounded-xl border border-[#e2e8f0] bg-[#f5f7f6] p-4 text-xs text-slate-500">Loading scorecard template…</div>;
   }
   if (error) {
-    return <div className="rounded-xl bg-rose-50 p-4 text-xs text-rose-700">Scorecard template unavailable.</div>;
+    return <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-700" role="alert">Scorecard template unavailable.</div>;
   }
   if (!data?.enabled) {
     return (
-      <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
-        Structured interview scorecards are currently disabled. Enable <code className="rounded bg-slate-200 px-1">CALIBRATION_V3_ENABLED=true</code> to submit competency ratings.
+      <div className="rounded-xl border border-[#e2e8f0] bg-[#f5f7f6] p-4 text-xs text-slate-600">
+        Structured interview scorecards are currently disabled in this workspace.
       </div>
     );
   }
@@ -81,6 +84,22 @@ export default function InterviewScorecardPanel({
   const scale = data.template?.template?.rubric_scale ?? [1, 2, 3, 4, 5];
 
   async function submitScorecard() {
+    if (!canEdit) return;
+    const ratedEntries = competencies
+      .filter((c) => typeof ratings[c.key] === "number" && ratings[c.key] > 0)
+      .map((c) => ({
+        key: c.key,
+        label: c.label,
+        weight: c.weight ?? 0,
+        score: ratings[c.key],
+        note: (notes[c.key] || "").trim(),
+      }));
+
+    if (ratedEntries.length === 0) {
+      setFeedback({ text: "Rate at least one competency before submitting.", tone: "error" });
+      return;
+    }
+
     setSaving(true);
     setFeedback(null);
     try {
@@ -89,13 +108,7 @@ export default function InterviewScorecardPanel({
         round_label: roundLabel.trim() || null,
         overall_recommendation: recommendation,
         scorecard: {
-          competencies: competencies.map((c) => ({
-            key: c.key,
-            label: c.label,
-            weight: c.weight ?? 0,
-            score: ratings[c.key] ?? 0,
-            note: (notes[c.key] || "").trim(),
-          })),
+          competencies: ratedEntries,
         },
       };
       const res = await apiFetchJson<{
@@ -109,7 +122,7 @@ export default function InterviewScorecardPanel({
         body: JSON.stringify(payload),
       });
       if (!res.enabled) {
-        setFeedback({ text: "Scorecards are disabled in this environment.", tone: "warning" });
+        setFeedback({ text: "Structured interview scorecards are currently disabled in this workspace.", tone: "warning" });
         return;
       }
       const warn = res.warnings?.length ? ` (${res.warnings.join("; ")})` : "";
@@ -125,9 +138,16 @@ export default function InterviewScorecardPanel({
   }
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+    <div className="space-y-3 rounded-xl border border-[#e2e8f0] bg-[#f5f7f6] p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-sm font-semibold text-slate-900">Interview Scorecard</div>
+        <div className="flex items-center gap-2 text-sm font-semibold text-[#0d3b38]">
+          Interview Scorecard
+          {!canEdit ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+              <Lock className="h-2.5 w-2.5" /> Read-only
+            </span>
+          ) : null}
+        </div>
         <span className="text-[11px] text-slate-500">
           {data.template?.source === "saved" ? "Custom job rubric" : "Default rubric"}
         </span>
@@ -152,8 +172,9 @@ export default function InterviewScorecardPanel({
           <input
             value={roundLabel}
             onChange={(e) => setRoundLabel(e.target.value)}
+            disabled={!canEdit}
             placeholder="e.g., Technical Round 1"
-            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+            className="mt-1 w-full rounded-lg border border-[#e2e8f0] bg-white px-2.5 py-1.5 text-xs focus:border-[#0f766e] focus:outline-none focus:ring-1 focus:ring-[#0f766e] disabled:bg-slate-100 disabled:text-slate-500"
           />
         </label>
         <label className="text-xs">
@@ -161,7 +182,8 @@ export default function InterviewScorecardPanel({
           <select
             value={recommendation}
             onChange={(e) => setRecommendation(e.target.value)}
-            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+            disabled={!canEdit}
+            className="mt-1 w-full rounded-lg border border-[#e2e8f0] bg-white px-2.5 py-1.5 text-xs focus:border-[#0f766e] focus:outline-none focus:ring-1 focus:ring-[#0f766e] disabled:bg-slate-100 disabled:text-slate-500"
           >
             {RECOMMENDATIONS.map((r) => (
               <option key={r.value} value={r.value}>{r.label}</option>
@@ -171,47 +193,64 @@ export default function InterviewScorecardPanel({
       </div>
       <div className="space-y-2">
         {competencies.map((c) => (
-          <div key={c.key} className="rounded-lg border border-slate-200 bg-white p-2.5">
+          <div key={c.key} className="rounded-lg border border-[#e2e8f0] bg-white p-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-800">
                 {c.label}{c.weight ? ` (${c.weight}%)` : ""}
               </span>
-              <div className="flex gap-1">
-                {scale.map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    onClick={() => setRatings((prev) => ({ ...prev, [c.key]: prev[c.key] === n ? 0 : n }))}
-                    className={`h-6 w-6 rounded text-xs font-semibold ${
-                      ratings[c.key] === n
-                        ? "bg-indigo-600 text-white"
-                        : "border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
-                    }`}
-                  >
-                    {n}
-                  </button>
-                ))}
+              <div className="flex gap-1" role="group" aria-label={`Rating for ${c.label}`}>
+                {scale.map((n) => {
+                  const selected = ratings[c.key] === n;
+                  return (
+                    <button
+                      key={n}
+                      type="button"
+                      disabled={!canEdit}
+                      aria-pressed={selected}
+                      aria-label={`${c.label}: ${n} out of ${scale[scale.length - 1]}`}
+                      onClick={() =>
+                        setRatings((prev) => {
+                          const next = { ...prev };
+                          if (selected) delete next[c.key];
+                          else next[c.key] = n;
+                          return next;
+                        })
+                      }
+                      className={`h-7 w-7 rounded-md text-xs font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0f766e] disabled:cursor-not-allowed disabled:opacity-60 ${
+                        selected
+                          ? "bg-[#0f766e] text-white"
+                          : "border border-[#e2e8f0] bg-[#f5f7f6] text-slate-700 hover:bg-teal-50 hover:text-[#0f766e]"
+                      }`}
+                    >
+                      {n}
+                    </button>
+                  );
+                })}
               </div>
             </div>
             <input
               value={notes[c.key] || ""}
               onChange={(e) => setNotes((prev) => ({ ...prev, [c.key]: e.target.value }))}
+              disabled={!canEdit}
+              aria-label={`Evidence note for ${c.label}`}
               placeholder="Evidence / note (optional)"
-              className="mt-1.5 w-full rounded border border-slate-200 px-2 py-1 text-xs"
+              className="mt-1.5 w-full rounded border border-[#e2e8f0] px-2 py-1 text-xs focus:border-[#0f766e] focus:outline-none focus:ring-1 focus:ring-[#0f766e] disabled:bg-slate-100 disabled:text-slate-500"
             />
           </div>
         ))}
       </div>
-      <div className="flex justify-end">
-        <button
-          type="button"
-          disabled={saving}
-          onClick={() => void submitScorecard()}
-          className={UI.primaryButton + " py-1.5 text-xs"}
-        >
-          {saving ? "Saving…" : "Submit scorecard"}
-        </button>
-      </div>
+      {canEdit ? (
+        <div className="flex justify-end">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void submitScorecard()}
+            className="rounded-lg bg-[#0f766e] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-[#0d5f59] disabled:opacity-50"
+          >
+            {saving ? "Saving…" : "Submit scorecard"}
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
