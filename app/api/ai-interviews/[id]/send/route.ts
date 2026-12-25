@@ -8,6 +8,8 @@ import {
   shouldIncludePublicUrl,
 } from "@/lib/aiInterviews/security";
 import { parsePositiveInt } from "@/lib/security";
+import { query } from "@/lib/db";
+import { sendCandidateWhatsAppTemplate } from "@/lib/whatsapp/service";
 
 export const runtime = "nodejs";
 
@@ -33,7 +35,41 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   }
 
   const { public_url, ...rest } = result;
+  let whatsapp: { attempted: boolean; sent: boolean; error?: string } = { attempted: false, sent: false };
+  if ((body as { send_whatsapp?: unknown } | null)?.send_whatsapp === true) {
+    whatsapp.attempted = true;
+    try {
+      const meta = await query(
+        `SELECT ai.candidate_id, ai.application_id, ai.expires_at, c.full_name, j.title
+         FROM ai_interviews ai
+         JOIN candidates c ON c.id = ai.candidate_id
+         LEFT JOIN jobs j ON j.id = ai.job_id
+         WHERE ai.id = $1 LIMIT 1`,
+        [id]
+      );
+      const row = meta.rows[0] as
+        | { candidate_id: number; application_id: number | null; expires_at: string | null; full_name: string; title: string | null }
+        | undefined;
+      if (row) {
+        const expLabel = row.expires_at
+          ? new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" }).format(
+              new Date(row.expires_at)
+            )
+          : "soon";
+        const waRes = await sendCandidateWhatsAppTemplate({
+          candidateId: Number(row.candidate_id),
+          applicationId: row.application_id ? Number(row.application_id) : null,
+          templateKey: "ai_interview_invite",
+          bodyParams: [row.full_name || "Candidate", row.title || "the role", expLabel, String(public_url || "Check your email")],
+          actorUserId: auth.access.user_id,
+        });
+        whatsapp = waRes.ok ? { attempted: true, sent: true } : { attempted: true, sent: false, error: waRes.error };
+      }
+    } catch (err) {
+      whatsapp = { attempted: true, sent: false, error: err instanceof Error ? err.message : "WhatsApp delivery failed" };
+    }
+  }
   return noStoreJson(
-    shouldIncludePublicUrl(body, true) ? { ...rest, public_url } : rest
+    shouldIncludePublicUrl(body, true) ? { ...rest, public_url, whatsapp } : { ...rest, whatsapp }
   );
 }

@@ -7,6 +7,8 @@ import { writeAuditLog } from "@/lib/auditLog";
 import { query } from "@/lib/db";
 import { syncInterviewMeeting } from "@/lib/services/googleCalendar";
 import { parsePositiveInt } from "@/lib/security";
+import { sendCandidateWhatsAppTemplate } from "@/lib/whatsapp/service";
+import { formatInAtsTimezone } from "@/lib/timezones";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -74,6 +76,7 @@ export async function POST(request: Request, context: { params: { id: string } }
       invite_mode?: unknown;
       duration_minutes?: unknown;
       idempotency_key?: unknown;
+      send_whatsapp?: unknown;
     };
 
     const parsedTo = parseRecipients(body.to, "to");
@@ -373,6 +376,34 @@ export async function POST(request: Request, context: { params: { id: string } }
     timings.post_send_writes_ms = Math.round(performance.now() - postSendStartedAt);
     timings.total_ms = Math.round(performance.now() - requestStartedAt);
 
+    let whatsappResult: { attempted: boolean; sent: boolean; error?: string } = { attempted: false, sent: false };
+    if (body.send_whatsapp === true && Number.isFinite(candidateId) && candidateId > 0) {
+      whatsappResult.attempted = true;
+      try {
+        const dtLabel = formatInAtsTimezone(card.interview_datetime);
+        const waRes = await sendCandidateWhatsAppTemplate({
+          candidateId,
+          applicationId,
+          templateKey: "interview_scheduled",
+          bodyParams: [
+            String(card.candidate_full_name || "Candidate"),
+            String(card.job_title || "the role"),
+            "Aasthix Talent",
+            dtLabel,
+            String(syncResult.meet_link || "Check your email invite"),
+          ],
+          actorUserId: user.user_id,
+        });
+        whatsappResult = waRes.ok ? { attempted: true, sent: true } : { attempted: true, sent: false, error: waRes.error };
+      } catch (err) {
+        whatsappResult = {
+          attempted: true,
+          sent: false,
+          error: err instanceof Error ? err.message : "WhatsApp delivery failed",
+        };
+      }
+    }
+
     const response = NextResponse.json({
       ok: true,
       sent: true,
@@ -388,6 +419,7 @@ export async function POST(request: Request, context: { params: { id: string } }
       next_action_hint: "Track interview progress from Pipeline or Interviews desk.",
       delivery_warning: null,
       retry_allowed: false,
+      whatsapp: whatsappResult,
     });
     const serverTiming = buildServerTiming(timings);
     if (serverTiming) response.headers.set("Server-Timing", serverTiming);

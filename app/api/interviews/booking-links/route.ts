@@ -5,6 +5,8 @@ import { applicationAccessPredicate, applicationEditPredicate, hasJobTeamTable }
 import { generateOpaqueToken, hashOpaqueToken } from "@/lib/portalToken";
 import { writeAuditLog } from "@/lib/auditLog";
 import { parsePositiveInt } from "@/lib/security";
+import { getPublicBaseUrl } from "@/lib/publicUrl";
+import { sendCandidateWhatsAppTemplate } from "@/lib/whatsapp/service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -47,6 +49,7 @@ export async function POST(request: Request) {
     duration_minutes?: unknown;
     slots?: unknown;
     expires_days?: unknown;
+    send_whatsapp?: unknown;
   } | null;
   const appId = parsePositiveInt(body?.application_id);
   const rawSlots = Array.isArray(body?.slots) ? body.slots : [];
@@ -102,8 +105,37 @@ export async function POST(request: Request) {
       action: "interviews.booking_link.created",
       metadata: { application_id: appId, link_id: ins.rows[0]?.id, slots: validSlots.length },
     });
+    const publicPath = `/schedule/${rawToken}`;
+    let whatsapp: { attempted: boolean; sent: boolean; error?: string } = { attempted: false, sent: false };
+    if (body?.send_whatsapp === true) {
+      whatsapp.attempted = true;
+      try {
+        const meta = await query(
+          `SELECT a.candidate_id, c.full_name, j.title
+           FROM applications a
+           JOIN candidates c ON c.id = a.candidate_id
+           JOIN jobs j ON j.id = a.job_id
+           WHERE a.id = $1 LIMIT 1`,
+          [appId]
+        );
+        const row = meta.rows[0] as { candidate_id: number; full_name: string; title: string } | undefined;
+        if (row) {
+          const fullUrl = `${getPublicBaseUrl().replace(/\/+$/, "")}${publicPath}`;
+          const waRes = await sendCandidateWhatsAppTemplate({
+            candidateId: Number(row.candidate_id),
+            applicationId: appId,
+            templateKey: "self_schedule_invite",
+            bodyParams: [row.full_name || "Candidate", row.title || "the role", fullUrl],
+            actorUserId: auth.access.user_id,
+          });
+          whatsapp = waRes.ok ? { attempted: true, sent: true } : { attempted: true, sent: false, error: waRes.error };
+        }
+      } catch (err) {
+        whatsapp = { attempted: true, sent: false, error: err instanceof Error ? err.message : "WhatsApp delivery failed" };
+      }
+    }
     return NextResponse.json(
-      { link: ins.rows[0], token: rawToken, path: `/schedule/${rawToken}` },
+      { link: ins.rows[0], token: rawToken, path: publicPath, whatsapp },
       { status: 201, headers: NO_STORE_HEADERS },
     );
   } catch (err) {
