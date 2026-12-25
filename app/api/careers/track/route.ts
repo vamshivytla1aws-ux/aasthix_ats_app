@@ -2,15 +2,19 @@ import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { getCareersPublisherUserId } from "@/lib/careersPublisher";
 import { getPublicCareersJob } from "@/lib/careersPublicJob";
+import { parsePositiveInt } from "@/lib/security";
+import { checkSlidingRateLimit, getClientIp } from "@/lib/chat/rateLimit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const ALLOWED = new Set([
+const ALLOWED_CAREERS_TRACK_EVENTS = new Set([
   "view_job_list",
   "view_jd",
   "start_apply",
   "submit_success",
+  "resume_file_selected",
+  "apply_submit_click",
   "share_modal_open",
   "linkedin_ai_draft_requested",
   "linkedin_ai_draft_generated",
@@ -36,6 +40,14 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, skipped: true });
     }
 
+    const limit = checkSlidingRateLimit(`careers:track:${getClientIp(request)}`, 60, 60_000);
+    if (!limit.allowed) {
+      return NextResponse.json(
+        { error: "Too many requests" },
+        { status: 429, headers: { "Retry-After": String(limit.retryAfterSec) } }
+      );
+    }
+
     const body = (await request.json().catch(() => ({}))) as {
       event_type?: string;
       job_id?: number | string | null;
@@ -44,16 +56,14 @@ export async function POST(request: Request) {
     };
 
     const eventType = String(body?.event_type || "").trim();
-    if (!ALLOWED.has(eventType)) {
+    if (!ALLOWED_CAREERS_TRACK_EVENTS.has(eventType)) {
       return NextResponse.json({ error: "Invalid event_type" }, { status: 400 });
     }
 
     const jobIdRaw = body?.job_id;
-    const jobId =
-      jobIdRaw == null || jobIdRaw === ""
-        ? null
-        : Number(jobIdRaw);
-    if (jobId != null && (!Number.isFinite(jobId) || jobId <= 0)) {
+    const hasJobId = jobIdRaw != null && jobIdRaw !== "";
+    const jobId = hasJobId ? parsePositiveInt(jobIdRaw) : null;
+    if (hasJobId && !jobId) {
       return NextResponse.json({ error: "Invalid job_id" }, { status: 400 });
     }
 
@@ -67,10 +77,11 @@ export async function POST(request: Request) {
     }
 
     const sessionId = String(body?.session_id || "").trim().slice(0, 128) || null;
-    const metaJson =
-      body?.meta && typeof body.meta === "object" && !Array.isArray(body.meta)
-        ? JSON.stringify(body.meta)
-        : "{}";
+    let metaJson = "{}";
+    if (body?.meta && typeof body.meta === "object" && !Array.isArray(body.meta)) {
+      const rawMeta = JSON.stringify(body.meta);
+      metaJson = Buffer.byteLength(rawMeta, "utf8") <= 2048 ? rawMeta : '{"truncated":true}';
+    }
 
     await query(
       `

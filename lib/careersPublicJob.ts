@@ -4,6 +4,7 @@ import { getCareersPublisherUserId } from "@/lib/careersPublisher";
 export type PublicCareersJob = {
   id: number;
   title: string;
+  company: string;
   location: string;
   status: string;
   open_positions: number;
@@ -28,6 +29,7 @@ export async function getPublicCareersJob(jobId: number): Promise<{
     SELECT
       id,
       title,
+      COALESCE(NULLIF(company, ''), 'AASTHIX') AS company,
       COALESCE(NULLIF(location, ''), 'Location not specified') AS location,
       COALESCE(status, 'Open') AS status,
       COALESCE(open_positions, 0) AS open_positions,

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getPublicCareersJob } from "@/lib/careersPublicJob";
 import { buildPublicUrl } from "@/lib/publicUrl";
+import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,8 +11,8 @@ export async function GET(
   context: { params: Promise<{ id: string }> }
 ) {
   const params = await context.params;
-  const jobId = Number(params.id);
-  if (!Number.isFinite(jobId) || jobId <= 0) {
+  const jobId = parsePositiveInt(params.id);
+  if (!jobId) {
     return NextResponse.json({ error: "Invalid job id" }, { status: 400 });
   }
 

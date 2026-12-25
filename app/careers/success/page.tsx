@@ -10,7 +10,9 @@ export default function CareersSuccessPage({
 }: {
   searchParams: { title?: string };
 }) {
-  const title = typeof searchParams?.title === "string" ? decodeURIComponent(searchParams.title) : "";
+  // Next.js App Router already URL-decodes searchParams; avoid unsafe decodeURIComponent crashes.
+  const rawTitle = typeof searchParams?.title === "string" ? searchParams.title.trim() : "";
+  const title = rawTitle.slice(0, 200);
 
   return (
     <div className="flex min-h-screen flex-col bg-[#09090b] text-[#fafafa]">

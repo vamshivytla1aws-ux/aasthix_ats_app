@@ -26,26 +26,31 @@ export async function GET() {
       SELECT
         j.id,
         j.title,
-        j.company,
-        j.location,
+        COALESCE(NULLIF(j.company, ''), 'AASTHIX') AS company,
+        COALESCE(NULLIF(j.location, ''), 'Location not specified') AS location,
         j.status,
         j.open_positions,
-        j.employment_type,
+        NULLIF(j.employment_type, '') AS employment_type,
         j.description,
-        j.experience_requirement,
+        NULLIF(j.experience_requirement, '') AS experience_requirement,
         j.created_at
       FROM jobs j
-      WHERE j.open_positions IS NOT NULL
+      WHERE j.created_by_user_id = $1
+        AND j.open_positions IS NOT NULL
         AND j.open_positions > 0
         AND lower(trim(j.status)) LIKE '%open%'
       ORDER BY j.created_at DESC NULLS LAST, j.id DESC
-      `
+      `,
+      [publisherId]
     );
 
-    return NextResponse.json({
-      configured: true,
-      jobs: result.rows,
-    });
+    return NextResponse.json(
+      {
+        configured: true,
+        jobs: result.rows,
+      },
+      { headers: { "Cache-Control": "public, max-age=30, stale-while-revalidate=60" } }
+    );
   } catch (error) {
     console.error("careers/jobs GET", error);
     return NextResponse.json({ error: "Failed to load jobs" }, { status: 500 });

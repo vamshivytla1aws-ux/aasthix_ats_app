@@ -4,6 +4,7 @@ import SingleJobCareersPage from "@/components/careers/SingleJobCareersPage";
 import CareersSiteHeader from "@/components/careers/CareersSiteHeader";
 import CareersSiteFooter from "@/components/careers/CareersSiteFooter";
 import { getPublicCareersJob } from "@/lib/careersPublicJob";
+import { parsePositiveInt } from "@/lib/security";
 
 export const dynamic = "force-dynamic";
 
@@ -18,8 +19,8 @@ export async function generateMetadata(
   { params }: { params: Promise<{ id: string }> }
 ): Promise<Metadata> {
   const resolved = await params;
-  const jobId = Number(resolved.id);
-  if (!Number.isFinite(jobId) || jobId <= 0) return metadataForUnavailable();
+  const jobId = parsePositiveInt(resolved.id);
+  if (!jobId) return metadataForUnavailable();
 
   const data = await getPublicCareersJob(jobId);
   if (!data.job) return metadataForUnavailable();
@@ -52,11 +53,10 @@ export default async function SingleJobPage(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const resolved = await params;
-  const jobId = Number(resolved.id);
-  const data =
-    Number.isFinite(jobId) && jobId > 0
-      ? await getPublicCareersJob(jobId)
-      : { configured: true, job: null };
+  const jobId = parsePositiveInt(resolved.id);
+  const data = jobId
+    ? await getPublicCareersJob(jobId)
+    : { configured: true, job: null };
 
   if (!data.configured) {
     return (
