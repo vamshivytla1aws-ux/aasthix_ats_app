@@ -68,7 +68,7 @@ describe("Phase 0 security invariants", () => {
   it("authorizes private chat attachments before reading from disk and disables inline SVG", () => {
     const src = read("app/uploads/chat/[filename]/route.ts");
     expect(src.indexOf("FROM messages m")).toBeGreaterThan(-1);
-    expect(src.indexOf("FROM messages m")).toBeLessThan(src.indexOf("await readFile("));
+    expect(src.indexOf("FROM messages m")).toBeLessThan(src.indexOf("createReadStream("));
     expect(src).not.toContain('".svg"');
     expect(src).toContain("nosniff");
     expect(src).toContain("sandbox");

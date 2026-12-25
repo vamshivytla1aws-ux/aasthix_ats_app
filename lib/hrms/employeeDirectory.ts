@@ -808,6 +808,7 @@ export async function deactivateEmployee(id: number, actorUserId: number) {
     `UPDATE users SET employment_status = 'inactive', is_active = false, token_version = COALESCE(token_version, 1) + 1, updated_at = NOW() WHERE id = $1`,
     [id],
   );
+  await query(`DELETE FROM personal_access_tokens WHERE user_id = $1`, [id]).catch(() => {});
   await writeAuditLog({
     actorUserId,
     action: "hrms.employee.deactivated",

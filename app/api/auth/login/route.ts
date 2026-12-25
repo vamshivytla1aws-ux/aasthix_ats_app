@@ -3,6 +3,11 @@ import bcrypt from "bcryptjs";
 import { query } from "@/lib/db";
 import { passwordSetupCookieName, passwordSetupSessionSeconds, signAuthToken, signPasswordSetupToken, tokenCookieName } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/auditLog";
+import { checkSlidingRateLimit, getClientIp } from "@/lib/chat/rateLimit";
+
+const LOGIN_WINDOW_MS = 10 * 60 * 1000;
+const LOGIN_MAX_PER_IP = 20;
+const LOGIN_MAX_PER_IP_EMAIL = 8;
 
 export async function POST(request: Request) {
   try {
@@ -32,12 +37,33 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "email and password are required" }, { status: 400 });
     }
 
+    const normalizedEmail = email.trim().toLowerCase();
+    const clientIp = getClientIp(request);
+    const ipLimit = checkSlidingRateLimit(`auth:login:ip:${clientIp}`, LOGIN_MAX_PER_IP, LOGIN_WINDOW_MS);
+    if (!ipLimit.allowed) {
+      return NextResponse.json(
+        { error: "Too many login attempts. Please try again later." },
+        { status: 429, headers: { "Retry-After": String(ipLimit.retryAfterSec), "Cache-Control": "no-store" } }
+      );
+    }
+    const emailLimit = checkSlidingRateLimit(
+      `auth:login:ip-email:${clientIp}:${normalizedEmail}`,
+      LOGIN_MAX_PER_IP_EMAIL,
+      LOGIN_WINDOW_MS
+    );
+    if (!emailLimit.allowed) {
+      return NextResponse.json(
+        { error: "Too many login attempts for this account. Please try again later." },
+        { status: 429, headers: { "Retry-After": String(emailLimit.retryAfterSec), "Cache-Control": "no-store" } }
+      );
+    }
+
     const result = await query(
       `SELECT id, email, full_name, password_hash, COALESCE(is_active, true) AS is_active,
               COALESCE(token_version, 1) AS token_version, role, employment_status,
               temporary_password_expires_at, temporary_password_expires_at <= NOW() AS temporary_password_expired
        FROM users WHERE email = $1`,
-      [email.trim().toLowerCase()]
+      [normalizedEmail]
     );
 
     if (result.rowCount === 0) {

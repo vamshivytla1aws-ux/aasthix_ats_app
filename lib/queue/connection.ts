@@ -4,19 +4,26 @@ let conn: IORedis | null = null;
 let connectionFailed = false;
 
 /**
- * BullMQ requires `maxRetriesPerRequest: null`. Uses REDIS_URL or localhost fallback.
- * Does not throw on init — connection errors are logged; callers should handle null.
+ * BullMQ requires `maxRetriesPerRequest: null`.
+ * In production, skips Redis cleanly when REDIS_URL is unset instead of hitting 127.0.0.1.
+ * Uses capped exponential backoff so transient Redis restarts recover automatically.
  */
 export function getBullConnection(): IORedis | null {
   if (connectionFailed) return null;
-  const url = process.env.REDIS_URL || "redis://127.0.0.1:6379";
+  const rawUrl = process.env.REDIS_URL?.trim();
+  if (!rawUrl && process.env.NODE_ENV === "production") {
+    console.warn("[queue] REDIS_URL is not set in production; queues disabled.");
+    connectionFailed = true;
+    return null;
+  }
+  const url = rawUrl || "redis://127.0.0.1:6379";
   if (!conn) {
     try {
       conn = new IORedis(url, {
         maxRetriesPerRequest: null,
         enableReadyCheck: false,
         lazyConnect: true,
-        retryStrategy: () => null,
+        retryStrategy: (times) => Math.min(Math.max(times, 1) * 500, 15_000),
       });
       conn.on("error", (e) => {
         console.warn("[queue] Redis error (non-fatal):", String(e.message || e));

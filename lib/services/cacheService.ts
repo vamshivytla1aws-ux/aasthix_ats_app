@@ -5,18 +5,26 @@ import Redis from "ioredis";
 
 let shared: Redis | null | undefined;
 
-function redisUrl(): string {
-  return process.env.REDIS_URL || "redis://127.0.0.1:6379";
+function redisUrl(): string | null {
+  const raw = process.env.REDIS_URL?.trim();
+  if (raw) return raw;
+  if (process.env.NODE_ENV === "production") return null;
+  return "redis://127.0.0.1:6379";
 }
 
 export function getRedisClient(): Redis | null {
   if (shared !== undefined) return shared;
+  const url = redisUrl();
+  if (!url) {
+    shared = null;
+    return null;
+  }
   try {
-    shared = new Redis(redisUrl(), {
+    shared = new Redis(url, {
       maxRetriesPerRequest: 1,
       enableReadyCheck: false,
       lazyConnect: true,
-      retryStrategy: () => null,
+      retryStrategy: (times) => Math.min(Math.max(times, 1) * 500, 15_000),
     });
     shared.on("error", (e) => console.warn("[cacheService] Redis:", String(e.message || e)));
     return shared;
