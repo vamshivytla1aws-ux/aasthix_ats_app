@@ -32,6 +32,12 @@ import { exportBookReport } from "@/lib/finance/reports";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+const NO_STORE_HEADERS = {
+  "Cache-Control": "private, no-store",
+  "X-Content-Type-Options": "nosniff",
+};
+const MAX_BOOKS_BODY_BYTES = 3_000_000;
+
 function failure(error: unknown) {
   console.error(
     "Finance books request failed",
@@ -48,7 +54,7 @@ function failure(error: unknown) {
         error:
           "A record with this reference already exists. Reload Finance and check the existing record.",
       },
-      { status: 409 },
+      { status: 409, headers: NO_STORE_HEADERS },
     );
   }
   return NextResponse.json(
@@ -58,31 +64,34 @@ function failure(error: unknown) {
           ? error.message
           : "Unable to complete the Finance request. No partial changes were saved.",
     },
-    { status: error instanceof FinanceError ? error.status : 500 },
+    { status: error instanceof FinanceError ? error.status : 500, headers: NO_STORE_HEADERS },
   );
 }
 export async function GET(request: Request) {
   const auth = await requirePermission("finance.view");
   if (!auth.ok)
-    return NextResponse.json({ error: auth.error }, { status: auth.status });
+    return NextResponse.json({ error: auth.error }, { status: auth.status, headers: NO_STORE_HEADERS });
   if (auth.access.role === "employee")
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    return NextResponse.json({ error: "Forbidden" }, { status: 403, headers: NO_STORE_HEADERS });
   try {
     const workspace = await getWorkspace(),
       params = new URL(request.url).searchParams;
     const data = await readBooks(workspace.id, params);
     if (params.has("export")) return exportBookReport(data, params);
-    return NextResponse.json({
-      ...data,
-      access: {
-        manage: auth.access.permissions["finance.manage"] === true,
-        post: canPost(auth.access),
-        owner: auth.access.role === "workspace_owner",
-        lock:
-          auth.access.role === "workspace_owner" ||
-          auth.access.permissions["finance.lock"] === true,
+    return NextResponse.json(
+      {
+        ...data,
+        access: {
+          manage: auth.access.permissions["finance.manage"] === true,
+          post: canPost(auth.access),
+          owner: auth.access.role === "workspace_owner",
+          lock:
+            auth.access.role === "workspace_owner" ||
+            auth.access.permissions["finance.lock"] === true,
+        },
       },
-    });
+      { headers: NO_STORE_HEADERS },
+    );
   } catch (error) {
     return failure(error);
   }
@@ -90,13 +99,14 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const auth = await requirePermission("finance.manage");
   if (!auth.ok)
-    return NextResponse.json({ error: auth.error }, { status: auth.status });
+    return NextResponse.json({ error: auth.error }, { status: auth.status, headers: NO_STORE_HEADERS });
   if (auth.access.role === "employee")
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    return NextResponse.json({ error: "Forbidden" }, { status: 403, headers: NO_STORE_HEADERS });
   try {
-    if (Number(request.headers.get("content-length") || 0) > 3_000_000)
-      throw new FinanceError("Request is too large.");
-    const input = await request.json();
+    const rawBody = await request.text();
+    if (Buffer.byteLength(rawBody, "utf8") > MAX_BOOKS_BODY_BYTES)
+      throw new FinanceError("Request is too large.", 413);
+    const input = JSON.parse(rawBody);
     if (!input || typeof input.action !== "string")
       throw new FinanceError("Choose a Finance action.");
     for (const field of [
@@ -471,10 +481,12 @@ export async function POST(request: Request) {
             );
           if (!input.note?.trim())
             throw new FinanceError("Explain the unlock.");
-          await db.query(
-            "DELETE FROM finance_period_locks WHERE workspace_id=$1 AND id=$2",
+          const deleted = await db.query(
+            "DELETE FROM finance_period_locks WHERE workspace_id=$1 AND id=$2 RETURNING id",
             [workspace, input.lockId],
           );
+          if (!deleted.rowCount)
+            throw new FinanceError("Period lock not found.", 404);
           output = { unlocked: true };
           break;
         case "settings":

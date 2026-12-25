@@ -1014,14 +1014,18 @@ export async function settleBill(
         )
       ).rows[0].total,
     );
-    const tax =
-      Math.round(
-        ((priorCredits + amount) * Number(doc.tax_minor)) /
-          Number(doc.amount_minor),
-      ) -
-      Math.round(
-        (priorCredits * Number(doc.tax_minor)) / Number(doc.amount_minor),
-      );
+    const prorateHalfUp = (num: bigint, mul: bigint, den: bigint): bigint => {
+      if (den <= 0n) return 0n;
+      return (num * mul + den / 2n) / den;
+    };
+    const docTax = BigInt(Math.round(Number(doc.tax_minor)));
+    const docAmt = BigInt(Math.round(Number(doc.amount_minor)));
+    const priorBig = BigInt(Math.round(priorCredits));
+    const amtBig = BigInt(Math.round(amount));
+    const taxBig =
+      prorateHalfUp(priorBig + amtBig, docTax, docAmt) -
+      prorateHalfUp(priorBig, docTax, docAmt);
+    const tax = Number(taxBig);
     lines.push({
       accountId: await account(db, workspace, invoice ? "REVENUE" : "EXPENSE"),
       debitMinor: invoice ? amount - tax : 0,

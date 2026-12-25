@@ -27,7 +27,8 @@ export async function exportBookReport(
         headers: {
           "Content-Disposition":
             'attachment; filename="finance-original-history.json"',
-          "Cache-Control": "no-store",
+          "Cache-Control": "private, no-store",
+          "X-Content-Type-Options": "nosniff",
         },
       },
     );
@@ -196,7 +197,8 @@ export async function exportBookReport(
         headers: {
           "Content-Type": "text/csv; charset=utf-8",
           "Content-Disposition": `attachment; filename="${filename}.csv"`,
-          "Cache-Control": "no-store",
+          "Cache-Control": "private, no-store",
+          "X-Content-Type-Options": "nosniff",
         },
       },
     );
@@ -267,7 +269,8 @@ export async function exportBookReport(
     headers: {
       "Content-Type": "application/pdf",
       "Content-Disposition": `attachment; filename="${filename}.pdf"`,
-      "Cache-Control": "no-store",
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
     },
   });
 }

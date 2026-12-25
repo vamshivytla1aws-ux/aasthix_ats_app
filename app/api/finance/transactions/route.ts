@@ -1,13 +1,28 @@
 import { NextResponse } from "next/server";
-import { deleteTransaction, getWorkspace, listGroupedTransactions, listTransactions, toMinor, updateTransactionGroup, upsertTransaction } from "@/lib/finance/service";
+import {
+  deleteTransaction,
+  getWorkspace,
+  listGroupedTransactions,
+  listTransactions,
+  toMinor,
+  updateTransactionGroup,
+  upsertTransaction,
+} from "@/lib/finance/service";
 import { requirePermission } from "@/lib/rbac";
+import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const NO_STORE_HEADERS = {
+  "Cache-Control": "private, no-store",
+  "X-Content-Type-Options": "nosniff",
+};
+
 export async function GET(request: Request) {
   const access = await requirePermission("finance.view");
-  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
+  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status, headers: NO_STORE_HEADERS });
+  if (access.access.role === "employee") return NextResponse.json({ error: "Forbidden" }, { status: 403, headers: NO_STORE_HEADERS });
   try {
     const url = new URL(request.url);
     const workspace = await getWorkspace();
@@ -27,15 +42,17 @@ export async function GET(request: Request) {
       toDate: url.searchParams.get("to") ?? "",
       sort: (url.searchParams.get("sort") as "asc" | "desc" | null) ?? "desc",
     });
-    return NextResponse.json({ transactions, groupedTransactions });
+    return NextResponse.json({ transactions, groupedTransactions }, { headers: NO_STORE_HEADERS });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Failed" }, { status: 500 });
+    console.error("GET /api/finance/transactions", error);
+    return NextResponse.json({ error: "Failed to load transactions." }, { status: 500, headers: NO_STORE_HEADERS });
   }
 }
 
 export async function POST(request: Request) {
   const access = await requirePermission("finance.manage");
-  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
+  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status, headers: NO_STORE_HEADERS });
+  if (access.access.role === "employee") return NextResponse.json({ error: "Forbidden" }, { status: 403, headers: NO_STORE_HEADERS });
   try {
     const body = (await request.json()) as {
       kind: string;
@@ -65,15 +82,17 @@ export async function POST(request: Request) {
       metadata: body.metadata ?? {},
       createdByUserId: access.access.user_id,
     });
-    return NextResponse.json({ transaction });
+    return NextResponse.json({ transaction }, { headers: NO_STORE_HEADERS });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Failed" }, { status: 400 });
+    console.error("POST /api/finance/transactions", error);
+    return NextResponse.json({ error: "Unable to save transaction." }, { status: 400, headers: NO_STORE_HEADERS });
   }
 }
 
 export async function PUT(request: Request) {
   const access = await requirePermission("finance.manage");
-  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
+  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status, headers: NO_STORE_HEADERS });
+  if (access.access.role === "employee") return NextResponse.json({ error: "Forbidden" }, { status: 403, headers: NO_STORE_HEADERS });
   try {
     const body = (await request.json()) as {
       id: number;
@@ -105,24 +124,26 @@ export async function PUT(request: Request) {
       metadata: body.metadata ?? {},
       createdByUserId: access.access.user_id,
     });
-    return NextResponse.json({ transaction });
+    return NextResponse.json({ transaction }, { headers: NO_STORE_HEADERS });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Failed" }, { status: 400 });
+    console.error("PUT /api/finance/transactions", error);
+    return NextResponse.json({ error: "Unable to update transaction." }, { status: 400, headers: NO_STORE_HEADERS });
   }
 }
 
 export async function DELETE(request: Request) {
   const access = await requirePermission("finance.manage");
-  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
+  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status, headers: NO_STORE_HEADERS });
+  if (access.access.role === "employee") return NextResponse.json({ error: "Forbidden" }, { status: 403, headers: NO_STORE_HEADERS });
   try {
     const url = new URL(request.url);
-    const id = Number(url.searchParams.get("id") ?? "0");
-    if (!id) return NextResponse.json({ error: "Missing id" }, { status: 400 });
+    const id = parsePositiveInt(url.searchParams.get("id"));
+    if (!id) return NextResponse.json({ error: "Valid id is required" }, { status: 400, headers: NO_STORE_HEADERS });
     const workspace = await getWorkspace();
     await deleteTransaction(workspace.id, id);
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true }, { headers: NO_STORE_HEADERS });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Failed" }, { status: 500 });
+    console.error("DELETE /api/finance/transactions", error);
+    return NextResponse.json({ error: "Failed to delete transaction." }, { status: 500, headers: NO_STORE_HEADERS });
   }
 }
-

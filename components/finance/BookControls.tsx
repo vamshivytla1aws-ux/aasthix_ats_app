@@ -36,11 +36,15 @@ export function today() {
     .join("-");
 }
 export function paise(value: string) {
-  if (!/^-?\d+(\.\d{1,2})?$/.test(value))
+  const m = /^(-)?(\d+)(?:\.(\d{1,2}))?$/.exec(String(value || "").trim());
+  if (!m)
     throw new Error("Enter amounts with up to two decimal places.");
-  const amount = Math.round(Number(value) * 100);
+  const sign = m[1] ? -1 : 1;
+  const whole = Number(m[2]);
+  const frac = Number((m[3] ?? "").padEnd(2, "0"));
+  const amount = sign * (whole * 100 + frac);
   if (!Number.isSafeInteger(amount)) throw new Error("Amount is too large.");
-  return amount;
+  return amount === 0 ? 0 : amount;
 }
 export function Card({
   title,

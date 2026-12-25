@@ -33,9 +33,12 @@ export function parseStatement(csv: string) {
         throw new FinanceError("Check the row's columns and description.");
       const paise = (value: string) => {
         if (value === "") return 0;
-        if (!/^\d+(\.\d{1,2})?$/.test(value))
+        const m = /^(\d+)(?:\.(\d{1,2}))?$/.exec(value);
+        if (!m)
           throw new FinanceError("Amounts require up to two decimal places.");
-        return money(Math.round(Number(value) * 100), true);
+        const whole = Number(m[1]);
+        const frac = Number((m[2] ?? "").padEnd(2, "0"));
+        return money(whole * 100 + frac, true);
       };
       const income = paise(moneyIn),
         outgo = paise(moneyOut);
@@ -246,10 +249,17 @@ export async function reconcileBank(
       [workspace, input.accountId, input.date],
     )
   ).rows[0];
+  const bookVal = Number(result.book);
+  const debitVal = Number(result.debit);
+  const creditVal = Number(result.credit);
   if (
-    Number(result.book) - Number(result.debit) + Number(result.credit) !==
-    input.statementMinor
-  )
+    !Number.isSafeInteger(bookVal) ||
+    !Number.isSafeInteger(debitVal) ||
+    !Number.isSafeInteger(creditVal)
+  ) {
+    throw new FinanceError("Reconciliation balance exceeds safe integer range.");
+  }
+  if (bookVal - debitVal + creditVal !== input.statementMinor)
     throw new FinanceError(
       "Statement balance does not reconcile with the book balance and outstanding entries.",
     );
