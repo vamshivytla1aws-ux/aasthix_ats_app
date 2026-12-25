@@ -72,14 +72,15 @@ describe("Phase 4A — Migration & Module Invariants", () => {
     expect(cloneApi).toMatch(/job_interview_questions/);
 
     const jobDetail = read("app/(dashboard)/jobs/[id]/page.tsx");
-    expect(jobDetail).toMatch(/Clone job/);
+    expect(jobDetail).toMatch(/handleClone/);
+    expect(jobDetail).toMatch(/\/api\/jobs\/\$\{jobId\}\/clone/);
 
     const cands = read("app/(dashboard)/candidates/page.tsx");
     expect(cands).toMatch(/CandidateCompareModal/);
-    expect(cands).toMatch(/SavedFiltersBar/);
+    expect(cands).toMatch(/\/api\/user\/saved-views\?page=candidates/);
 
     const jobs = read("app/(dashboard)/jobs/page.tsx");
-    expect(jobs).toMatch(/SavedFiltersBar/);
+    expect(jobs).toMatch(/\/api\/user\/saved-views\?page=jobs/);
   });
 
   it("wires Org Chart, Team Leave Grid, Weekly Timesheet Approval, and Performance 360", () => {

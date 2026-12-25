@@ -53,7 +53,8 @@ describe("Phase 2 — Hiring Core, Interviews, AI, Chat, Notes & HRMS invariants
     expect(dash).not.toContain('"/api/jobs"');
     const board = read("components/PipelineBoard.tsx");
     expect(board).toContain("/api/screening-tests/by-applications");
-    expect(board).toContain("inviteStarted");
+    const scheduleModal = read("components/pipeline/ScheduleInterviewModal.tsx");
+    expect(scheduleModal).toContain("inviteStarted");
   });
 
   it("removes dead legacy files and stray workspace file", () => {

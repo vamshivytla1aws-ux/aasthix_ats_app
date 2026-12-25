@@ -95,8 +95,8 @@ describe("Aasthix AI Bot 6-domain tools, agent & recruiter sheet", () => {
       INSERT INTO applications(job_id, candidate_id, assigned_recruiter_user_id, created_by_user_id, stage, source, interview_scheduled, interview_datetime, interview_substatus, created_at, updated_at)
         VALUES (1,1,2,2,'Interview','LinkedIn',TRUE,'2026-12-22T10:00:00Z','scheduled','2026-12-22T05:10:00Z',NOW() - INTERVAL '10 days'),
                (2,2,1,1,'Selected','Referral',FALSE,NULL,NULL,'2026-12-22T05:10:00Z',NOW());
-      INSERT INTO screening_tests(application_id, candidate_id, job_id, created_by_user_id, access_token, status, expires_at, score, feedback)
-        VALUES (1,1,1,2,'tok-1','submitted',NOW()+INTERVAL '2 days',88,'Strong React fundamentals');
+      INSERT INTO screening_tests(application_id, candidate_id, job_id, created_by_user_id, access_token, status, expires_at, score, feedback, created_at)
+        VALUES (1,1,1,2,'tok-1','submitted',NOW()+INTERVAL '2 days',88,'Strong React fundamentals','2026-12-22T05:15:00Z');
       INSERT INTO approval_requests(job_id, requester_id, approver_id, status, notes)
         VALUES (1,2,1,'pending','Urgent Q1 backfill');
       INSERT INTO application_stage_history(application_id, from_stage, to_stage, changed_by_user_id, source, created_at)
@@ -104,8 +104,8 @@ describe("Aasthix AI Bot 6-domain tools, agent & recruiter sheet", () => {
                (1,'Screening','Interview',2,'applications_patch','2026-12-22T05:40:00Z');
       INSERT INTO application_onboarding_packets(application_id, candidate_id, sent_by_user_id, access_token, status)
         VALUES (2,2,1,'onb-1','submitted');
-      INSERT INTO ai_interviews(job_id, candidate_id, application_id, created_by_user_id, secure_token_hash, status, title, expires_at, overall_score, ai_recommendation)
-        VALUES (1,1,1,2,'hash-ai-1','COMPLETED','React AI Round',NOW()+INTERVAL '5 days',84.5,'STRONG_HIRE');
+      INSERT INTO ai_interviews(job_id, candidate_id, application_id, created_by_user_id, secure_token_hash, status, title, expires_at, overall_score, ai_recommendation, created_at)
+        VALUES (1,1,1,2,'hash-ai-1','COMPLETED','React AI Round',NOW()+INTERVAL '5 days',84.5,'STRONG_HIRE','2026-12-22T05:30:00Z');
     `);
   }, 25_000);
 

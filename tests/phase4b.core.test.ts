@@ -68,14 +68,15 @@ describe("Phase 4B — Migration & Security Invariants", () => {
     const claims = read("app/api/hrms/reimbursements/route.ts");
     expect(claims).toMatch(/employee_id = \$1/);
     expect(claims).toMatch(/salary\.manage/);
-    expect(claims).toMatch(/payroll\.run/);
+    expect(claims).toMatch(/payroll\.approve/);
   });
 
   it("mounts Client Portal/Fees, Self-Schedule, Talent Pools, and JD Templates UI", () => {
     expect(read("app/(dashboard)/clients/[id]/page.tsx")).toMatch(/ClientPortalAndFeesPanel/);
     expect(read("app/(dashboard)/interviews/page.tsx")).toMatch(/InterviewDetailsModal/);
     expect(read("components/interviews/InterviewDetailsModal.tsx")).toMatch(/SelfSchedulePanel/);
-    expect(read("app/(dashboard)/candidates/page.tsx")).toMatch(/TalentPoolsBar/);
+    expect(read("app/(dashboard)/candidates/page.tsx")).toMatch(/\/api\/talent-pools/);
+    expect(read("app/(dashboard)/candidates/page.tsx")).toMatch(/Talent pools/);
     expect(read("app/(dashboard)/jobs/page.tsx")).toMatch(/JdTemplatesModal/);
   });
 });

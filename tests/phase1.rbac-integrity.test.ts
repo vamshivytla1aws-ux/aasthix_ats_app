@@ -115,7 +115,7 @@ describe("Phase 1 — Data-scoping & core data-integrity invariants", () => {
       "app/api/jobs/[id]/stats/route.ts",
     ]) {
       const src = read(rel);
-      expect(src).toContain("jobAccessPredicate");
+      expect(src).toMatch(/job(?:Access|Edit)Predicate/);
       expect(src).toContain("parsePositiveInt");
     }
   });
