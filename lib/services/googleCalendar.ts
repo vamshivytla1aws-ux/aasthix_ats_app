@@ -73,17 +73,64 @@ const GOOGLE_AUTH_SCOPE = [
   "openid",
   "email",
   "profile",
-  "https://www.googleapis.com/auth/calendar",
   "https://www.googleapis.com/auth/calendar.events",
 ].join(" ");
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MAX_ATTENDEES = 25;
+let warnedMissingCalendarSecret = false;
+
+class GoogleApiError extends Error {
+  status: number;
+  rawCode?: string;
+  constructor(status: number, message: string, rawCode?: string) {
+    super(message);
+    this.status = status;
+    this.rawCode = rawCode;
+  }
+}
+
+function extractGoogleErrorCode(rawBody: string): string | undefined {
+  if (!rawBody) return undefined;
+  try {
+    const parsed = JSON.parse(rawBody) as { error?: string | { status?: string; message?: string } };
+    if (typeof parsed.error === "string") return parsed.error;
+    if (parsed.error?.status) return parsed.error.status;
+  } catch {
+    /* ignore non-JSON body */
+  }
+  if (/invalid_grant/i.test(rawBody)) return "invalid_grant";
+  return undefined;
+}
+
+function sanitizeGoogleError(status: number, rawCode?: string): string {
+  if (rawCode === "invalid_grant" || status === 401) {
+    return "Google Calendar authorization expired. Reconnect the shared account in Settings.";
+  }
+  if (status === 403) {
+    return "Google Calendar denied access. Check calendar sharing permissions and reconnect in Settings.";
+  }
+  if (status === 404 || status === 410) {
+    return "The linked Google Calendar event could not be found.";
+  }
+  if (status === 429) {
+    return "Google Calendar rate limit reached. Please retry in a moment.";
+  }
+  if (status >= 500) {
+    return "Google Calendar is temporarily unavailable. Please retry shortly.";
+  }
+  return `Google Calendar request failed (HTTP ${status}).`;
+}
+
 function tokenSecret() {
-  const secret =
-    process.env.CALENDAR_TOKEN_SECRET ||
-    process.env.JWT_SECRET ||
-    process.env.CRON_SECRET ||
-    "";
-  if (!secret.trim()) {
+  const dedicated = process.env.CALENDAR_TOKEN_SECRET?.trim();
+  const fallback = (process.env.JWT_SECRET || process.env.CRON_SECRET || "").trim();
+  if (!dedicated && fallback && !warnedMissingCalendarSecret) {
+    warnedMissingCalendarSecret = true;
+    console.warn("[googleCalendar] CALENDAR_TOKEN_SECRET is unset; falling back to JWT_SECRET/CRON_SECRET. Configure a dedicated CALENDAR_TOKEN_SECRET when ready.");
+  }
+  const secret = dedicated || fallback;
+  if (!secret) {
     throw new Error("Calendar token encryption secret is not configured");
   }
   return crypto.createHash("sha256").update(secret, "utf8").digest();
@@ -146,14 +193,13 @@ function uniqueEmails(values: Array<string | null | undefined>) {
   return Array.from(
     new Set(
       values
-        .map((value) => String(value || "").trim())
-        .filter(Boolean)
-        .map(normalizeEmail)
+        .map((value) => normalizeEmail(String(value || "")))
+        .filter((email) => email && EMAIL_RE.test(email))
     )
-  );
+  ).slice(0, MAX_ATTENDEES);
 }
 
-function toCalendarLocalDateTime(value: string | Date, timeZone = ATS_TIMEZONE) {
+function toUtcIsoDateTime(value: string | Date) {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) {
     throw new Error("Invalid calendar datetime");
@@ -161,22 +207,42 @@ function toCalendarLocalDateTime(value: string | Date, timeZone = ATS_TIMEZONE) 
   return date.toISOString();
 }
 
-async function exchangeCodeForTokens(code: string) {
-  const body = new URLSearchParams({
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchWithRetry(url: string, init: RequestInit, retries = 2): Promise<Response> {
+  let attempt = 0;
+  while (true) {
+    const res = await fetch(url, init);
+    if ((res.status === 429 || res.status >= 500) && attempt < retries) {
+      await sleep(attempt === 0 ? 400 : 1000);
+      attempt += 1;
+      continue;
+    }
+    return res;
+  }
+}
+
+async function exchangeCodeForTokens(code: string, codeVerifier?: string | null) {
+  const params: Record<string, string> = {
     code,
     client_id: googleClientId(),
     client_secret: googleClientSecret(),
     redirect_uri: calendarRedirectUri(),
     grant_type: "authorization_code",
-  });
+  };
+  if (codeVerifier) params.code_verifier = codeVerifier;
   const res = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body,
+    body: new URLSearchParams(params),
   });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(`Failed to exchange Google auth code (${res.status}): ${text || res.statusText}`);
+    const rawCode = extractGoogleErrorCode(text);
+    console.error("Google token exchange failed", res.status, rawCode || res.statusText);
+    throw new GoogleApiError(res.status, sanitizeGoogleError(res.status, rawCode), rawCode);
   }
   return (await res.json()) as GoogleTokenResponse;
 }
@@ -188,20 +254,35 @@ async function refreshAccessToken(refreshToken: string) {
     refresh_token: refreshToken,
     grant_type: "refresh_token",
   });
-  const res = await fetch("https://oauth2.googleapis.com/token", {
+  const res = await fetchWithRetry("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body,
   });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(`Failed to refresh Google access token (${res.status}): ${text || res.statusText}`);
+    const rawCode = extractGoogleErrorCode(text);
+    console.error("Google token refresh failed", res.status, rawCode || res.statusText);
+    throw new GoogleApiError(res.status, sanitizeGoogleError(res.status, rawCode), rawCode);
   }
   return (await res.json()) as GoogleTokenResponse;
 }
 
+async function revokeGoogleTokenBestEffort(token: string | null | undefined) {
+  if (!token) return;
+  try {
+    await fetch("https://oauth2.googleapis.com/revoke", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token }),
+    });
+  } catch (err) {
+    console.warn("Google token revoke failed (non-fatal)", err);
+  }
+}
+
 async function googleApi<T>(path: string, token: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`https://www.googleapis.com${path}`, {
+  const res = await fetchWithRetry(`https://www.googleapis.com${path}`, {
     ...init,
     headers: {
       Authorization: `Bearer ${token}`,
@@ -211,7 +292,9 @@ async function googleApi<T>(path: string, token: string, init?: RequestInit): Pr
   });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(`Google API error (${res.status}): ${text || res.statusText}`);
+    const rawCode = extractGoogleErrorCode(text);
+    console.error("Google Calendar API error", res.status, path.split("?")[0], rawCode || res.statusText);
+    throw new GoogleApiError(res.status, sanitizeGoogleError(res.status, rawCode), rawCode);
   }
   if (res.status === 204) return null as T;
   return (await res.json()) as T;
@@ -225,7 +308,7 @@ async function fetchGoogleProfile(accessToken: string) {
   );
 }
 
-export function buildGoogleConnectUrl(state: string) {
+export function buildGoogleConnectUrl(state: string, codeChallenge?: string) {
   const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
   url.searchParams.set("client_id", googleClientId());
   url.searchParams.set("redirect_uri", calendarRedirectUri());
@@ -233,8 +316,11 @@ export function buildGoogleConnectUrl(state: string) {
   url.searchParams.set("scope", GOOGLE_AUTH_SCOPE);
   url.searchParams.set("access_type", "offline");
   url.searchParams.set("prompt", "consent");
-  url.searchParams.set("include_granted_scopes", "true");
   url.searchParams.set("state", state);
+  if (codeChallenge) {
+    url.searchParams.set("code_challenge", codeChallenge);
+    url.searchParams.set("code_challenge_method", "S256");
+  }
   return url.toString();
 }
 
@@ -367,6 +453,12 @@ export async function upsertSharedGoogleConnection(input: {
 }
 
 export async function disconnectSharedGoogleConnection() {
+  const existing = await loadSharedGoogleRow();
+  if (existing) {
+    const refreshToken = decryptToken(existing.refresh_token_enc);
+    const accessToken = decryptToken(existing.access_token_enc);
+    await revokeGoogleTokenBestEffort(refreshToken || accessToken);
+  }
   await query(
     `
     DELETE FROM user_calendar_connections
@@ -433,7 +525,6 @@ type SyncInterviewMeetingInput = {
   title: string;
   candidateName: string;
   candidateEmail: string | null;
-  organizerHint?: string | null;
   interviewDatetime: string | null;
   internalAttendeeEmails: string[];
   existingEventId?: string | null;
@@ -513,11 +604,18 @@ export async function syncInterviewMeeting(input: SyncInterviewMeetingInput): Pr
 
     if (input.action === "cancel") {
       if (input.existingEventId) {
-        await googleApi<null>(
-          `/calendar/v3/calendars/${calendarId}/events/${encodeURIComponent(input.existingEventId)}?sendUpdates=all`,
-          accessToken,
-          { method: "DELETE" }
-        );
+        try {
+          await googleApi<null>(
+            `/calendar/v3/calendars/${calendarId}/events/${encodeURIComponent(input.existingEventId)}?sendUpdates=all`,
+            accessToken,
+            { method: "DELETE" }
+          );
+        } catch (delErr) {
+          // 404/410 means the event was already deleted externally — treat as cancelled.
+          if (!(delErr instanceof GoogleApiError && (delErr.status === 404 || delErr.status === 410))) {
+            throw delErr;
+          }
+        }
       }
       return {
         status: "calendar_event_cancelled",
@@ -569,44 +667,77 @@ export async function syncInterviewMeeting(input: SyncInterviewMeetingInput): Pr
     const payload = {
       summary: summaryText,
       description: descriptionLines.join("\n"),
-      start: { dateTime: toCalendarLocalDateTime(start), timeZone: ATS_TIMEZONE },
-      end: { dateTime: toCalendarLocalDateTime(end), timeZone: ATS_TIMEZONE },
+      start: { dateTime: toUtcIsoDateTime(start), timeZone: ATS_TIMEZONE },
+      end: { dateTime: toUtcIsoDateTime(end), timeZone: ATS_TIMEZONE },
       transparency: input.isWindowEvent ? "transparent" : "opaque",
       attendees: attendeePayload.length > 0 ? attendeePayload.map((email) => ({ email })) : undefined,
-      conferenceData: input.skipConferencing || input.existingEventId
-        ? undefined
-        : {
-            createRequest: {
-              requestId: crypto.randomUUID(),
-              conferenceSolutionKey: { type: "hangoutsMeet" },
+      conferenceData:
+        input.skipConferencing || (input.existingEventId && input.existingMeetLink)
+          ? undefined
+          : {
+              createRequest: {
+                requestId: crypto.randomUUID(),
+                conferenceSolutionKey: { type: "hangoutsMeet" },
+              },
             },
-          },
     };
 
-    const method = input.existingEventId ? "PATCH" : "POST";
-    const path = input.existingEventId
-      ? `/calendar/v3/calendars/${calendarId}/events/${encodeURIComponent(input.existingEventId)}?conferenceDataVersion=1&sendUpdates=${sendUpdates}`
-      : `/calendar/v3/calendars/${calendarId}/events?conferenceDataVersion=1&sendUpdates=${sendUpdates}`;
-
-    const event = await googleApi<{
+    const createEventPath = `/calendar/v3/calendars/${calendarId}/events?conferenceDataVersion=1&sendUpdates=${sendUpdates}`;
+    type GoogleEventResp = {
       id?: string;
       hangoutLink?: string;
       conferenceData?: {
         entryPoints?: Array<{ entryPointType?: string; uri?: string }>;
       };
-    }>(path, accessToken, {
-      method,
-      body: JSON.stringify(payload),
-    });
+    };
+
+    let event: GoogleEventResp;
+    let wasCreated = !input.existingEventId;
+    if (input.existingEventId) {
+      try {
+        event = await googleApi<GoogleEventResp>(
+          `/calendar/v3/calendars/${calendarId}/events/${encodeURIComponent(input.existingEventId)}?conferenceDataVersion=1&sendUpdates=${sendUpdates}`,
+          accessToken,
+          { method: "PATCH", body: JSON.stringify(payload) },
+        );
+      } catch (patchErr) {
+        // If externally deleted or calendar account switched (404/410), recreate cleanly.
+        if (patchErr instanceof GoogleApiError && (patchErr.status === 404 || patchErr.status === 410)) {
+          const createPayload = {
+            ...payload,
+            conferenceData: input.skipConferencing
+              ? undefined
+              : {
+                  createRequest: {
+                    requestId: crypto.randomUUID(),
+                    conferenceSolutionKey: { type: "hangoutsMeet" },
+                  },
+                },
+          };
+          event = await googleApi<GoogleEventResp>(createEventPath, accessToken, {
+            method: "POST",
+            body: JSON.stringify(createPayload),
+          });
+          wasCreated = true;
+        } else {
+          throw patchErr;
+        }
+      }
+    } else {
+      event = await googleApi<GoogleEventResp>(createEventPath, accessToken, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    }
 
     const meetLink =
       event.hangoutLink ||
       event.conferenceData?.entryPoints?.find((entry) => entry.entryPointType === "video")?.uri ||
-      input.existingMeetLink ||
+      (wasCreated ? null : input.existingMeetLink) ||
       null;
 
     return {
-      status: input.existingEventId ? "invite_sent" : "meet_created",
+      status: wasCreated ? "meet_created" : "invite_sent",
       source: "google_calendar",
       meet_link: meetLink,
       external_calendar_event_id: event.id ?? input.existingEventId ?? null,
@@ -616,7 +747,10 @@ export async function syncInterviewMeeting(input: SyncInterviewMeetingInput): Pr
       attendee_emails: attendees,
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Failed to sync Google Calendar event";
+    const message =
+      error instanceof GoogleApiError
+        ? error.message
+        : "Failed to sync Google Calendar event. Verify the calendar connection in Settings.";
     if (connection.id) {
       await query(
         `
@@ -624,7 +758,7 @@ export async function syncInterviewMeeting(input: SyncInterviewMeetingInput): Pr
         SET sync_error = $2, updated_at = NOW()
         WHERE id = $1
         `,
-        [connection.id, message.slice(0, 4000)]
+        [connection.id, message.slice(0, 500)]
       );
     }
     return {
@@ -650,10 +784,13 @@ export async function testSharedGoogleCalendarConnection() {
   try {
     const accessToken = await ensureUsableGoogleAccessToken(connection);
     const calendarId = encodeURIComponent(connection.calendar_id || process.env.GOOGLE_CALENDAR_ID || "primary");
-    await googleApi(`/calendar/v3/calendars/${calendarId}`, accessToken, { method: "GET" });
+    await googleApi(`/calendar/v3/calendars/${calendarId}/events?maxResults=1&singleEvents=true`, accessToken, { method: "GET" });
+    await query(`UPDATE user_calendar_connections SET sync_error = NULL, updated_at = NOW() WHERE id = $1`, [connection.id]).catch(() => {});
     return { ok: true, configured: true, connected: true, token_refresh_ready: true, calendar_access_ready: true, account_email: connection.account_email || null, calendar_id: connection.calendar_id || process.env.GOOGLE_CALENDAR_ID || "primary", error: null };
   } catch (error) {
-    return { ok: false, configured: true, connected: true, token_refresh_ready: false, calendar_access_ready: false, account_email: connection.account_email || null, calendar_id: connection.calendar_id || null, error: error instanceof Error ? error.message : "Google Calendar health test failed." };
+    const safeError = error instanceof GoogleApiError ? error.message : "Google Calendar health test failed.";
+    await query(`UPDATE user_calendar_connections SET sync_error = $2, updated_at = NOW() WHERE id = $1`, [connection.id, safeError.slice(0, 500)]).catch(() => {});
+    return { ok: false, configured: true, connected: true, token_refresh_ready: false, calendar_access_ready: false, account_email: connection.account_email || null, calendar_id: connection.calendar_id || null, error: safeError };
   }
 }
 
@@ -695,11 +832,17 @@ export async function syncTeamCalendarMeeting(input: SyncTeamCalendarMeetingInpu
 
     if (input.action === "cancel") {
       if (input.existingEventId) {
-        await googleApi<null>(
-          `/calendar/v3/calendars/${calendarId}/events/${encodeURIComponent(input.existingEventId)}?sendUpdates=all`,
-          accessToken,
-          { method: "DELETE" }
-        );
+        try {
+          await googleApi<null>(
+            `/calendar/v3/calendars/${calendarId}/events/${encodeURIComponent(input.existingEventId)}?sendUpdates=all`,
+            accessToken,
+            { method: "DELETE" }
+          );
+        } catch (delErr) {
+          if (!(delErr instanceof GoogleApiError && (delErr.status === 404 || delErr.status === 410))) {
+            throw delErr;
+          }
+        }
       }
       return {
         status: "cancelled",
@@ -716,8 +859,8 @@ export async function syncTeamCalendarMeeting(input: SyncTeamCalendarMeetingInpu
     const payload = {
       summary: String(input.title || "Internal meeting").trim(),
       description: String(input.description || "").trim(),
-      start: { dateTime: toCalendarLocalDateTime(input.startAt), timeZone: ATS_TIMEZONE },
-      end: { dateTime: toCalendarLocalDateTime(input.endAt), timeZone: ATS_TIMEZONE },
+      start: { dateTime: toUtcIsoDateTime(input.startAt), timeZone: ATS_TIMEZONE },
+      end: { dateTime: toUtcIsoDateTime(input.endAt), timeZone: ATS_TIMEZONE },
       attendees: attendees.length > 0 ? attendees.map((email) => ({ email })) : undefined,
       recurrence: buildRecurrenceRule(input.recurrence || "none", input.recurrenceUntil),
       conferenceData: input.existingEventId
@@ -761,7 +904,10 @@ export async function syncTeamCalendarMeeting(input: SyncTeamCalendarMeetingInpu
       attendee_emails: attendees,
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Failed to sync Google Calendar event";
+    const message =
+      error instanceof GoogleApiError
+        ? error.message
+        : "Failed to sync Google Calendar event. Verify the calendar connection in Settings.";
     if (connection.id) {
       await query(
         `
@@ -769,7 +915,7 @@ export async function syncTeamCalendarMeeting(input: SyncTeamCalendarMeetingInpu
         SET sync_error = $2, updated_at = NOW()
         WHERE id = $1
         `,
-        [connection.id, message.slice(0, 4000)]
+        [connection.id, message.slice(0, 500)]
       );
     }
     return {
@@ -785,11 +931,11 @@ export async function syncTeamCalendarMeeting(input: SyncTeamCalendarMeetingInpu
   }
 }
 
-export async function completeGoogleOAuth(input: { code: string; userId: number }) {
+export async function completeGoogleOAuth(input: { code: string; userId: number; codeVerifier?: string | null }) {
   if (!googleConfigured()) {
     throw new Error("GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET are not configured");
   }
-  const tokenData = await exchangeCodeForTokens(input.code);
+  const tokenData = await exchangeCodeForTokens(input.code, input.codeVerifier);
   if (!tokenData.access_token) {
     throw new Error("Google OAuth did not return an access token");
   }
