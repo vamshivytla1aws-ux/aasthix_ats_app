@@ -61,7 +61,8 @@ export default function CareersHubCard() {
               <h2 className="text-sm font-semibold text-slate-900">Public careers portal</h2>
               <p className="mt-1 max-w-xl text-xs text-slate-600">
                 Share a branded hiring page with candidates. Set <code className="rounded bg-slate-100 px-1">CAREERS_PUBLISHER_USER_ID</code>{" "}
-                in server env to your user id, run migration <code className="rounded bg-slate-100 px-1">0037</code>, then open{" "}
+                in server env to your user id, run migrations <code className="rounded bg-slate-100 px-1">0037</code> /{" "}
+                <code className="rounded bg-slate-100 px-1">0139</code>, then open{" "}
                 <span className="font-medium">/careers</span> (public, no login).
               </p>
             </div>

@@ -217,6 +217,20 @@ export default function CareersPortal() {
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [applyJob, isApplyDirty, submitting]);
 
+  useEffect(() => {
+    if (!jdJob && !applyJob) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (applyJob) {
+        closeApply();
+      } else if (jdJob) {
+        setJdJob(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [applyJob, closeApply, jdJob]);
+
   async function onApplySubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!applyJob) return;
@@ -331,7 +345,7 @@ export default function CareersPortal() {
             </div>
 
             {loadError && (
-              <div className="mt-8 rounded-2xl border border-[#ef4444]/40 bg-[#ef4444]/10 px-5 py-4 text-sm text-red-200">
+              <div role="alert" className="mt-8 rounded-2xl border border-[#ef4444]/40 bg-[#ef4444]/10 px-5 py-4 text-sm text-red-200">
                 {loadError}
               </div>
             )}
@@ -609,6 +623,7 @@ export default function CareersPortal() {
                 </div>
                 <button
                   type="button"
+                  aria-label="Close job description"
                   onClick={() => setJdJob(null)}
                   className="rounded-lg p-2 text-[#a1a1aa] transition hover:bg-white/10 hover:text-[#fafafa]"
                 >
@@ -635,24 +650,33 @@ export default function CareersPortal() {
                   </p>
                 </div>
               </div>
-              <div className="flex flex-wrap justify-end gap-2.5 border-t border-[#27272a] bg-[#09090b] px-6 py-4">
-                <button
-                  type="button"
-                  onClick={() => setJdJob(null)}
-                  className="h-10 rounded-full border border-[#27272a] px-5 text-sm font-medium text-[#fafafa] transition hover:border-white/20 hover:bg-white/5"
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[#27272a] bg-[#09090b] px-6 py-4">
+                <a
+                  href={`/careers/job/${jdJob.id}`}
+                  className="inline-flex h-10 items-center gap-1.5 text-xs font-semibold text-[#60a5fa] hover:text-[#93c5fd]"
                 >
-                  Close
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setJdJob(null);
-                    openApply(jdJob);
-                  }}
-                  className="inline-flex h-10 items-center gap-2 rounded-full bg-[#2563eb] px-6 text-sm font-semibold text-white transition hover:bg-[#1d4ed8] hover:shadow-[0_0_20px_rgba(37,99,235,0.3)]"
-                >
-                  Apply now
-                </button>
+                  Open shareable link
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+                <div className="flex flex-wrap gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setJdJob(null)}
+                    className="h-10 rounded-full border border-[#27272a] px-5 text-sm font-medium text-[#fafafa] transition hover:border-white/20 hover:bg-white/5"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setJdJob(null);
+                      openApply(jdJob);
+                    }}
+                    className="inline-flex h-10 items-center gap-2 rounded-full bg-[#2563eb] px-6 text-sm font-semibold text-white transition hover:bg-[#1d4ed8] hover:shadow-[0_0_20px_rgba(37,99,235,0.3)]"
+                  >
+                    Apply now
+                  </button>
+                </div>
               </div>
             </motion.div>
           </motion.div>
@@ -677,6 +701,7 @@ export default function CareersPortal() {
             <motion.div
               role="dialog"
               aria-modal="true"
+              aria-labelledby={`${baseId}-apply-title`}
               initial={{ opacity: 0, y: 48 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 32 }}
@@ -685,11 +710,12 @@ export default function CareersPortal() {
             >
               <div className="flex items-center justify-between border-b border-[#27272a] bg-[#09090b] px-6 py-4">
                 <div>
-                  <h3 className="font-display text-lg font-bold text-[#fafafa]">Apply</h3>
-                  <p className="text-xs text-[#a1a1aa]">All fields marked * are required</p>
+                  <h3 id={`${baseId}-apply-title`} className="font-display text-lg font-bold text-[#fafafa]">Apply</h3>
+                  <p className="text-xs text-[#a1a1aa]">Fields marked * are required</p>
                 </div>
                 <button
                   type="button"
+                  aria-label="Close apply dialog"
                   disabled={submitting}
                   onClick={closeApply}
                   className="rounded-lg p-2 text-[#a1a1aa] transition hover:bg-white/10 hover:text-[#fafafa] disabled:opacity-40"
@@ -706,7 +732,7 @@ export default function CareersPortal() {
                 </div>
 
                 {formError && (
-                  <div className="mb-4 rounded-xl border border-[#ef4444]/40 bg-[#ef4444]/10 px-3.5 py-2.5 text-sm text-red-200">
+                  <div role="alert" className="mb-4 rounded-xl border border-[#ef4444]/40 bg-[#ef4444]/10 px-3.5 py-2.5 text-sm text-red-200">
                     {formError}
                   </div>
                 )}

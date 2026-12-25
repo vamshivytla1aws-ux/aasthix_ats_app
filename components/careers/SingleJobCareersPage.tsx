@@ -166,7 +166,6 @@ export default function SingleJobCareersPage({ job }: { job: PublicCareersJob })
         setSubmitting(false);
         return;
       }
-      await track("submit_success", { page: "single_job_share" });
       const title = encodeURIComponent(String(data.job_title || job.title || ""));
       window.location.href = `/careers/success?title=${title}`;
     } catch {
@@ -236,12 +235,15 @@ export default function SingleJobCareersPage({ job }: { job: PublicCareersJob })
               <h2 className="font-display text-xl font-bold text-[#fafafa]">Apply for this role</h2>
               <p className="mt-1 text-sm text-[#a1a1aa]">Your application goes directly to our recruiting team.</p>
               <p className="mt-2 text-xs text-[#71717a]">
-                All fields are required<span className="text-[#ef4444]"> *</span>
+                Fields marked<span className="text-[#ef4444]"> *</span> are required
               </p>
             </div>
 
-            <form className="mt-6 space-y-4" onSubmit={onApplySubmit}>
-              <input type="hidden" name="company_site" tabIndex={-1} autoComplete="off" className="hidden" />
+            <form className="relative mt-6 space-y-4" onSubmit={onApplySubmit}>
+              <div className="absolute -left-[9999px] h-0 w-0 overflow-hidden opacity-0" aria-hidden>
+                <label htmlFor="single-job-hp">Company website</label>
+                <input id="single-job-hp" name="company_site" type="text" tabIndex={-1} autoComplete="off" />
+              </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <label className="block space-y-1.5 text-sm">
                   <FieldLabel>Full name</FieldLabel>
@@ -333,9 +335,10 @@ export default function SingleJobCareersPage({ job }: { job: PublicCareersJob })
 
               <div className="grid gap-4 sm:grid-cols-2">
                 <label className="block space-y-1.5 text-sm">
-                  <FieldLabel>Current salary</FieldLabel>
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-[#a1a1aa]">
+                    Current salary (optional)
+                  </span>
                   <input
-                    required
                     name="current_salary"
                     inputMode="decimal"
                     placeholder="e.g. 1200000"
@@ -345,9 +348,10 @@ export default function SingleJobCareersPage({ job }: { job: PublicCareersJob })
                   />
                 </label>
                 <label className="block space-y-1.5 text-sm">
-                  <FieldLabel>Expected salary</FieldLabel>
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-[#a1a1aa]">
+                    Expected salary (optional)
+                  </span>
                   <input
-                    required
                     name="expected_salary"
                     inputMode="decimal"
                     placeholder="e.g. 1500000"
@@ -376,7 +380,7 @@ export default function SingleJobCareersPage({ job }: { job: PublicCareersJob })
               </label>
 
               {formError ? (
-                <div className="rounded-2xl border border-[#ef4444]/40 bg-[#ef4444]/10 px-4 py-3 text-sm text-red-200">
+                <div role="alert" className="rounded-2xl border border-[#ef4444]/40 bg-[#ef4444]/10 px-4 py-3 text-sm text-red-200">
                   {formError}
                 </div>
               ) : null}
