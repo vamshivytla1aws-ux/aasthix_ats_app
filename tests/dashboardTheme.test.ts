@@ -66,12 +66,21 @@ describe("Dashboard Dark Mode", () => {
     expect(css).toContain(":not(.careers-theme *");
     expect(css).toContain("[data-chat-theme]");
     expect(css).toContain("color-scheme: light !important;");
-    expect(css).toContain(".odd\\:bg-\\[\\#f5f7f6\\]\\/40:nth-child(odd)");
-    expect(css).toContain(".hover\\:bg-slate-50\\/80:hover");
-    expect(css).toContain(".hover\\:bg-teal-50\\/40:hover");
-    expect(css).toContain(".hover\\:bg-\\[\\#f5f7f6\\]:hover");
-    expect(css).toContain(".focus\\:bg-white:focus");
+    // Pseudo-classes MUST stay outside :where() so specificity (0,2,1)/(0,3,1) beats Tailwind's (0,2,0)/(0,3,0)
+    expect(css).toContain("):nth-child(odd)");
+    expect(css).toContain("):hover");
+    expect(css).toContain("):focus");
+    expect(css).toContain("):disabled");
+    expect(css).toContain("html.dark .group:hover :where(");
+    expect(css).toContain(".odd\\:bg-\\[\\#f5f7f6\\]\\/40");
+    expect(css).toContain(".hover\\:bg-slate-50\\/80");
+    expect(css).toContain(".hover\\:bg-teal-50\\/40");
+    expect(css).toContain(".hover\\:bg-\\[\\#f5f7f6\\]");
+    expect(css).toContain(".focus\\:bg-white");
     expect(css).toContain(".group-hover\\:bg-slate-50\\/80");
     expect(css).toContain(".bg-teal-50\\/40");
+    expect(css).not.toContain(".odd\\:bg-\\[\\#f5f7f6\\]\\/40:nth-child(odd)");
+    expect(css).not.toContain(".hover\\:bg-slate-50\\/80:hover");
+    expect(css).not.toContain(".hover\\:bg-teal-50\\/40:hover");
   });
 });
