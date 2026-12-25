@@ -43,7 +43,10 @@ export type AuditAction =
   | "chat.external_invite.created"
   | "chat.external_invite.revoked"
   | "chat.members.added"
-  | "chat.member.removed";
+  | "chat.member.removed"
+  | "team_calendar.event_created"
+  | "team_calendar.event_updated"
+  | "team_calendar.event_cancelled";
 
 export async function writeAuditLog(params: {
   actorUserId: number | null;
