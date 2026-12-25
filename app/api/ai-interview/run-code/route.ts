@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requireCandidateInterview } from "@/lib/aiInterviews/access";
+import { checkAiInterviewRateLimit } from "@/lib/aiInterviews/security";
 import { parsePositiveInt } from "@/lib/security";
 
 export const runtime = "nodejs";
@@ -21,12 +22,17 @@ const languageVersions: Record<string, { language: string; version: string }> = 
   sql: { language: "sqlite3", version: "3.36.0" },
 };
 
-type TestCase = { input?: string; expectedOutput?: string };
+type TestCase = { input?: string; expectedOutput?: string; is_hidden?: boolean; isHidden?: boolean; hidden?: boolean };
 
 export async function POST(request: Request) {
   const interview = await requireCandidateInterview();
   if (!interview) {
     return NextResponse.json({ error: "Invalid interview session" }, { status: 401 });
+  }
+  const limited = checkAiInterviewRateLimit(request, "run-code", interview.id, 15, 60_000);
+  if (limited) return limited;
+  if (interview.status !== "IN_PROGRESS") {
+    return NextResponse.json({ error: "Interview is not in progress" }, { status: 409 });
   }
 
   const body = await request.json().catch(() => null) as { code?: unknown; questionId?: unknown } | null;
@@ -107,23 +113,26 @@ export async function POST(request: Request) {
         passed = exitCode === 0 && !compileError;
       }
 
+      const isHidden = Boolean(tc.is_hidden || tc.isHidden || tc.hidden);
       results.push({
-        input: tc.input || "",
-        expectedOutput: tc.expectedOutput || "",
+        hidden: isHidden,
+        input: isHidden ? undefined : (tc.input || ""),
+        expectedOutput: isHidden ? undefined : (tc.expectedOutput || ""),
         passed,
-        compileError,
-        runOutput,
-        runStdout,
-        runStderr,
+        compileError: isHidden ? (compileError ? "Compilation error" : "") : compileError,
+        runOutput: isHidden ? undefined : runOutput,
+        runStdout: isHidden ? undefined : runStdout,
+        runStderr: isHidden ? undefined : runStderr,
         exitCode,
       });
     }
 
     return NextResponse.json({ results });
   } catch (error) {
+    console.error("[ai-interview/run-code] failed", error);
     const timedOut = error instanceof Error && error.name === "AbortError";
     return NextResponse.json(
-      { error: timedOut ? "Code execution timed out." : (error instanceof Error ? error.message : "Code execution failed") },
+      { error: timedOut ? "Code execution timed out." : "Code execution failed" },
       { status: timedOut ? 504 : 500 }
     );
   }

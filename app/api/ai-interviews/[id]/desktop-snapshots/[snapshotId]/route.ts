@@ -5,6 +5,7 @@ import { requirePermission } from "@/lib/rbac";
 import { canAccessAiInterview } from "@/lib/aiInterviews/access";
 import { getSnapshotStat } from "@/lib/aiInterviews/storage";
 import { parsePositiveInt } from "@/lib/security";
+import { writeAuditLog } from "@/lib/auditLog";
 
 export const runtime = "nodejs";
 
@@ -21,7 +22,7 @@ export async function GET(
   const auth = await requirePermission("ai_interviews.review");
   if (!auth.ok)
     return NextResponse.json({ error: auth.error }, { status: auth.status });
-  if (!(await canAccessAiInterview(auth.access, interviewId)))
+  if (!(await canAccessAiInterview(auth.access, interviewId, "view")))
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const result = await query(
@@ -36,12 +37,19 @@ export async function GET(
   try {
     const { path, stat } = await getSnapshotStat(snapshot_path);
     const file = await fs.readFile(path);
+    const safeMime = String(snapshot_mime_type || "") === "image/jpeg" ? "image/jpeg" : "application/octet-stream";
+    await writeAuditLog({
+      actorUserId: auth.access.user_id,
+      action: "ai_interview.desktop_snapshot_viewed",
+      metadata: { interview_id: interviewId, snapshot_id: parsedSnapshotId },
+    }).catch(() => undefined);
     return new NextResponse(file, {
       headers: {
-        "Content-Type": String(snapshot_mime_type),
+        "Content-Type": safeMime,
         "Content-Length": stat.size.toString(),
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
+        ...(safeMime !== "image/jpeg" ? { "Content-Disposition": `attachment; filename="desktop-${parsedSnapshotId}.bin"` } : {}),
       },
     });
   } catch (error) {

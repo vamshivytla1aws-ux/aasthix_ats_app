@@ -3,6 +3,9 @@ import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { canAccessAiInterview } from "@/lib/aiInterviews/access";
 import { getRecordingStat } from "@/lib/aiInterviews/storage";
+import { noStoreJson } from "@/lib/aiInterviews/security";
+import { parsePositiveInt } from "@/lib/security";
+import { writeAuditLog } from "@/lib/auditLog";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,11 +14,13 @@ export async function GET(
   _request: Request,
   context: { params: Promise<{ id: string }> },
 ) {
-  const id = Number((await context.params).id);
+  const id = parsePositiveInt((await context.params).id);
+  if (!id)
+    return NextResponse.json({ error: "Invalid identifier" }, { status: 400 });
   const auth = await requirePermission("ai_interviews.review");
   if (!auth.ok)
     return NextResponse.json({ error: auth.error }, { status: auth.status });
-  if (!(await canAccessAiInterview(auth.access, id)))
+  if (!(await canAccessAiInterview(auth.access, id, "view")))
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   const [interview, answers, evaluation, events, desktopSnapshots] = await Promise.all([
     query(
@@ -74,7 +79,12 @@ export async function GET(
   const { secure_token_hash: _tokenHash, recording_path: _recPath, ...safeInterviewRow } = interviewRow;
   void _tokenHash;
   void _recPath;
-  return NextResponse.json({
+  await writeAuditLog({
+    actorUserId: auth.access.user_id,
+    action: "ai_interview.report_viewed",
+    metadata: { interview_id: id },
+  }).catch(() => undefined);
+  return noStoreJson({
     interview: safeInterviewRow,
     answers: answers.rows,
     evaluation: evaluation.rows[0] || null,

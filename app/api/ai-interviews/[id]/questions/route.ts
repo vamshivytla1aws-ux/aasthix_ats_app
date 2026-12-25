@@ -10,6 +10,8 @@ import {
   type AdaptiveConfig,
 } from "@/lib/aiInterviews/adaptive";
 import { resolveAiInterviewResumeContext } from "@/lib/aiInterviews/resumeContext";
+import { parsePositiveInt } from "@/lib/security";
+import { writeAuditLog } from "@/lib/auditLog";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -26,7 +28,9 @@ export async function POST(
   _request: Request,
   context: { params: Promise<{ id: string }> },
 ) {
-  const id = Number((await context.params).id);
+  const id = parsePositiveInt((await context.params).id);
+  if (!id)
+    return NextResponse.json({ error: "Invalid identifier" }, { status: 400 });
   const auth = await authorize(id);
   if (!auth.ok)
     return NextResponse.json({ error: auth.error }, { status: auth.status });
@@ -50,15 +54,10 @@ export async function POST(
     );
   const row = source.rows[0];
   const resumeContext = await resolveAiInterviewResumeContext(row);
-  if (
+  const shouldSyncResumeText =
     resumeContext.source === "UPLOADED_RESUME" &&
-    resumeContext.text !== String(row.resume_text || "").trim()
-  ) {
-    await query(
-      `UPDATE candidates SET resume_text=$2,updated_at=NOW() WHERE id=$1`,
-      [row.candidate_id, resumeContext.text],
-    );
-  }
+    resumeContext.text !== String(row.resume_text || "").trim() &&
+    auth.access.permissions["candidates.update"] === true;
   const adaptive =
     row.interview_mode === "ADAPTIVE"
       ? await buildAdaptiveInterviewPlan({
@@ -91,6 +90,12 @@ export async function POST(
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    if (shouldSyncResumeText) {
+      await client.query(
+        `UPDATE candidates SET resume_text=$2,updated_at=NOW() WHERE id=$1`,
+        [row.candidate_id, resumeContext.text],
+      );
+    }
     await client.query(
       `DELETE FROM ai_interview_questions WHERE interview_id=$1`,
       [id],
@@ -130,12 +135,23 @@ export async function POST(
         adaptive?.context.sourceQuality || null,
       ],
     );
+    await client.query(
+      `INSERT INTO ai_interview_audit_events (interview_id,actor_user_id,event_type,metadata_json) VALUES ($1,$2,'QUESTIONS_REGENERATED',$3::jsonb)`,
+      [id, auth.access.user_id, JSON.stringify({ count: generated.questions.length, mode: generated.mode, model: generated.model, synced_resume_text: shouldSyncResumeText })],
+    );
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;
   } finally {
     client.release();
+  }
+  if (shouldSyncResumeText) {
+    await writeAuditLog({
+      actorUserId: auth.access.user_id,
+      action: "candidate.resume_text_synced",
+      metadata: { candidate_id: row.candidate_id, interview_id: id },
+    }).catch(() => undefined);
   }
   return NextResponse.json({
     questions: generated.questions,
@@ -147,7 +163,9 @@ export async function PUT(
   request: Request,
   context: { params: Promise<{ id: string }> },
 ) {
-  const id = Number((await context.params).id);
+  const id = parsePositiveInt((await context.params).id);
+  if (!id)
+    return NextResponse.json({ error: "Invalid identifier" }, { status: 400 });
   const auth = await authorize(id);
   if (!auth.ok)
     return NextResponse.json({ error: auth.error }, { status: auth.status });
@@ -237,6 +255,10 @@ export async function PUT(
         `UPDATE ai_interviews SET question_count=$2,updated_at=NOW() WHERE id=$1`,
         [id, questions.length],
       );
+    await client.query(
+      `INSERT INTO ai_interview_audit_events (interview_id,actor_user_id,event_type,metadata_json) VALUES ($1,$2,'QUESTIONS_UPDATED',$3::jsonb)`,
+      [id, auth.access.user_id, JSON.stringify({ count: questions.length })],
+    );
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");

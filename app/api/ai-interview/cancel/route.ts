@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { pool } from "@/lib/db";
 import { requireCandidateInterview } from "@/lib/aiInterviews/access";
+import { checkAiInterviewRateLimit } from "@/lib/aiInterviews/security";
 
 export const runtime = "nodejs";
 
@@ -9,6 +10,8 @@ export async function POST(request: Request) {
   if (!interview) {
     return NextResponse.json({ error: "Interview session is invalid" }, { status: 401 });
   }
+  const limited = checkAiInterviewRateLimit(request, "cancel", interview.id, 10, 60_000);
+  if (limited) return limited;
 
   const body = await request.json().catch(() => ({}));
   const reason = String(body?.reason || "USER_EXIT").substring(0, 50);
@@ -34,8 +37,8 @@ export async function POST(request: Request) {
     }
 
     await client.query(
-      `INSERT INTO ai_interview_events (interview_id, event_type, severity, occurred_at, metadata)
-       VALUES ($1, 'INTERVIEW_CANCELLED', 'WARNING', NOW(), $2) ON CONFLICT DO NOTHING`,
+      `INSERT INTO ai_interview_events (interview_id, event_type, severity, occurred_at, metadata_json)
+       VALUES ($1, 'INTERVIEW_CANCELLED', 'WARNING', NOW(), $2::jsonb) ON CONFLICT DO NOTHING`,
       [interview.id, JSON.stringify({ reason })]
     );
 

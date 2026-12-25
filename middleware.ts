@@ -46,7 +46,8 @@ export async function middleware(req: NextRequest) {
     PUBLIC_PATHS.has(pathname) ||
     pathname.startsWith("/careers") ||
     pathname.startsWith("/training") ||
-    pathname.startsWith("/ai-interview") ||
+    pathname === "/ai-interview" ||
+    pathname.startsWith("/ai-interview/") ||
     pathname.startsWith("/chat/external/") ||
     pathname.startsWith("/client-portal/") ||
     pathname.startsWith("/schedule/") ||

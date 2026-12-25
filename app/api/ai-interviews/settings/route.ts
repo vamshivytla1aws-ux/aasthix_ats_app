@@ -6,6 +6,7 @@ import {
   getAiInterviewSettings,
   updateAiInterviewSettings,
 } from "@/lib/aiInterviews/settings";
+import { noStoreJson } from "@/lib/aiInterviews/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,7 +16,7 @@ export async function GET() {
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
   try {
     const settings = await getAiInterviewSettings();
-    return NextResponse.json({ settings });
+    return noStoreJson({ settings });
   } catch (error) {
     console.error("GET /api/ai-interviews/settings", error);
     return NextResponse.json({ error: "Failed to load AI interview settings." }, { status: 500 });

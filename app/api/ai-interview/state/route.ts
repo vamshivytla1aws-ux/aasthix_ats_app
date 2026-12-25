@@ -1,7 +1,7 @@
-import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requireCandidateInterview } from "@/lib/aiInterviews/access";
 import { aiInterviewConfig } from "@/lib/aiInterviews/config";
+import { noStoreJson } from "@/lib/aiInterviews/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   const interview = await requireCandidateInterview();
   if (!interview)
-    return NextResponse.json(
+    return noStoreJson(
       { error: "Interview session is invalid" },
       { status: 401 },
     );
@@ -27,7 +27,15 @@ export async function GET() {
       [interview.id],
     ),
   ]);
-  return NextResponse.json({
+  const sanitizedQuestions = questions.rows.map((q) => {
+    const rawCases = Array.isArray(q.test_cases_json) ? q.test_cases_json : [];
+    const safeCases = rawCases.map((tc: Record<string, unknown>) => {
+      const hidden = Boolean(tc?.is_hidden || tc?.isHidden || tc?.hidden);
+      return hidden ? { hidden: true } : tc;
+    });
+    return { ...q, test_cases_json: safeCases };
+  });
+  return noStoreJson({
     interview: {
       id: interview.id,
       title: interview.title,
@@ -50,7 +58,7 @@ export async function GET() {
       answer_audio_enabled: aiInterviewConfig.transcriptionMode !== "off",
       interview_mode: interview.interview_mode || "FIXED",
     },
-    questions: questions.rows,
+    questions: sanitizedQuestions,
     consented: consent.rowCount > 0,
     answers: answers.rows,
   });

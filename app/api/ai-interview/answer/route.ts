@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { pool, query } from "@/lib/db";
 import { requireCandidateInterview } from "@/lib/aiInterviews/access";
+import { checkAiInterviewRateLimit } from "@/lib/aiInterviews/security";
+import { parsePositiveInt } from "@/lib/security";
 import {
   analyseAndGenerateNext,
   toStoredQuestion,
@@ -42,13 +44,17 @@ export async function POST(request: Request) {
       { error: "Interview session is invalid" },
       { status: 401 },
     );
+  const limited = checkAiInterviewRateLimit(request, "answer", interview.id, 30, 60_000);
+  if (limited) return limited;
   if (interview.status !== "IN_PROGRESS")
     return NextResponse.json(
       { error: "Interview is not in progress" },
       { status: 409 },
     );
-  const body = await request.json();
-  const questionId = Number(body?.question_id);
+  const body = await request.json().catch(() => null);
+  const questionId = parsePositiveInt(body?.question_id);
+  if (!questionId)
+    return NextResponse.json({ error: "Invalid question" }, { status: 400 });
   const valid = await query(
     `SELECT * FROM ai_interview_questions WHERE id=$1 AND interview_id=$2`,
     [questionId, interview.id],
@@ -63,7 +69,7 @@ export async function POST(request: Request) {
       [
         interview.id,
         questionId,
-        String(body?.idempotency_key || crypto.randomUUID()),
+        String(body?.idempotency_key || crypto.randomUUID()).slice(0, 128),
       ],
     );
     return NextResponse.json({ answer: result.rows[0] });
@@ -81,7 +87,7 @@ export async function POST(request: Request) {
     0,
     Math.min(7200, Number(body?.duration_seconds || 0)),
   );
-  const idempotencyKey = String(body?.idempotency_key || crypto.randomUUID());
+  const idempotencyKey = String(body?.idempotency_key || crypto.randomUUID()).slice(0, 128);
   const result = await query(
     `INSERT INTO ai_interview_answers (interview_id,question_id,answer_started_at,answer_completed_at,duration_seconds,transcript,transcript_status,idempotency_key)
      VALUES ($1,$2,NOW(),NOW(),$3,$4,'COMPLETED',$5)

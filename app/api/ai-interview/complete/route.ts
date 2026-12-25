@@ -4,6 +4,7 @@ import { pool } from "@/lib/db";
 import { requireCandidateInterview } from "@/lib/aiInterviews/access";
 import { enqueueAiInterview } from "@/lib/aiInterviews/queue";
 import { processAiInterview } from "@/lib/aiInterviews/processor";
+import { checkAiInterviewRateLimit } from "@/lib/aiInterviews/security";
 
 export const runtime = "nodejs";
 
@@ -14,8 +15,10 @@ export async function POST(request: Request) {
       { error: "Interview session is invalid" },
       { status: 401 },
     );
+  const limited = checkAiInterviewRateLimit(request, "complete", interview.id, 10, 60_000);
+  if (limited) return limited;
   const body = await request.json().catch(() => ({}));
-  const idempotencyKey = String(body?.idempotency_key || crypto.randomUUID());
+  const idempotencyKey = String(body?.idempotency_key || crypto.randomUUID()).slice(0, 128);
   const elapsedSeconds = interview.started_at
     ? Math.max(
         0,

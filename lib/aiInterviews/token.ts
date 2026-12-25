@@ -19,7 +19,11 @@ export function hashInterviewToken(token: string) {
 }
 
 export async function createCandidateSession(input: { interviewId: number; candidateId: number; tokenHash: string; expiresAt: Date }) {
-  const expiresInSeconds = Math.max(60, Math.min(24 * 60 * 60, Math.floor((input.expiresAt.getTime() - Date.now()) / 1000)));
+  const remainingSeconds = Math.floor((input.expiresAt.getTime() - Date.now()) / 1000);
+  if (!Number.isFinite(remainingSeconds) || remainingSeconds <= 0) {
+    throw new Error("Interview link has expired");
+  }
+  const expiresInSeconds = Math.min(24 * 60 * 60, remainingSeconds);
   return new SignJWT({ interview_id: input.interviewId, candidate_id: input.candidateId, token_hash: input.tokenHash, scope: "ai_interview_candidate" })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
@@ -32,7 +36,7 @@ export async function readCandidateSession() {
   const token = cookies().get(AI_INTERVIEW_SESSION_COOKIE)?.value;
   if (!token) return null;
   try {
-    const { payload } = await jwtVerify(token, secret(), { audience: "ai-interview" });
+    const { payload } = await jwtVerify(token, secret(), { audience: "ai-interview", algorithms: ["HS256"] });
     if (payload.scope !== "ai_interview_candidate") return null;
     const interviewId = Number(payload.interview_id);
     const candidateId = Number(payload.candidate_id);

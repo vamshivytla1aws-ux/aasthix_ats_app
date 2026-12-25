@@ -19,21 +19,36 @@ import {
 import { buildPublicUrl } from "@/lib/publicUrl";
 import { resolveAiInterviewResumeContext } from "@/lib/aiInterviews/resumeContext";
 import { sendAiInterviewInviteEmail } from "@/lib/aiInterviews/inviteEmail";
+import {
+  noStoreJson,
+  shouldIncludePublicUrl,
+} from "@/lib/aiInterviews/security";
+import { writeAuditLog } from "@/lib/auditLog";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 function errorResponse(error: unknown) {
+  if (error && typeof error === "object" && "name" in error && (error as { name?: string }).name === "ZodError") {
+    const issues = (error as { issues?: Array<{ message?: string }> }).issues;
+    return NextResponse.json(
+      { error: issues?.[0]?.message || "Invalid request payload" },
+      { status: 400 },
+    );
+  }
   const status =
     typeof error === "object" && error && "status" in error
       ? Number((error as { status?: unknown }).status)
       : 500;
+  if (status === 404 && error instanceof Error) {
+    return NextResponse.json({ error: error.message }, { status: 404 });
+  }
+  if (status >= 400 && status < 500 && error instanceof Error) {
+    return NextResponse.json({ error: error.message }, { status });
+  }
   return NextResponse.json(
-    {
-      error:
-        error instanceof Error ? error.message : "AI interview request failed",
-    },
-    { status },
+    { error: "AI interview request failed" },
+    { status: Number.isInteger(status) && status >= 400 && status < 600 ? status : 500 },
   );
 }
 
@@ -51,6 +66,7 @@ export async function GET(request: Request) {
     const hasFullAccess =
       auth.access.role === "admin" ||
       auth.access.role === "workspace_owner" ||
+      auth.access.role === "owner" ||
       auth.access.access_scope === "all";
     const params: unknown[] =
       hasFullAccess ? [] : [auth.access.user_id];
@@ -88,11 +104,13 @@ export async function GET(request: Request) {
         ORDER BY ai.created_at DESC LIMIT 250`,
       params,
     );
-    return NextResponse.json({
+    return noStoreJson({
       interviews: result.rows,
       configuration: {
         enabled: true,
         recording_enabled: aiInterviewConfig.recordingEnabled,
+        can_create: auth.access.permissions["ai_interviews.create"] === true,
+        can_review: auth.access.permissions["ai_interviews.review"] === true,
         can_delete: auth.access.permissions["ai_interviews.delete"] === true,
       },
     });
@@ -108,7 +126,8 @@ export async function POST(request: Request) {
     const auth = await requirePermission("ai_interviews.create");
     if (!auth.ok)
       return NextResponse.json({ error: auth.error }, { status: auth.status });
-    const parsed = createInterviewSchema.parse(await request.json());
+    const rawBody = await request.json();
+    const parsed = createInterviewSchema.parse(rawBody);
     const source = await query(
       `SELECT j.id AS job_id, j.title, j.description, j.experience_requirement, j.created_by_user_id,
               c.id AS candidate_id, c.resume_text,c.resume_file_name,c.resume_blob,
@@ -132,32 +151,28 @@ export async function POST(request: Request) {
     const hasFullJobAccess =
       auth.access.role === "admin" ||
       auth.access.role === "workspace_owner" ||
+      auth.access.role === "owner" ||
       auth.access.access_scope === "all" ||
       Number(row.created_by_user_id) === auth.access.user_id ||
       Number(row.assigned_recruiter_user_id) === auth.access.user_id;
 
     if (!hasFullJobAccess) {
       const team = await query(
-        `SELECT 1 FROM job_team WHERE job_id=$1 AND user_id=$2 LIMIT 1`,
+        `SELECT 1 FROM job_team WHERE job_id=$1 AND user_id=$2 AND lower(COALESCE(role, '')) <> 'observer' LIMIT 1`,
         [parsed.job_id, auth.access.user_id],
       );
       if (!team.rowCount)
         return NextResponse.json(
-          { error: "You do not have access to this job." },
+          { error: "You do not have edit access to this job." },
           { status: 403 },
         );
     }
 
     const resumeContext = await resolveAiInterviewResumeContext(row);
-    if (
+    const shouldSyncResumeText =
       resumeContext.source === "UPLOADED_RESUME" &&
-      resumeContext.text !== String(row.resume_text || "").trim()
-    ) {
-      await query(
-        `UPDATE candidates SET resume_text=$2,updated_at=NOW() WHERE id=$1`,
-        [parsed.candidate_id, resumeContext.text],
-      );
-    }
+      resumeContext.text !== String(row.resume_text || "").trim() &&
+      auth.access.permissions["candidates.update"] === true;
     const token = createSecureInterviewToken();
     const adaptiveConfig: AdaptiveConfig = {
       maxQuestions: parsed.question_count,
@@ -202,6 +217,12 @@ export async function POST(request: Request) {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
+      if (shouldSyncResumeText) {
+        await client.query(
+          `UPDATE candidates SET resume_text=$2,updated_at=NOW() WHERE id=$1`,
+          [parsed.candidate_id, resumeContext.text],
+        );
+      }
       const inserted = await client.query(
         `INSERT INTO ai_interviews (
           job_id,candidate_id,application_id,created_by_user_id,secure_token_hash,status,title,instructions,difficulty,
@@ -295,6 +316,14 @@ export async function POST(request: Request) {
       );
       await client.query("COMMIT");
 
+      if (shouldSyncResumeText) {
+        await writeAuditLog({
+          actorUserId: auth.access.user_id,
+          action: "candidate.resume_text_synced",
+          metadata: { candidate_id: parsed.candidate_id, interview_id: interviewId },
+        }).catch(() => undefined);
+      }
+
       let emailResult: Record<string, unknown> | null = null;
       if (parsed.send_email) {
         try {
@@ -305,19 +334,24 @@ export async function POST(request: Request) {
         }
       }
 
+      const emailSent = Boolean((emailResult as { ok?: unknown } | null)?.ok);
+      const publicUrl =
+        ((emailResult as { public_url?: string } | null)?.public_url) ||
+        buildPublicUrl(`/ai-interview/${token}`);
+
       const { secure_token_hash: _tokenHash, recording_path: _recPath, ...safeInterview } =
         (inserted.rows[0] || {}) as Record<string, unknown>;
       void _tokenHash;
       void _recPath;
 
-      return NextResponse.json(
+      return noStoreJson(
         {
           interview: safeInterview,
           questions: generated.questions,
           generation_mode: generated.mode,
-          public_url: (emailResult as any)?.public_url || buildPublicUrl(`/ai-interview/${token}`),
-          email_sent: Boolean((emailResult as any)?.ok),
-          recipient: (emailResult as any)?.recipient,
+          ...(shouldIncludePublicUrl(rawBody, emailSent) ? { public_url: publicUrl } : {}),
+          email_sent: emailSent,
+          recipient: (emailResult as { recipient?: unknown } | null)?.recipient,
         },
         { status: 201 },
       );

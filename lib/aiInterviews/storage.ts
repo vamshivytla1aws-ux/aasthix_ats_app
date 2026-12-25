@@ -3,6 +3,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { aiInterviewConfig } from "@/lib/aiInterviews/config";
 import { query } from "@/lib/db";
+import { detectImageMimeFromMagicBytes } from "@/lib/security";
+import {
+  detectMediaMimeFromMagicBytes,
+  normalizeAnswerAudioMimeType,
+  normalizeRecordingMimeType,
+} from "@/lib/aiInterviews/security";
 
 function safeSegment(value: string) {
   if (!/^[a-zA-Z0-9_-]+$/.test(value)) throw new Error("Invalid recording identifier");
@@ -24,7 +30,12 @@ function ensureInsideRoot(target: string) {
 
 export async function storeRecordingChunk(input: { interviewId: number; uploadId: string; sequence: number; bytes: Buffer }) {
   const uploadId = safeSegment(input.uploadId);
+  if (!Number.isInteger(input.sequence) || input.sequence < 0) throw new Error("Invalid recording identifier");
+  if (!input.bytes.byteLength) throw new Error("Chunk file is invalid");
   if (input.bytes.byteLength > aiInterviewConfig.maxChunkBytes) throw new Error("Recording chunk is too large");
+  if (input.sequence === 0 && !detectMediaMimeFromMagicBytes(input.bytes)) {
+    throw new Error("Unsupported recording format");
+  }
   const usage = await query(
     `SELECT COALESCE(SUM(size_bytes),0)::bigint AS bytes FROM ai_interview_recording_chunks WHERE interview_id=$1 AND upload_id=$2`,
     [input.interviewId, uploadId]
@@ -49,6 +60,8 @@ export async function storeRecordingChunk(input: { interviewId: number; uploadId
 
 export async function finalizeRecording(input: { interviewId: number; uploadId: string; mimeType: string; durationSeconds?: number }) {
   const uploadId = safeSegment(input.uploadId);
+  const safeMimeType = normalizeRecordingMimeType(input.mimeType);
+  if (!safeMimeType) throw new Error("Unsupported recording MIME type");
   const chunks = await query(
     `SELECT sequence_number, storage_path FROM ai_interview_recording_chunks
       WHERE interview_id = $1 AND upload_id = $2 ORDER BY sequence_number`,
@@ -57,7 +70,7 @@ export async function finalizeRecording(input: { interviewId: number; uploadId: 
   if (!chunks.rowCount) throw new Error("No recording chunks were uploaded");
   const finalDir = ensureInsideRoot(path.join(rootPath(), "recordings"));
   await fs.mkdir(finalDir, { recursive: true });
-  const extension = input.mimeType.includes("mp4") ? "mp4" : "webm";
+  const extension = safeMimeType.includes("mp4") ? "mp4" : "webm";
   const finalPath = ensureInsideRoot(path.join(finalDir, `interview-${input.interviewId}-${crypto.randomUUID()}.${extension}`));
   const handle = await fs.open(finalPath, "wx");
   try {
@@ -72,7 +85,7 @@ export async function finalizeRecording(input: { interviewId: number; uploadId: 
   await query(
     `UPDATE ai_interviews SET video_status='UPLOADED', recording_path=$2, recording_mime_type=$3,
        recording_size=$4, recording_duration_seconds=$5, updated_at=NOW() WHERE id=$1`,
-    [input.interviewId, finalPath, input.mimeType, stat.size, input.durationSeconds || null]
+    [input.interviewId, finalPath, safeMimeType, stat.size, input.durationSeconds || null]
   );
   await fs.rm(ensureInsideRoot(path.join(rootPath(), "staging", String(input.interviewId), uploadId)), { recursive: true, force: true });
   await query(`DELETE FROM ai_interview_recording_chunks WHERE interview_id=$1 AND upload_id=$2`, [input.interviewId, uploadId]);
@@ -83,6 +96,9 @@ export async function storeInterviewSnapshot(input: { interviewId: number; bytes
   if (input.mimeType !== "image/jpeg") throw new Error("Only JPEG interview snapshots are supported");
   if (!input.bytes.byteLength || input.bytes.byteLength > aiInterviewConfig.maxSnapshotBytes) {
     throw new Error("Interview snapshot exceeds the configured size limit");
+  }
+  if (detectImageMimeFromMagicBytes(input.bytes) !== "image/jpeg") {
+    throw new Error("Snapshot file is invalid");
   }
   const finalDir = ensureInsideRoot(path.join(rootPath(), "snapshots"));
   await fs.mkdir(finalDir, { recursive: true });
@@ -106,6 +122,9 @@ export async function storeDesktopSnapshot(input: { interviewId: number; bytes: 
   if (!input.bytes.byteLength || input.bytes.byteLength > aiInterviewConfig.maxSnapshotBytes) {
     throw new Error("Desktop snapshot exceeds the configured size limit");
   }
+  if (detectImageMimeFromMagicBytes(input.bytes) !== "image/jpeg") {
+    throw new Error("Snapshot file is invalid");
+  }
   const finalDir = ensureInsideRoot(path.join(rootPath(), "desktop_snapshots"));
   await fs.mkdir(finalDir, { recursive: true });
   const finalPath = ensureInsideRoot(path.join(finalDir, `desktop-${input.interviewId}-${crypto.randomUUID()}.jpg`));
@@ -123,6 +142,9 @@ export async function storeIncidentSnapshot(input: { interviewId: number; bytes:
   if (!input.bytes.byteLength || input.bytes.byteLength > aiInterviewConfig.maxSnapshotBytes) {
     throw new Error("Incident snapshot exceeds the configured size limit");
   }
+  if (detectImageMimeFromMagicBytes(input.bytes) !== "image/jpeg") {
+    throw new Error("Snapshot file is invalid");
+  }
   const finalDir = ensureInsideRoot(path.join(rootPath(), "incident_snapshots"));
   await fs.mkdir(finalDir, { recursive: true });
   const finalPath = ensureInsideRoot(path.join(finalDir, `incident-${input.interviewId}-${crypto.randomUUID()}.jpg`));
@@ -137,18 +159,20 @@ export async function storeIncidentSnapshot(input: { interviewId: number; bytes:
 
 
 export async function storeAnswerAudio(input: { interviewId: number; questionId: number; bytes: Buffer; mimeType: string }) {
-  if (!input.mimeType.startsWith("audio/") && !input.mimeType.startsWith("video/webm")) throw new Error("Unsupported answer audio type");
+  const safeMimeType = normalizeAnswerAudioMimeType(input.mimeType);
+  if (!safeMimeType) throw new Error("Unsupported answer audio type");
   if (!input.bytes.byteLength || input.bytes.byteLength > aiInterviewConfig.maxAnswerAudioBytes) throw new Error("Answer audio exceeds the configured size limit");
+  if (!detectMediaMimeFromMagicBytes(input.bytes)) throw new Error("Audio file is invalid");
   const dir = ensureInsideRoot(path.join(rootPath(), "answers", String(input.interviewId)));
   await fs.mkdir(dir, { recursive: true });
-  const extension = input.mimeType.includes("mp4") ? "mp4" : input.mimeType.includes("mpeg") ? "mp3" : "webm";
+  const extension = safeMimeType.includes("mp4") ? "mp4" : safeMimeType.includes("mpeg") || safeMimeType.includes("mp3") ? "mp3" : "webm";
   const target = ensureInsideRoot(path.join(dir, `question-${input.questionId}-${crypto.randomUUID()}.${extension}`));
   await fs.writeFile(target, input.bytes, { flag: "wx" });
   const previous = await query(`SELECT answer_audio_path FROM ai_interview_answers WHERE interview_id=$1 AND question_id=$2`, [input.interviewId, input.questionId]);
   const result = await query(
     `UPDATE ai_interview_answers SET answer_audio_path=$3,answer_audio_mime_type=$4,answer_audio_size=$5,
        transcript_status='PENDING',updated_at=NOW() WHERE interview_id=$1 AND question_id=$2 RETURNING id`,
-    [input.interviewId, input.questionId, target, input.mimeType, input.bytes.byteLength]
+    [input.interviewId, input.questionId, target, safeMimeType, input.bytes.byteLength]
   );
   if (!result.rowCount) {
     await fs.rm(target, { force: true });
@@ -196,8 +220,19 @@ export async function removeAnswerAudio(audioPath: string) {
   await fs.rm(ensureInsideRoot(audioPath), { force: true });
 }
 
-export async function deleteInterviewMedia(input: { interviewId: number; recordingPath?: string | null; snapshotPath?: string | null }) {
-  const targets = [input.recordingPath, input.snapshotPath].filter((value): value is string => Boolean(value));
+export async function deleteInterviewMedia(input: {
+  interviewId: number;
+  recordingPath?: string | null;
+  snapshotPath?: string | null;
+  desktopSnapshotPaths?: string[];
+  incidentSnapshotPaths?: string[];
+}) {
+  const targets = [
+    input.recordingPath,
+    input.snapshotPath,
+    ...(input.desktopSnapshotPaths || []),
+    ...(input.incidentSnapshotPaths || []),
+  ].filter((value): value is string => Boolean(value));
   for (const target of targets) {
     await fs.rm(ensureInsideRoot(target), { force: true }).catch(error => {
       console.error("[ai-interviews] media delete failed", error);

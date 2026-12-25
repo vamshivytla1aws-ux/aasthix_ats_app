@@ -126,11 +126,11 @@ export async function sendAiInterviewInviteEmail(interviewId: number, actorUserI
     const emailTemplate = buildCandidateEmailTemplate({
       candidateName: row.candidate_name,
       paragraphs: [
-        `You are invited to complete an AI-powered technical and behavioural interview for the position of <strong>${row.job_title}</strong>.`,
-        `<strong>Interview duration:</strong> ${Number(row.duration_minutes)} minutes<br><strong>Interview window:</strong> ${windowLine}`,
+        `You are invited to complete an AI-powered technical and behavioural interview for the position of ${row.job_title}.`,
+        `Interview duration: ${Number(row.duration_minutes)} minutes. Interview window: ${windowLine}.`,
         `Please complete the interview independently on a laptop or desktop with a working camera, microphone, and Chrome or Edge browser. Recording and browser integrity monitoring will begin after your consent.`,
         `Our recruiters will reach out to you based on the evaluation.`,
-        `<em>This link is single-use — once you submit the interview it cannot be reopened.</em>`,
+        `This link is single-use — once you submit the interview it cannot be reopened.`,
       ],
       cta: {
         label: "Start AI Interview →",
