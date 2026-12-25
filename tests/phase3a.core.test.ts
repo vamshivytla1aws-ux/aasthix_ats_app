@@ -113,10 +113,12 @@ describe("Phase 3A — Static Route & UI Wiring Invariants", () => {
     expect(convRoute).toMatch(/conversation\.updated/);
   });
 
-  it("mounts InterviewScorecardPanel inside interviews page", () => {
+  it("mounts InterviewScorecardPanel inside InterviewDetailsModal and interviews page", () => {
     const page = read("app/(dashboard)/interviews/page.tsx");
-    expect(page).toMatch(/InterviewScorecardPanel/);
-    expect(page).toMatch(/applicationId=\{selectedInterview\.id\}/);
+    const modal = read("components/interviews/InterviewDetailsModal.tsx");
+    expect(page).toMatch(/InterviewDetailsModal/);
+    expect(modal).toMatch(/InterviewScorecardPanel/);
+    expect(modal).toMatch(/applicationId=\{interview\.id\}/);
   });
 
   it("gates NEFT export, payslip emailing, holiday DELETE, and leave self-cancel", () => {
