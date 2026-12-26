@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { getAuthAccess, requirePermission } from "@/lib/rbac";
+import { getAuthAccess, normalizeRole, requirePermission } from "@/lib/rbac";
+import { canDelegatedAdminAssignRole } from "@/lib/admin/accessAuth";
 import { createEmployee, listEmployees, type EmployeeDirectoryInput } from "@/lib/hrms/employeeDirectory";
 
 export const runtime = "nodejs";
@@ -44,10 +45,14 @@ export async function POST(request: Request) {
     if (typeof body.fullName !== "string" || !body.fullName.trim()) return NextResponse.json({ error: "Full name is required." }, { status: 400 });
     if (typeof body.email !== "string" || !body.email.trim()) return NextResponse.json({ error: "Email is required." }, { status: 400 });
     const requestedRole = String(body.role || "employee").trim().toLowerCase();
+    const isOwner = normalizeRole(auth.access.role) === "workspace_owner";
+    if (!canDelegatedAdminAssignRole(isOwner, requestedRole)) {
+      return NextResponse.json({ error: "Only the workspace owner can create Admin or Owner accounts." }, { status: 403 });
+    }
     if (
-      ["admin", "workspace_owner", "hr", "coordinator"].includes(requestedRole) &&
+      ["hr", "coordinator"].includes(requestedRole) &&
       !auth.access.permissions["access_control.manage"] &&
-      auth.access.role !== "workspace_owner"
+      !isOwner
     ) {
       return NextResponse.json({ error: "Use Access Control to assign privileged roles." }, { status: 403 });
     }

@@ -305,7 +305,10 @@ describe("Home / Dashboard & Shell Reliability", () => {
     expect(resolveDefaultLandingPath("hr", {})).toBe("/hrms");
 
     const boundary = fs.readFileSync(path.join(process.cwd(), "components/hrms/EmployeeWorkspaceBoundary.tsx"), "utf8");
-    expect(boundary).not.toContain('role === "recruiter"');
+    expect(boundary).toContain("RECRUITER_RESTRICTED_RULES");
+    expect(boundary).not.toContain('prefix: "/candidates"');
+    expect(boundary).not.toContain('prefix: "/jobs"');
+    expect(boundary).not.toContain('prefix: "/pipeline"');
 
     const assistant = fs.readFileSync(path.join(process.cwd(), "components/hrAssistant/HrAssistantPanel.tsx"), "utf8");
     expect(assistant).toContain("csvSafeCell");

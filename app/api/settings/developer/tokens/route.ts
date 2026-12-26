@@ -31,7 +31,7 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const auth = await requirePermission("settings.view");
+  const auth = await requirePermission("settings.manage");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status, headers: NO_STORE_HEADERS });
 
   const rl = checkSlidingRateLimit(`pat:create:${auth.access.user_id}`, 10, 60_000);
@@ -85,7 +85,7 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  const auth = await requirePermission("settings.view");
+  const auth = await requirePermission("settings.manage");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status, headers: NO_STORE_HEADERS });
 
   try {

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
+import { checkSlidingRateLimit, getClientIp } from "@/lib/chat/rateLimit";
 import { generateTrainingQuestions } from "@/lib/trainingQuestions";
 import {
   getTrainingPublisherUserId,
@@ -14,6 +15,11 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
+  const ip = getClientIp(request);
+  const rate = checkSlidingRateLimit(`training:apply:${ip}`, 10, 10 * 60_000);
+  if (!rate.allowed) {
+    return NextResponse.json({ error: "Too many submissions. Please try again later." }, { status: 429 });
+  }
   const publisherId = getTrainingPublisherUserId();
   if (publisherId == null) {
     return NextResponse.json({ error: "Training portal is not configured" }, { status: 503 });

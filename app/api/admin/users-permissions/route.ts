@@ -371,10 +371,26 @@ export async function PATCH(request: Request) {
         const keys = Object.keys(permissions).filter((k) =>
           BOARD_PERMISSION_KEYS.includes(k as (typeof BOARD_PERMISSION_KEYS)[number]),
         );
-        if (!auth.isOwner && keys.some((k) => k === "access_control.manage" && permissions[k] === true)) {
+        if (!auth.isOwner && uid === auth.access.user_id && keys.some((k) => permissions[k] === true)) {
           await client.query("ROLLBACK");
           return NextResponse.json(
-            { error: "Only the workspace owner can grant access_control.manage" },
+            { error: "You cannot grant additional permissions to your own account." },
+            { status: 403, headers: NO_STORE_HEADERS },
+          );
+        }
+        if (
+          !auth.isOwner &&
+          keys.some(
+            (k) =>
+              permissions[k] === true &&
+              (k === "access_control.manage" ||
+                k === "finance.restore" ||
+                auth.access.permissions[k] !== true),
+          )
+        ) {
+          await client.query("ROLLBACK");
+          return NextResponse.json(
+            { error: "Only the workspace owner can grant owner-only permissions or permissions you do not hold." },
             { status: 403, headers: NO_STORE_HEADERS },
           );
         }

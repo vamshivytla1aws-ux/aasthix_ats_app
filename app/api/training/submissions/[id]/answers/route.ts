@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
+import { checkSlidingRateLimit, getClientIp } from "@/lib/chat/rateLimit";
 import { analyzeStoredTrainingSubmissionAnswers, saveTrainingSubmissionAnswers } from "@/lib/training/service";
 import { normalizeTrainingAnswers } from "@/lib/trainingQuestions";
 
@@ -7,6 +8,11 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request, { params }: { params: { id: string } }) {
+  const ip = getClientIp(request);
+  const rate = checkSlidingRateLimit(`training:answers:${ip}`, 20, 10 * 60_000);
+  if (!rate.allowed) {
+    return NextResponse.json({ error: "Too many requests. Please try again later." }, { status: 429 });
+  }
   const id = Number(params.id);
   if (!Number.isFinite(id) || id <= 0) {
     return NextResponse.json({ error: "Invalid submission id" }, { status: 400 });

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { requirePermission } from "@/lib/rbac";
+import { normalizeRole, requirePermission } from "@/lib/rbac";
+import { canDelegatedAdminAssignRole } from "@/lib/admin/accessAuth";
 import { importEmployees, type EmployeeDirectoryInput } from "@/lib/hrms/employeeDirectory";
 
 export const runtime = "nodejs";
@@ -21,8 +22,15 @@ export async function POST(request: Request) {
     .filter((item) => item?.status === "valid" && item.normalized)
     .map((item) => item.normalized as EmployeeDirectoryInput);
 
-  const canAssignPrivileged = Boolean(auth.access.permissions["access_control.manage"]) || auth.access.role === "workspace_owner";
-  if (!canAssignPrivileged && rows.some((row) => ["admin", "workspace_owner", "hr", "coordinator"].includes(String(row.role || "").trim().toLowerCase()))) {
+  const isOwner = normalizeRole(auth.access.role) === "workspace_owner";
+  if (rows.some((row) => !canDelegatedAdminAssignRole(isOwner, String(row.role || "employee")))) {
+    return NextResponse.json(
+      { operation_status: "blocked", error: "Only the workspace owner can import Admin or Owner accounts." },
+      { status: 403 },
+    );
+  }
+  const canAssignPrivileged = Boolean(auth.access.permissions["access_control.manage"]) || isOwner;
+  if (!canAssignPrivileged && rows.some((row) => ["hr", "coordinator"].includes(String(row.role || "").trim().toLowerCase()))) {
     return NextResponse.json({ operation_status: "blocked", error: "Use Access Control to assign privileged roles via import." }, { status: 403 });
   }
 

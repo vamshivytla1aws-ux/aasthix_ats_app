@@ -14,6 +14,8 @@ const state = vi.hoisted(() => ({
       "jobs.view": true,
       "pipeline.view": true,
       "interviews.view": true,
+      "analytics.view": true,
+      "more_modules.view": true,
     } as Record<string, boolean>,
   },
 }));
@@ -105,7 +107,7 @@ describe("Analytics & Recruitment Intelligence Reliability", () => {
     state.access.user_id = 2;
     state.access.role = "recruiter";
     state.access.access_scope = "own";
-    state.access.permissions = { "jobs.view": true, "pipeline.view": true, "interviews.view": true };
+    state.access.permissions = { "jobs.view": true, "pipeline.view": true, "interviews.view": true, "analytics.view": true };
   });
 
   it("enforces access_scope='own' on /api/analytics/pipeline and avoids negative job drop-offs", async () => {

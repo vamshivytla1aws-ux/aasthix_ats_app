@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requireWorkspaceOwner } from "@/lib/rbac";
+import { requireWorkspaceOwnerOrAdmin } from "@/lib/admin/accessAuth";
 import { sendTransactionalEmail } from "@/lib/sendTransactionalEmail";
 import { writeAuditLog } from "@/lib/auditLog";
 import { checkSlidingRateLimit } from "@/lib/chat/rateLimit";
@@ -33,7 +34,7 @@ function configuration() {
 }
 
 export async function GET() {
-  const auth = await requireWorkspaceOwner();
+  const auth = await requireWorkspaceOwnerOrAdmin();
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status, headers: NO_STORE_HEADERS });
   const events = await query(
     `SELECT provider, status, error_category, message_id, created_at

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
-import { appendCandidateActivity } from "@/lib/onboarding";
+import { candidateAccessPredicate } from "@/lib/dataScope";
 import { buildOnboardingPdf } from "@/lib/pdf/onboardingExport";
 
 export const runtime = "nodejs";
@@ -23,10 +23,10 @@ export async function GET(_request: Request, { params }: { params: { packetId: s
     JOIN candidates c ON c.id = p.candidate_id
     JOIN applications a ON a.id = p.application_id
     JOIN jobs j ON j.id = a.job_id
-    WHERE p.id = $1
+    WHERE p.id = $1 AND ${candidateAccessPredicate("c", "$2")}
     LIMIT 1
     `,
-    [packetId]
+    [packetId, auth.access.user_id]
   );
   if (packetRes.rowCount === 0) return NextResponse.json({ error: "Packet not found." }, { status: 404 });
   const packet = packetRes.rows[0] as any;
@@ -60,18 +60,13 @@ export async function GET(_request: Request, { params }: { params: { packetId: s
       file_blob: Buffer.isBuffer(d.file_blob) ? d.file_blob.toString("base64") : null,
     })),
   });
-  await query(
-    `UPDATE application_onboarding_packets SET status = 'exported', exported_at = NOW(), updated_at = NOW() WHERE id = $1`,
-    [packetId]
-  );
-  await appendCandidateActivity(Number(packet.candidate_id), "onboarding_exported", "Recruiter exported onboarding summary PDF");
-
   return new NextResponse(pdf, {
     status: 200,
     headers: {
       "Content-Type": "application/pdf",
       "Content-Disposition": `attachment; filename="onboarding-${packetId}.pdf"`,
-      "Cache-Control": "no-store",
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
     },
   });
 }

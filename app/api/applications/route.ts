@@ -1848,7 +1848,7 @@ export async function PATCH(request: Request) {
             }
             console.log("[interview-schedule-email] email sent", {
               applicationId: updated.id,
-              to: candidateEmail,
+              candidateId: updated.candidate_id,
             });
           } else {
             console.error(`No candidate email found for application ${updated.id}.`);

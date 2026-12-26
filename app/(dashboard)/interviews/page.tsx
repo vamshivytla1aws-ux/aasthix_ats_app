@@ -68,7 +68,7 @@ export default function InterviewsPage() {
 function InterviewWorkspace() {
   const { density, setDensity } = useDensity("ats:interviews-density", "compact");
   const { data: session } = useAuthSession();
-  const currentUserId = session?.user?.id ?? null;
+  const currentUserId = session?.user?.id != null ? Number(session.user.id) : null;
   const canManage = session?.permissions?.["pipeline.manage"] === true;
   const canPipeline = session?.permissions?.["pipeline.view"] !== false;
 

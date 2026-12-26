@@ -155,10 +155,14 @@ describe("Consolidated Access Control (4 canonical groups)", () => {
     const recDenied = getEffectivePermissions("recruiter", new Map([["candidates.manage", false]]));
     expect(recDenied["candidates.manage"]).toBe(false);
 
-    // Admin has complete board access, EXCEPT workspace deletion
+    // Admin has complete board access, EXCEPT workspace deletion & owner-only finance.restore
     const adm = baselineForRole("admin");
     for (const k of BOARD_PERMISSION_KEYS) {
-      expect(adm[k]).toBe(true);
+      if (k === "finance.restore") {
+        expect(adm[k]).toBe(false);
+      } else {
+        expect(adm[k]).toBe(true);
+      }
     }
     expect(assertCanDeleteWorkspace("admin").allowed).toBe(false);
     expect(assertCanDeleteWorkspace("recruiter").allowed).toBe(false);

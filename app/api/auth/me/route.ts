@@ -17,9 +17,11 @@ export async function GET() {
     );
     if (result.rowCount === 0) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
+    const row = result.rows[0] as { id: number | string; [k: string]: unknown };
     return NextResponse.json({
       user: {
-        ...result.rows[0],
+        ...row,
+        id: Number(row.id),
         role: access.role,
       },
       permissions: access.permissions,

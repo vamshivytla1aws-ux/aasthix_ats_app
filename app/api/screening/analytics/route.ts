@@ -11,7 +11,7 @@ const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" };
 
 export async function GET() {
   try {
-    const auth = await requirePermission("pipeline.view");
+    const auth = await requirePermission("more_modules.view");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status, headers: NO_STORE_HEADERS });
     const userId = auth.access.user_id;
     const hasTeam = await hasJobTeamTable();

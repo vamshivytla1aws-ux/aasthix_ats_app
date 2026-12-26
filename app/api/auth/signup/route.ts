@@ -4,6 +4,7 @@ import { query } from "@/lib/db";
 import { signAuthToken, tokenCookieName } from "@/lib/auth";
 import { isOpenSignupAllowed } from "@/lib/authSignupPolicy";
 import { writeAuditLog } from "@/lib/auditLog";
+import { checkSlidingRateLimit, getClientIp } from "@/lib/chat/rateLimit";
 
 export async function POST(request: Request) {
   try {
@@ -12,6 +13,11 @@ export async function POST(request: Request) {
         { error: "Self-service signup is disabled. Ask an administrator for an invite." },
         { status: 403 }
       );
+    }
+    const ip = getClientIp(request);
+    const rate = checkSlidingRateLimit(`auth:signup:${ip}`, 10, 10 * 60_000);
+    if (!rate.allowed) {
+      return NextResponse.json({ error: "Too many signup attempts. Please try again later." }, { status: 429 });
     }
 
     const body = await request.json();

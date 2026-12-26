@@ -31,7 +31,7 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403, headers: NO_STORE_HEADERS });
     }
 
-    const isLeadOrAdmin = access.role === "workspace_owner" || access.access_scope === "all";
+    const isLeadOrAdmin = access.role === "workspace_owner" || access.role === "admin" || access.access_scope === "all";
     const { searchParams } = new URL(request.url);
     const drillUserIdRaw = searchParams.get("user_id");
     const period = operationsPeriod(searchParams);

@@ -118,9 +118,10 @@ export async function PUT(
       return NextResponse.json({ error: "title, company and location are required" }, { status: 400 });
     }
 
-    const statusParsed = raw.status !== undefined && raw.status !== null && raw.status !== ""
+    const hasExplicitStatus = raw.status !== undefined && raw.status !== null && raw.status !== "";
+    const statusParsed = hasExplicitStatus
       ? parseJobStatusStrict(raw.status)
-      : { ok: true as const, value: "Open" as const };
+      : { ok: true as const, value: "" };
     if (!statusParsed.ok) {
       return NextResponse.json({ error: statusParsed.error }, { status: 400 });
     }
@@ -128,11 +129,6 @@ export async function PUT(
     const positionsParsed = parseOpenPositionsStrict(raw.open_positions ?? 1);
     if (!positionsParsed.ok) {
       return NextResponse.json({ error: positionsParsed.error }, { status: 400 });
-    }
-
-    const vendorParsed = await validateAccessibleVendorId(raw.vendor_id, user);
-    if (!vendorParsed.ok) {
-      return NextResponse.json({ error: vendorParsed.error }, { status: 400 });
     }
 
     const description =
@@ -148,15 +144,35 @@ export async function PUT(
 
     await client.query("BEGIN");
     const prevPut = await client.query(
-      `SELECT status FROM jobs j WHERE j.id = $1 AND ${jobEditPredicate("j", "$2")} LIMIT 1 FOR UPDATE`,
+      `SELECT status, vendor_id FROM jobs j WHERE j.id = $1 AND ${jobEditPredicate("j", "$2")} LIMIT 1 FOR UPDATE`,
       [id, user.user_id]
     );
     if (prevPut.rowCount === 0) {
       await client.query("ROLLBACK");
       return NextResponse.json({ error: "Job not found" }, { status: 404 });
     }
-    const prevStatusPut = String((prevPut.rows[0] as { status: string }).status || "");
-    const newStatusPut = statusParsed.value;
+    const prevRowPut = prevPut.rows[0] as { status: string; vendor_id: number | string | null };
+    const prevStatusPut = String(prevRowPut.status || "Open");
+    const prevVendorIdPut = prevRowPut.vendor_id != null ? Number(prevRowPut.vendor_id) : null;
+    const newStatusPut = hasExplicitStatus ? statusParsed.value : prevStatusPut;
+
+    // Preserve existing vendor_id when unchanged so Recruiters blocked from vendors.* can still edit jobs
+    const requestedVendorRaw = raw.vendor_id;
+    const requestedVendorNum =
+      requestedVendorRaw === null || requestedVendorRaw === undefined || requestedVendorRaw === ""
+        ? null
+        : Number(requestedVendorRaw);
+    const vendorUnchanged = requestedVendorNum === prevVendorIdPut;
+    let resolvedVendorId: number | null = prevVendorIdPut;
+    if (!vendorUnchanged) {
+      const vendorParsed = await validateAccessibleVendorId(requestedVendorRaw, user);
+      if (!vendorParsed.ok) {
+        await client.query("ROLLBACK");
+        return NextResponse.json({ error: vendorParsed.error }, { status: 400 });
+      }
+      resolvedVendorId = vendorParsed.value;
+    }
+
     const statusChangingPut = newStatusPut.toLowerCase() !== prevStatusPut.toLowerCase();
 
     if (statusChangingPut) {
@@ -214,7 +230,7 @@ export async function PUT(
         location,
         newStatusPut,
         description,
-        vendorParsed.value,
+        resolvedVendorId,
         positionsParsed.value,
         employmentType,
         experienceRequirement,

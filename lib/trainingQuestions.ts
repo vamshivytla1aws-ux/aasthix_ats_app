@@ -1,3 +1,5 @@
+import { redactResumePiiForAi } from "@/lib/candidates/piiRedaction";
+
 export type TrainingQuestionCategory = "technical" | "project" | "behavioral" | "learning";
 
 export type TrainingQuestion = {
@@ -349,9 +351,8 @@ Rules:
 - Keep reference answers short, recruiter-friendly, plain text only.
 - Do not invent seniority that is not in the resume.
 
-Candidate name: ${input.fullName || "N/A"}
 Resume:
-${String(input.resumeText || "").slice(0, 18000)}`;
+${redactResumePiiForAi(String(input.resumeText || ""), { fullName: input.fullName || null }).slice(0, 18000)}`;
 
   const parsed = await callOpenAiJson(
     prompt,

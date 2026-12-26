@@ -29,8 +29,9 @@ export async function GET(request: Request) {
 
     const res = await query(sql, params);
 
-    // Exclude current user from the list
-    const users = (res.rows as Array<{ id: number; full_name: string; email: string; role: string }>)
+    // Exclude current user from the list (pg returns BIGINT id as string)
+    const users = (res.rows as Array<{ id: number | string; full_name: string; email: string; role: string }>)
+      .map((u) => ({ ...u, id: Number(u.id) }))
       .filter((u) => u.id !== access.user_id);
 
     return NextResponse.json({ users, current_user_id: access.user_id });

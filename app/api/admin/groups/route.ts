@@ -105,6 +105,37 @@ export async function PATCH(request: Request) {
         return NextResponse.json({ error: `Not allowed to bind role '${rk}'.` }, { status: 403, headers: NO_STORE });
       }
     }
+  }
+
+  const grpRes = await query(
+    `SELECT g.id, g.is_system,
+            COALESCE((SELECT array_agg(gr.role_key) FROM user_group_roles gr WHERE gr.group_id = g.id), ARRAY[]::text[]) AS role_keys
+     FROM user_groups g
+     WHERE g.id = $1
+     LIMIT 1`,
+    [group_id],
+  );
+  if (grpRes.rowCount === 0) {
+    return NextResponse.json({ error: "Group not found." }, { status: 404, headers: NO_STORE });
+  }
+  const existingGroup = grpRes.rows[0] as { id: number; is_system: boolean; role_keys: string[] };
+  const hasPrivilegedRole = (existingGroup.role_keys || []).some((rk) =>
+    ["workspace_owner", "owner", "admin", "administrator"].includes(String(rk).toLowerCase()),
+  );
+  if (!auth.isOwner && hasPrivilegedRole) {
+    return NextResponse.json(
+      { error: "Only the workspace owner can modify membership or roles of Admin or Owner groups." },
+      { status: 403, headers: NO_STORE },
+    );
+  }
+  if (existingGroup.is_system && role_keys && role_keys.length === 0) {
+    return NextResponse.json(
+      { error: "System groups cannot have their role bindings cleared." },
+      { status: 409, headers: NO_STORE },
+    );
+  }
+
+  if (role_keys) {
     await query(`DELETE FROM user_group_roles WHERE group_id = $1`, [group_id]);
     for (const rk of [...new Set(role_keys)]) {
       await query(`INSERT INTO user_group_roles (group_id, role_key) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [group_id, rk]);
@@ -122,6 +153,10 @@ export async function PATCH(request: Request) {
     await query(`DELETE FROM user_group_members WHERE group_id = $1 AND user_id = ANY($2::bigint[])`, [group_id, remove_user_ids]);
   }
 
-  await writeAuditLog({ actorUserId: auth.access.user_id, action: "rbac.group_updated", metadata: { group_id } }).catch(() => {});
+  await writeAuditLog({
+    actorUserId: auth.access.user_id,
+    action: "rbac.group_updated",
+    metadata: { group_id, role_keys, add_user_ids, remove_user_ids },
+  }).catch(() => {});
   return NextResponse.json({ ok: true }, { headers: NO_STORE });
 }

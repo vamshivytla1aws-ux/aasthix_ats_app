@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requirePermission } from "@/lib/rbac";
+import { checkSlidingRateLimit, getClientIp } from "@/lib/chat/rateLimit";
 import { computeEnhancedMatch } from "@/lib/enhancedAtsMatching";
 
 export const runtime = "nodejs";
@@ -6,7 +8,22 @@ export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
   try {
-    const { jobDescription, candidateResume, jobTitle, experienceRequirement } = await request.json();
+    const auth = await requirePermission("candidates.view");
+    if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+
+    const ip = getClientIp(request);
+    const rate = checkSlidingRateLimit(`enhanced-eval:${auth.access.user_id}:${ip}`, 20, 60_000);
+    if (!rate.allowed) {
+      return NextResponse.json({ error: "Too many evaluation requests." }, { status: 429 });
+    }
+
+    const body = await request.json().catch(() => null);
+    const { jobDescription, candidateResume, jobTitle, experienceRequirement } = (body || {}) as {
+      jobDescription?: string;
+      candidateResume?: string;
+      jobTitle?: string;
+      experienceRequirement?: string;
+    };
 
     // Validate inputs
     if (!jobDescription || !candidateResume) {
@@ -18,10 +35,10 @@ export async function POST(request: NextRequest) {
 
     // Perform enhanced evaluation with transferable skills recognition
     const evaluation = await computeEnhancedMatch(
-      jobDescription,
-      candidateResume,
-      jobTitle || "Senior Role",
-      experienceRequirement || "5+ years"
+      String(jobDescription).slice(0, 20_000),
+      String(candidateResume).slice(0, 30_000),
+      String(jobTitle || "Senior Role").slice(0, 160),
+      String(experienceRequirement || "5+ years").slice(0, 80)
     );
 
     return NextResponse.json(evaluation);

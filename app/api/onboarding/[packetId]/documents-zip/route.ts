@@ -4,6 +4,7 @@ import { readFile } from "fs/promises";
 import JSZip from "jszip";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { candidateAccessPredicate } from "@/lib/dataScope";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -26,10 +27,10 @@ export async function GET(_request: Request, { params }: { params: { packetId: s
     SELECT p.id, c.full_name AS candidate_name
     FROM application_onboarding_packets p
     JOIN candidates c ON c.id = p.candidate_id
-    WHERE p.id = $1
+    WHERE p.id = $1 AND ${candidateAccessPredicate("c", "$2")}
     LIMIT 1
     `,
-    [packetId]
+    [packetId, auth.access.user_id]
   );
   if (packetRes.rowCount === 0) return NextResponse.json({ error: "Packet not found." }, { status: 404 });
 
@@ -48,10 +49,25 @@ export async function GET(_request: Request, { params }: { params: { packetId: s
 
   const zip = new JSZip();
   const manifest: string[] = ["AASTHIX Onboarding Documents Manifest", `Packet: ${packetId}`, ""];
+  const privateRoot = path.resolve(process.cwd(), ".private-uploads");
+  const publicRoot = path.resolve(process.cwd(), "public");
   for (const doc of docs) {
-    const localPath = path.join(process.cwd(), "public", doc.file_url.replace(/^\//, ""));
     try {
-      const bytes = doc.file_blob && Buffer.isBuffer(doc.file_blob) ? doc.file_blob : await readFile(localPath);
+      let bytes: Buffer;
+      if (doc.file_blob && Buffer.isBuffer(doc.file_blob)) {
+        bytes = doc.file_blob;
+      } else {
+        const rel = String(doc.file_url || "").replace(/^\/+/, "");
+        const candidatePaths = [
+          path.resolve(privateRoot, rel.replace(/^uploads\//, "")),
+          path.resolve(publicRoot, rel),
+        ];
+        const safePath = candidatePaths.find(
+          (p) => p.startsWith(privateRoot + path.sep) || p.startsWith(publicRoot + path.sep)
+        );
+        if (!safePath) throw new Error("Unsafe path");
+        bytes = await readFile(safePath);
+      }
       const folder = safeSegment(doc.doc_type || "misc");
       const fileName = safeSegment(doc.file_name || "document");
       zip.folder(folder)?.file(fileName, bytes);

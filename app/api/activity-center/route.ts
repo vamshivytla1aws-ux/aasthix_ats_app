@@ -21,7 +21,7 @@ export type ActivityCenterRow = {
 
 export async function GET() {
   try {
-    const auth = await requirePermission("pipeline.view");
+    const auth = await requirePermission("more_modules.view");
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
     const user = auth.access;
     const recruiter = user.email?.split("@")[0] || "You";

@@ -44,7 +44,7 @@ export async function POST(request: Request) {
   const body = await request.json().catch(() => null);
   const category = categoryOf(body?.category);
   if (!category) return fail("Choose a correction category.", 400);
-  if (!isHrmsSelfOnly(access.role) || (body.employeeId != null && body.employeeId !== access.user_id)
+  if (!isHrmsSelfOnly(access.role) || (body.employeeId != null && Number(body.employeeId) !== access.user_id)
     || !await canRead(access, access.user_id, category)) return fail("Forbidden", 403);
   const subject = typeof body.subject === "string" ? body.subject.trim() : "";
   const description = typeof body.description === "string" ? body.description.trim() : "";

@@ -21,7 +21,7 @@ export async function GET(request: Request) {
     const period = operationsPeriod(searchParams);
     if (!period) return NextResponse.json({ error: "Enter a valid date range." }, { status: 400, headers: NO_STORE_HEADERS });
 
-    const isUnscoped = access.role === "workspace_owner" || access.access_scope === "all";
+    const isUnscoped = access.role === "workspace_owner" || access.role === "admin" || access.access_scope === "all";
     const uid = access.user_id;
     const hasTeamTable = isUnscoped ? false : await hasJobTeamTable();
 

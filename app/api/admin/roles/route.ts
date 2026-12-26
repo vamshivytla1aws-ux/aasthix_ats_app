@@ -57,7 +57,10 @@ export async function POST(request: Request) {
   const validKeys = [...new Set(permission_keys)].filter(
     (k) =>
       BOARD_PERMISSION_KEYS.includes(k as (typeof BOARD_PERMISSION_KEYS)[number]) &&
-      (auth.isOwner || k !== "access_control.manage"),
+      (auth.isOwner ||
+        (k !== "access_control.manage" &&
+          k !== "finance.restore" &&
+          auth.access.permissions[k] === true)),
   );
 
   const res = await query(

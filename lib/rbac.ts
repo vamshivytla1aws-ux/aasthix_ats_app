@@ -312,9 +312,10 @@ export function baselineForRole(role: string): Record<BoardPermissionKey, boolea
     }
     case "admin": {
       // Complete access to the board except workspace-owner-only destructive/ownership actions
-      // (enforced via requireWorkspaceOwner() / assertCanDeleteWorkspace()).
+      // (workspace deletion, ownership transfer, Finance backup/restore, webhook secret rotation).
       const b = allFalse();
       for (const k of BOARD_PERMISSION_KEYS) b[k] = true;
+      b["finance.restore"] = false;
       return b;
     }
     case "hr":

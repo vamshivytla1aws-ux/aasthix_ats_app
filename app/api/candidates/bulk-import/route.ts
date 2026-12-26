@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
+import { jobAccessPredicate } from "@/lib/dataScope";
 import { parseResumeBuffer } from "@/lib/resumeParser";
 import { buildResumeBlobRecord } from "@/lib/resumeStorage";
 import { persistCandidateDerivedProfile } from "@/lib/candidateDerivedProfileDb";
@@ -244,6 +245,13 @@ export async function POST(request: Request) {
         if (!Number.isFinite(jobId) || jobId <= 0) {
           return NextResponse.json({ error: "Valid job_id is required when create_application is enabled." }, { status: 400 });
         }
+        const jobScope = await query(
+          `SELECT j.id FROM jobs j WHERE j.id = $1 AND ${jobAccessPredicate("j", "$2")} LIMIT 1`,
+          [jobId, user.user_id]
+        );
+        if (jobScope.rowCount === 0) {
+          return NextResponse.json({ error: "Job not found or access denied." }, { status: 404 });
+        }
       }
       if (rows.length === 0) return NextResponse.json({ error: "rows[] is required for JSON import." }, { status: 400 });
       if (rows.length > 50) return NextResponse.json({ error: "Maximum 50 rows per batch." }, { status: 400 });
@@ -297,10 +305,14 @@ export async function POST(request: Request) {
       const files = form.getAll("files").filter((x): x is File => x instanceof File);
       if (files.length > 50) return NextResponse.json({ error: "Maximum 50 resumes per batch." }, { status: 400 });
       const manifestRaw = form.get("manifest");
-      const manifest =
-        typeof manifestRaw === "string"
-          ? ((JSON.parse(manifestRaw) as { rows?: ImportRowInput[]; options?: ImportOptions }) || {})
-          : {};
+      let manifest: { rows?: ImportRowInput[]; options?: ImportOptions } = {};
+      if (typeof manifestRaw === "string") {
+        try {
+          manifest = (JSON.parse(manifestRaw) as { rows?: ImportRowInput[]; options?: ImportOptions }) || {};
+        } catch {
+          return NextResponse.json({ error: "Malformed JSON manifest." }, { status: 400 });
+        }
+      }
       const rows = Array.isArray(manifest.rows) ? manifest.rows : [];
       const options = manifest.options || {};
       const createApplication = Boolean(options.create_application);

@@ -4,6 +4,7 @@
  */
 
 import { fetchOpenAiChatCompletions, isAbortError, openAiChatTimeoutMs } from "@/lib/openaiChat";
+import { redactResumePiiForAi } from "@/lib/candidates/piiRedaction";
 import { getAiModelConfig } from "@/lib/ai/modelConfig";
 import { getMatchCache, matchCacheKey, setMatchCache } from "@/lib/aiMatcher/matchCache";
 import { isCompleteCategoryScores, reconcileOverallPercentage } from "@/lib/matchPipeline/scorer";
@@ -188,12 +189,11 @@ RETURN STRICT JSON ONLY:
   "summary": string
 }
 
-${candidateNameHint ? `Preferred candidate name if known from resume: ${candidateNameHint}\n` : ""}
 JD:
 ${jd.slice(0, 14_000)}
 
 RESUME:
-${resume.slice(0, 16_000)}`;
+${redactResumePiiForAi(resume, { fullName: candidateNameHint || null }).slice(0, 16_000)}`;
 
   /** Total HTTP attempts (default 4 ≈ 1 try + 3 retries on 429). */
   const maxAttempts = Math.min(8, Math.max(1, Number(process.env.MATCH_OPENAI_MAX_ATTEMPTS ?? 4)));

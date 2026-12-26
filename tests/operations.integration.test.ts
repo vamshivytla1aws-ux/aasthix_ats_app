@@ -6,7 +6,13 @@ import { currentInterviewAlert } from "@/lib/currentInterviewAlert";
 const state = vi.hoisted(() => ({
   db: null as PGlite | null,
   access: { user_id: 1, email: "owner@example.test", role: "workspace_owner", access_scope: "all",
-    permissions: { "jobs.view": true, "pipeline.view": true, "pipeline.manage": true } },
+    permissions: {
+      "jobs.view": true,
+      "pipeline.view": true,
+      "pipeline.manage": true,
+      "analytics.view": true,
+      "more_modules.view": true,
+    } },
 }));
 vi.mock("@/lib/db", () => ({
   query: async (sql: string, params?: unknown[]) => {

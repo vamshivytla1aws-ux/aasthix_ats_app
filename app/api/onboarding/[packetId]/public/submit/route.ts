@@ -1,11 +1,17 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
+import { checkSlidingRateLimit, getClientIp } from "@/lib/chat/rateLimit";
 import { appendCandidateActivity, ONBOARDING_DOC_FIELDS, saveOnboardingFiles } from "@/lib/onboarding";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request, { params }: { params: { packetId: string } }) {
+  const ip = getClientIp(request);
+  const rate = checkSlidingRateLimit(`onboarding:submit:${ip}`, 15, 10 * 60_000);
+  if (!rate.allowed) {
+    return NextResponse.json({ error: "Too many upload attempts. Please try again later." }, { status: 429 });
+  }
   const packetId = Number(params.packetId);
   const token = String(new URL(request.url).searchParams.get("token") || "").trim();
   if (!Number.isFinite(packetId) || packetId <= 0) {

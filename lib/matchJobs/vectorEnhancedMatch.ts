@@ -254,11 +254,13 @@ export async function runVectorEnhancedMatch(opts: {
     }
   }
 
+  const normalizedRows = rows.map((r) => ({ ...r, id: Number(r.id) }));
+
   const distRes = await query(
     `SELECT id, (resume_embedding <=> $1::vector) AS dist
      FROM candidates
      WHERE created_by_user_id = $2 AND resume_embedding IS NOT NULL AND id = ANY($3::bigint[])`,
-    [jdLiteral, userId, rows.map((r) => r.id)]
+    [jdLiteral, userId, normalizedRows.map((r) => r.id)]
   );
   const distById = new Map<number, number>();
   for (const d of distRes.rows as { id: number; dist: string | number }[]) {
@@ -266,7 +268,7 @@ export async function runVectorEnhancedMatch(opts: {
   }
 
   const quickById = new Map<number, number>();
-  for (const r of rows) {
+  for (const r of normalizedRows) {
     quickById.set(
       r.id,
       quickScore(jdText, {
@@ -280,7 +282,7 @@ export async function runVectorEnhancedMatch(opts: {
     );
   }
 
-  const sortedByDist = [...rows]
+  const sortedByDist = [...normalizedRows]
     .filter((r) => distById.has(r.id))
     .sort((a, b) => (distById.get(a.id)! ?? 9) - (distById.get(b.id)! ?? 9));
   const rerankPool = sortedByDist.slice(0, pairRerankTop);
@@ -327,7 +329,7 @@ export async function runVectorEnhancedMatch(opts: {
     return quickById.get(id) ?? 0;
   }
 
-  const globalOrder = [...rows].sort((a, b) => finalScoreFor(b.id) - finalScoreFor(a.id));
+  const globalOrder = [...normalizedRows].sort((a, b) => finalScoreFor(b.id) - finalScoreFor(a.id));
   const narrativeIds = new Set(globalOrder.slice(0, narrativeTop).map((r) => r.id));
 
   const preparedMap = new Map<number, VectorMatchPrepared>();

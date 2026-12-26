@@ -84,11 +84,29 @@ export async function listPacketsByCandidate(candidateId: number) {
   return res.rows;
 }
 
+const ALLOWED_ONBOARDING_EXTENSIONS = new Set([".pdf", ".png", ".jpg", ".jpeg"]);
+const MAX_ONBOARDING_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
+
+function matchesAllowedMagicBytes(bytes: Buffer, ext: string): boolean {
+  if (bytes.length < 4) return false;
+  if (ext === ".pdf") {
+    return bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46; // %PDF
+  }
+  if (ext === ".png") {
+    return bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+  }
+  if (ext === ".jpg" || ext === ".jpeg") {
+    return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  }
+  return false;
+}
+
 export async function saveOnboardingFiles(input: {
   packetId: number;
   filesByDoc: Array<{ docType: string; files: File[] }>;
 }) {
-  const uploadDir = path.join(process.cwd(), "public", "uploads", "onboarding", String(input.packetId));
+  // Store outside public/ so Aadhaar/PAN/bank proofs are NEVER served without auth.
+  const uploadDir = path.join(process.cwd(), ".private-uploads", "onboarding", String(input.packetId));
   await mkdir(uploadDir, { recursive: true });
   const accepted: Array<{
     doc_type: string;
@@ -101,17 +119,28 @@ export async function saveOnboardingFiles(input: {
 
   for (const row of input.filesByDoc) {
     for (const file of row.files) {
-      const ext = path.extname(file.name) || ".bin";
+      const ext = path.extname(file.name || "").toLowerCase();
+      if (!ALLOWED_ONBOARDING_EXTENSIONS.has(ext)) {
+        throw new Error(`Unsupported file type for "${file.name}". Allowed: PDF, PNG, JPG.`);
+      }
+      if (file.size <= 0 || file.size > MAX_ONBOARDING_FILE_BYTES) {
+        throw new Error(`File "${file.name}" must be between 1 byte and 10 MB.`);
+      }
+      const bytes = Buffer.from(await file.arrayBuffer());
+      if (!matchesAllowedMagicBytes(bytes, ext)) {
+        throw new Error(`File "${file.name}" contents do not match its ${ext} extension.`);
+      }
       const safeName = `${Date.now()}-${randomBytes(6).toString("hex")}${ext}`;
       const filePath = path.join(uploadDir, safeName);
-      const bytes = Buffer.from(await file.arrayBuffer());
       await writeFile(filePath, bytes);
+      const safeMime =
+        ext === ".pdf" ? "application/pdf" : ext === ".png" ? "image/png" : "image/jpeg";
       accepted.push({
         doc_type: row.docType,
-        file_name: file.name,
+        file_name: path.basename(file.name || safeName).slice(0, 200),
         file_url: `/uploads/onboarding/${input.packetId}/${safeName}`,
-        mime: file.type || null,
-        size_bytes: file.size,
+        mime: safeMime,
+        size_bytes: bytes.length,
         file_blob: bytes,
       });
     }

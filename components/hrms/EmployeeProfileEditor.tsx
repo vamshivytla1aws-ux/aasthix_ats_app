@@ -58,7 +58,7 @@ export default function EmployeeProfileEditor({ employee, onUpdated }: { employe
       <div className="flex flex-wrap gap-2">
         {!editing && <button type="button" className={UI.secondaryButton} onClick={() => { setDraft(draftFor(employee)); setEditing(true); setMessage(""); }}>Edit employee</button>}
         {me?.permissions["documents.view_all"] && <a className={UI.secondaryButton} href={`/hrms/documents?employeeId=${employee.id}`}>Manage documents</a>}
-        {employee.employment_status !== "inactive" && me?.user.id !== employee.id && <button type="button" className={UI.secondaryButton + " text-rose-700"} disabled={busy} onClick={() => void deactivate()}>Deactivate employee</button>}
+        {employee.employment_status !== "inactive" && Number(me?.user.id) !== Number(employee.id) && <button type="button" className={UI.secondaryButton + " text-rose-700"} disabled={busy} onClick={() => void deactivate()}>Deactivate employee</button>}
       </div>
     </div>
     {editing && <form onSubmit={save} className="mt-5 space-y-4">

@@ -146,6 +146,7 @@ describe("Admin, Settings & Audit Reliability", () => {
   });
 
   it("returns private, no-store on PAT creation and refuses password change when password_hash is null", async () => {
+    state.access.permissions = { ...state.access.permissions, "settings.manage": true };
     const patRes = await createPat(
       new Request("http://localhost/api/settings/developer/tokens", {
         method: "POST",

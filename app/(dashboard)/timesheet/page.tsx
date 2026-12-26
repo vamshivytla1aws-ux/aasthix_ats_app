@@ -610,7 +610,8 @@ export default function TimesheetPage() {
                                       type: "button" as const,
                                       label: "Reject",
                                       onClick: () => {
-                                        const note = window.prompt("Optional rejection reason:") || "";
+                                        const note = window.prompt("Optional rejection reason:");
+                                        if (note === null) return;
                                         void apiFetchJson("/api/timesheet/register", {
                                           method: "PATCH",
                                           headers: { "Content-Type": "application/json" },

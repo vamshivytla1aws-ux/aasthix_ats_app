@@ -135,10 +135,9 @@ function PipelinePageContent() {
   }>("/api/auth/me", dashboardFetcher, {
     refreshInterval: 120_000,
   });
-  const currentUserId = meData?.user?.id;
+  const currentUserId = meData?.user?.id != null ? Number(meData.user.id) : undefined;
   const canManage = useMemo(() => {
-    if (meError) return false;
-    if (!meData) return true;
+    if (meError || !meData) return false;
     const role = (meData.user?.role || "user").toLowerCase();
     return role === "admin" || role === "workspace_owner" || meData.permissions?.["pipeline.manage"] === true;
   }, [meData, meError]);

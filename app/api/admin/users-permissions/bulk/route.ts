@@ -58,6 +58,30 @@ export async function POST(request: Request) {
 
   try {
     await client.query("BEGIN");
+
+    if (action === "add_to_group" || action === "remove_from_group") {
+      const groupId = Number(value);
+      if (!Number.isInteger(groupId) || groupId <= 0) {
+        await client.query("ROLLBACK");
+        return NextResponse.json({ error: "Select a valid group." }, { status: 400, headers: NO_STORE });
+      }
+      if (!auth.isOwner) {
+        const grpRoles = await client.query(
+          `SELECT role_key FROM user_group_roles WHERE group_id = $1`,
+          [groupId],
+        );
+        const privileged = (grpRoles.rows as Array<{ role_key: string }>).some((r) =>
+          ["workspace_owner", "owner", "admin", "administrator"].includes(String(r.role_key).toLowerCase()),
+        );
+        if (privileged) {
+          await client.query("ROLLBACK");
+          return NextResponse.json(
+            { error: "Only the workspace owner can modify Admin or Owner group membership." },
+            { status: 403, headers: NO_STORE },
+          );
+        }
+      }
+    }
     const targetRes = await client.query(
       `SELECT id, email, role FROM users WHERE id = ANY($1::bigint[]) FOR UPDATE`,
       [userIds],
