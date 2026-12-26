@@ -360,11 +360,60 @@ export async function simulateRollback() {
 }
 
 export async function verifyBackup() {
+  const checkedAt = new Date().toISOString();
+  let dbReachable = false;
+  let migrationCount = 0;
+  let latestMigration: string | null = null;
+  let latestMigrationAt: string | null = null;
+
+  try {
+    await query("SELECT 1");
+    dbReachable = true;
+    const migRes = await query(
+      `SELECT COUNT(*)::int AS cnt,
+              MAX(file_name) AS latest_file,
+              MAX(applied_at) AS latest_at
+       FROM schema_migrations`
+    );
+    const row = migRes.rows[0] as { cnt?: number; latest_file?: string | null; latest_at?: string | Date | null } | undefined;
+    migrationCount = Number(row?.cnt || 0);
+    latestMigration = row?.latest_file ?? null;
+    latestMigrationAt = row?.latest_at ? new Date(row.latest_at).toISOString() : null;
+  } catch (err) {
+    return {
+      verified_at: checkedAt,
+      db_reachable: false,
+      point_in_time_recovery: false,
+      snapshot_status: "error" as const,
+      migration_count: 0,
+      latest_migration: null,
+      latest_migration_at: null,
+      last_backup_verified_at: null,
+      note: `Database check failed: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  const envPitr = process.env.DB_PITR_ENABLED === "true";
+  const lastBackupVerifiedAt = process.env.PG_BACKUP_LAST_VERIFIED_AT?.trim() || null;
+  const hasRecentDrill =
+    Boolean(lastBackupVerifiedAt) &&
+    Number.isFinite(Date.parse(lastBackupVerifiedAt as string)) &&
+    Date.now() - Date.parse(lastBackupVerifiedAt as string) <= 35 * 24 * 60 * 60 * 1000;
+
+  const snapshotStatus = dbReachable && hasRecentDrill ? ("ok" as const) : ("unverified" as const);
   return {
-    verified_at: new Date().toISOString(),
-    point_in_time_recovery: true,
-    snapshot_status: "ok",
-    note: "Verification endpoint confirms backup drill checklist and metadata readiness.",
+    verified_at: checkedAt,
+    db_reachable: dbReachable,
+    point_in_time_recovery: envPitr,
+    snapshot_status: snapshotStatus,
+    migration_count: migrationCount,
+    latest_migration: latestMigration,
+    latest_migration_at: latestMigrationAt,
+    last_backup_verified_at: lastBackupVerifiedAt,
+    note:
+      snapshotStatus === "ok"
+        ? "Database reachable and backup restore drill marker is within 35 days."
+        : "Database is reachable, but no recent restore-drill verification timestamp (PG_BACKUP_LAST_VERIFIED_AT) is recorded.",
   };
 }
 

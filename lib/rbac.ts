@@ -358,7 +358,8 @@ export function getEffectivePermissions(
   roleRaw: string | null | undefined,
   explicit: Map<string, boolean>,
   groupRoles: string[] = [],
-  customRoleGrants: Set<string> = new Set()
+  customRoleGrants: Set<string> = new Set(),
+  customRoleDenies: Set<string> = new Set()
 ): Record<string, boolean> {
   const role = normalizeRole(roleRaw);
   const permissions: Record<string, boolean> = {};
@@ -372,7 +373,8 @@ export function getEffectivePermissions(
       Boolean(baselineForRole(role)[key]) ||
       groupBaselines.some((gb) => Boolean(gb[key])) ||
       customRoleGrants.has(key);
-    permissions[key] = explicit.has(key) ? Boolean(explicit.get(key)) : base;
+    const effective = customRoleDenies.has(key) ? false : base;
+    permissions[key] = explicit.has(key) ? Boolean(explicit.get(key)) : effective;
   }
   if (process.env.AI_INTERVIEW_ENABLED === "false") {
     for (const key of BOARD_PERMISSION_KEYS) {
@@ -447,6 +449,7 @@ export async function loadUserAccess(userId:number,tokenVersion?:number, db: { q
 
   const groupRoles: string[] = [];
   const customRoleGrants = new Set<string>();
+  const customRoleDenies = new Set<string>();
   try {
     const grRes = await db.query(
       `SELECT DISTINCT gr.role_key
@@ -462,21 +465,23 @@ export async function loadUserAccess(userId:number,tokenVersion?:number, db: { q
 
     const customKeys = [...new Set([role, ...groupRoles])];
     const crRes = await db.query(
-      `SELECT DISTINCT rp.permission_key
+      `SELECT DISTINCT rp.permission_key, rp.allowed
        FROM rbac_roles rr
        JOIN rbac_role_permissions rp ON rp.role_id = rr.id
-       WHERE rr.is_active = TRUE AND rp.allowed = TRUE AND rr.role_key = ANY($1::text[])`,
+       WHERE rr.is_active = TRUE AND rr.role_key = ANY($1::text[])`,
       [customKeys]
     );
-    for (const r of crRes.rows as Array<{ permission_key: string }>) {
-      if (r.permission_key) customRoleGrants.add(r.permission_key);
+    for (const r of crRes.rows as Array<{ permission_key: string; allowed: boolean }>) {
+      if (!r.permission_key) continue;
+      if (r.allowed) customRoleGrants.add(r.permission_key);
+      else customRoleDenies.add(r.permission_key);
     }
   } catch (error) {
     const code = typeof error === "object" && error && "code" in error ? (error as { code?: unknown }).code : undefined;
     if (code !== "42P01" && code !== "42703") throw error;
   }
 
-  const permissions = getEffectivePermissions(role, explicit, groupRoles, customRoleGrants);
+  const permissions = getEffectivePermissions(role, explicit, groupRoles, customRoleGrants, customRoleDenies);
 
   return {
     user_id: Number(row.id),

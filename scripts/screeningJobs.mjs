@@ -7,14 +7,15 @@ import dotenv from "dotenv";
 import nodemailer from "nodemailer";
 import cron from "node-cron";
 import pg from "pg";
+import { buildDbSslConfig } from "./lib/dbSsl.mjs";
 
 dotenv.config({ path: path.join(process.cwd(), ".env.local") });
 
-const { DATABASE_URL, DB_SSL, SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS } = process.env;
+const { DATABASE_URL, SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS } = process.env;
 
 const pool = new pg.Pool({
   connectionString: DATABASE_URL,
-  ssl: DB_SSL === "true" ? { rejectUnauthorized: false } : false,
+  ssl: buildDbSslConfig(),
 });
 
 function escapeHtml(s) {

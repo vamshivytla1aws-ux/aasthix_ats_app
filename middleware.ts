@@ -65,7 +65,7 @@ export async function middleware(req: NextRequest) {
   if (!token) {
     const url = req.nextUrl.clone();
     url.pathname = pathname.startsWith("/hrms") || ["/salary", "/leave", "/attendance", "/timesheet", "/team-calendar"].some(path => pathname === path || pathname.startsWith(`${path}/`)) ? "/employee/login" : "/login";
-    url.searchParams.set("next", pathname);
+    url.searchParams.set("next", `${pathname}${req.nextUrl.search}`);
     if (req.cookies.has(passwordSetupCookieName)) url.searchParams.set("setup", "1");
     return NextResponse.redirect(url);
   }

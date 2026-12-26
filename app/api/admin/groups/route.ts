@@ -28,6 +28,53 @@ function toSlug(name: string) {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 48) || `group_${Date.now()}`;
 }
 
+async function validateRoleBindingsForActor(
+  roleKeys: string[],
+  auth: { isOwner: boolean; access: { permissions: Record<string, boolean> } }
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  for (const rk of roleKeys) {
+    const isBuiltIn = (APP_ROLES as readonly string[]).includes(rk);
+    if (isBuiltIn) {
+      if (!canDelegatedAdminAssignRole(auth.isOwner, rk)) {
+        return { ok: false, error: `Not allowed to bind role '${rk}' to a group.` };
+      }
+      continue;
+    }
+    const customRes = await query(
+      `SELECT r.id, r.is_active,
+              COALESCE(
+                (SELECT array_agg(rp.permission_key)
+                 FROM rbac_role_permissions rp
+                 WHERE rp.role_id = r.id AND rp.allowed = TRUE),
+                ARRAY[]::text[]
+              ) AS granted_keys
+       FROM rbac_roles r
+       WHERE r.role_key = $1
+       LIMIT 1`,
+      [rk]
+    );
+    if (customRes.rowCount === 0 || !(customRes.rows[0] as { is_active: boolean }).is_active) {
+      return { ok: false, error: `Unknown or inactive role '${rk}'.` };
+    }
+    if (!auth.isOwner) {
+      const granted = ((customRes.rows[0] as { granted_keys?: string[] }).granted_keys || []) as string[];
+      for (const pk of granted) {
+        const sensitive =
+          pk.startsWith("finance.") ||
+          pk.startsWith("payroll.") ||
+          pk === "salary.manage" ||
+          pk === "settings.manage" ||
+          pk === "access_control.manage" ||
+          pk === "audit.view";
+        if (sensitive && !auth.access.permissions[pk]) {
+          return { ok: false, error: `Cannot bind custom role '${rk}': grants '${pk}' outside your permissions.` };
+        }
+      }
+    }
+  }
+  return { ok: true };
+}
+
 export async function GET() {
   const auth = await requireAccessControlManager();
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status, headers: NO_STORE });
@@ -66,10 +113,9 @@ export async function POST(request: Request) {
   }
   const { name, description, role_keys, department_id, location_id } = parsed.data;
 
-  for (const rk of role_keys) {
-    if (!(APP_ROLES as readonly string[]).includes(rk) || !canDelegatedAdminAssignRole(auth.isOwner, rk)) {
-      return NextResponse.json({ error: `Not allowed to bind role '${rk}' to a group.` }, { status: 403, headers: NO_STORE });
-    }
+  const bindingCheck = await validateRoleBindingsForActor(role_keys, auth);
+  if (!bindingCheck.ok) {
+    return NextResponse.json({ error: bindingCheck.error }, { status: 403, headers: NO_STORE });
   }
 
   const slug = `${toSlug(name)}_${Date.now().toString(36).slice(-3)}`;
@@ -100,10 +146,9 @@ export async function PATCH(request: Request) {
   const { group_id, role_keys, add_user_ids, remove_user_ids } = parsed.data;
 
   if (role_keys) {
-    for (const rk of role_keys) {
-      if (!(APP_ROLES as readonly string[]).includes(rk) || !canDelegatedAdminAssignRole(auth.isOwner, rk)) {
-        return NextResponse.json({ error: `Not allowed to bind role '${rk}'.` }, { status: 403, headers: NO_STORE });
-      }
+    const bindingCheck = await validateRoleBindingsForActor(role_keys, auth);
+    if (!bindingCheck.ok) {
+      return NextResponse.json({ error: bindingCheck.error }, { status: 403, headers: NO_STORE });
     }
   }
 

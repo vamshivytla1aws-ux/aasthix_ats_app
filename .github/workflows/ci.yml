@@ -37,6 +37,7 @@ jobs:
         run: |
           npm run guard:side-effect-links
           npm run guard:missing-imports
+          node scripts/checkMigrations.mjs
 
       - name: ESLint
         run: npm run lint
@@ -48,3 +49,49 @@ jobs:
         env:
           NEXT_TELEMETRY_DISABLED: "1"
         run: npm run build
+
+  migrations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_password
+          POSTGRES_DB: ats_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d ats_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check migration hygiene
+        run: node scripts/checkMigrations.mjs
+
+      - name: Run migrations (fresh)
+        env:
+          DATABASE_URL: postgresql://postgres:ci_password@localhost:5432/ats_ci
+          DB_SSL: "false"
+        run: node scripts/runMigrations.mjs
+
+      - name: Run migrations (idempotent rerun)
+        env:
+          DATABASE_URL: postgresql://postgres:ci_password@localhost:5432/ats_ci
+          DB_SSL: "false"
+        run: node scripts/runMigrations.mjs

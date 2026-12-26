@@ -9,6 +9,7 @@
  */
 import bcrypt from "bcryptjs";
 import pg from "pg";
+import { buildDbSslConfig } from "./lib/dbSsl.mjs";
 
 const MIN_LEN = 8;
 
@@ -33,7 +34,7 @@ if (!process.env.DATABASE_URL) {
 const email = emailArg.trim().toLowerCase();
 const client = new pg.Client({
   connectionString: process.env.DATABASE_URL,
-  ssl: process.env.DB_SSL === "true" ? { rejectUnauthorized: false } : false,
+  ssl: buildDbSslConfig(),
 });
 
 await client.connect();

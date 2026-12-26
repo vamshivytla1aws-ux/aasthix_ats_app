@@ -12,6 +12,7 @@
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import dotenv from "dotenv";
+import { buildDbSslConfig } from "./lib/dbSsl.mjs";
 
 if (process.env.NODE_ENV !== "production") {
   dotenv.config({ path: ".env.local" });
@@ -42,7 +43,9 @@ const GROUP_BY_ROLE = {
 };
 
 async function main() {
-  const client = new pg.Client({ connectionString: dbUrl, ssl: dbUrl.includes("localhost") ? false : { rejectUnauthorized: false } });
+  const isLocal = dbUrl.includes("localhost") || dbUrl.includes("127.0.0.1");
+  const ssl = isLocal ? false : buildDbSslConfig({ ...process.env, DB_SSL: process.env.DB_SSL || "true" });
+  const client = new pg.Client({ connectionString: dbUrl, ssl });
   await client.connect();
   try {
     console.log(`\n=== Enterprise Access Control User Migration (${dryRun ? "DRY RUN — no writes" : "APPLY MODE"}) ===\n`);

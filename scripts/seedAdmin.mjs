@@ -1,5 +1,6 @@
 import pg from "pg";
 import bcrypt from "bcryptjs";
+import { buildDbSslConfig } from "./lib/dbSsl.mjs";
 
 const email = process.env.SEED_ADMIN_EMAIL?.trim().toLowerCase();
 const password = process.env.SEED_ADMIN_PASSWORD;
@@ -11,7 +12,7 @@ if (!email || !password) {
 
 const client = new pg.Client({
   connectionString: process.env.DATABASE_URL,
-  ssl: process.env.DB_SSL === "true" ? { rejectUnauthorized: false } : false,
+  ssl: buildDbSslConfig(),
 });
 
 const passwordHash = await bcrypt.hash(password, 12);

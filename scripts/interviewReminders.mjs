@@ -3,13 +3,13 @@ import dotenv from "dotenv";
 import nodemailer from "nodemailer";
 import cron from "node-cron";
 import { Pool } from "pg";
+import { buildDbSslConfig } from "./lib/dbSsl.mjs";
 
 // Load env
 dotenv.config({ path: path.join(process.cwd(), ".env.local") });
 
 const {
   DATABASE_URL,
-  DB_SSL,
   SMTP_HOST,
   SMTP_PORT,
   SMTP_USER,
@@ -26,7 +26,7 @@ const {
 // ----------------------
 const pool = new Pool({
   connectionString: DATABASE_URL,
-  ssl: DB_SSL === "true" ? { rejectUnauthorized: false } : false,
+  ssl: buildDbSslConfig(),
 });
 
 // ----------------------
@@ -149,70 +149,87 @@ async function sendInterviewWhatsAppReminder(row) {
 // Main Logic
 // ----------------------
 async function checkAndSendReminders() {
-  try {
-    console.log("⏳ Checking for upcoming interviews...");
+  const started = Date.now();
+  console.log("⏳ Checking for upcoming interviews...");
 
-    const result = await pool.query(`
-      SELECT 
-        a.id,
-        a.interview_datetime,
-        a.meet_link,
-        c.full_name AS candidate_full_name,
-        c.email AS candidate_email,
-        c.phone AS candidate_phone,
-        c.whatsapp_e164,
-        COALESCE(c.whatsapp_opt_in, false) AS whatsapp_opt_in,
-        j.title AS job_title
-      FROM applications a
-      JOIN candidates c ON a.candidate_id = c.id
-      JOIN jobs j ON a.job_id = j.id
-      WHERE 
-        a.interview_scheduled = true
-        AND a.reminder_sent = false
-        AND a.interview_datetime BETWEEN NOW() AND NOW() + INTERVAL '1 hour'
-    `);
+  const result = await pool.query(`
+    SELECT 
+      a.id,
+      a.interview_datetime,
+      a.meet_link,
+      c.full_name AS candidate_full_name,
+      c.email AS candidate_email,
+      c.phone AS candidate_phone,
+      c.whatsapp_e164,
+      COALESCE(c.whatsapp_opt_in, false) AS whatsapp_opt_in,
+      j.title AS job_title
+    FROM applications a
+    JOIN candidates c ON a.candidate_id = c.id
+    JOIN jobs j ON a.job_id = j.id
+    WHERE 
+      a.interview_scheduled = true
+      AND a.reminder_sent = false
+      AND a.interview_datetime BETWEEN NOW() AND NOW() + INTERVAL '1 hour'
+  `);
 
-    if (result.rows.length === 0) {
-      console.log("ℹ️ No interviews in next 1 hour");
-      return;
+  let sent = 0;
+  for (const row of result.rows) {
+    try {
+      await sendInterviewEmail(row);
+      await sendInterviewWhatsAppReminder(row).catch((waErr) => {
+        console.warn("⚠️ WhatsApp reminder error (non-fatal):", waErr?.message || waErr);
+      });
+
+      await pool.query(
+        `UPDATE applications SET reminder_sent = true WHERE id = $1`,
+        [row.id]
+      );
+      sent += 1;
+      console.log("📧 Email sent for application:", row.id);
+    } catch (err) {
+      console.error("❌ Email failed for application:", row.id, err);
     }
-
-    for (const row of result.rows) {
-      try {
-        await sendInterviewEmail(row);
-        await sendInterviewWhatsAppReminder(row).catch((waErr) => {
-          console.warn("⚠️ WhatsApp reminder error (non-fatal):", waErr?.message || waErr);
-        });
-
-        // Mark reminder sent
-        await pool.query(
-          `UPDATE applications SET reminder_sent = true WHERE id = $1`,
-          [row.id]
-        );
-
-        console.log("📧 Email sent to:", row.candidate_email);
-      } catch (err) {
-        console.error("❌ Email failed:", err);
-      }
-    }
-  } catch (err) {
-    console.error("❌ Error fetching interviews:", err);
   }
+
+  console.log(
+    JSON.stringify({
+      job: "interview-reminders",
+      status: "ok",
+      checked: result.rows.length,
+      sent,
+      duration_ms: Date.now() - started,
+      at: new Date().toISOString(),
+    })
+  );
+  return sent;
 }
 
 // ----------------------
-// Run Once (for testing)
+// Run Once or Schedule
 // ----------------------
 if (process.argv.includes("--once")) {
-  checkAndSendReminders().then(() => {
-    console.log("✅ Done");
-    process.exit(0);
+  checkAndSendReminders()
+    .then(async () => {
+      await pool.end().catch(() => {});
+      process.exit(0);
+    })
+    .catch(async (err) => {
+      console.error(
+        JSON.stringify({
+          job: "interview-reminders",
+          status: "error",
+          error: err instanceof Error ? err.message : String(err),
+          at: new Date().toISOString(),
+        })
+      );
+      await pool.end().catch(() => {});
+      process.exit(1);
+    });
+} else {
+  cron.schedule("*/5 * * * *", () => {
+    checkAndSendReminders().catch((err) => {
+      console.error("❌ Error fetching interviews:", err);
+    });
   });
+  console.log("[interview-reminders] cron scheduled every 5m (use --once for single run)");
 }
-
-// ----------------------
-// Cron Job (every 5 min)
-// ----------------------
-cron.schedule("*/5 * * * *", () => {
-  checkAndSendReminders();
-});

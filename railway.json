@@ -7,7 +7,7 @@
   "deploy": {
     "restartPolicyType": "ON_FAILURE",
     "restartPolicyMaxRetries": 10,
-    "healthcheckPath": "/api/desktop/health",
+    "healthcheckPath": "/api/health",
     "healthcheckTimeout": 180,
     "startCommand": "npm start"
   }
