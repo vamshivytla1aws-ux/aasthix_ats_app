@@ -68,9 +68,15 @@ export async function POST(request: Request, context: { params: { id: string } }
   }
 
   const provider = parsed.data.provider || offer.esign_provider || "built_in";
+  const offerKind = offer.offer_kind === "internship" ? "internship" : "employment";
+  const isInternship = offerKind === "internship";
   const offerRef = formatOfferReference(offer.id, offer.created_at);
-  const subject = offer.rendered_subject || `Offer of Employment: ${offer.designation} at ${offer.company_name} (${offerRef})`;
-  const filename = buildOfferPdfFilename(offer.candidate_name, false);
+  const subject =
+    offer.rendered_subject ||
+    (isInternship
+      ? `Internship Offer Letter - ${offer.designation} (${offerRef})`
+      : `Offer of Employment: ${offer.designation} at ${offer.company_name} (${offerRef})`);
+  const filename = buildOfferPdfFilename(offer.candidate_name, false, offerKind);
 
   const { buffer: pdfBuffer, sha256: pdfSha256 } = await generatePdfForOfferRow(offer);
   const builtIn = provider === "built_in" ? createOfferSigningToken() : null;
@@ -126,9 +132,10 @@ export async function POST(request: Request, context: { params: { id: string } }
   // Send offer email with PDF attachment (non-blocking for provider-dispatched envelopes)
   let emailSent = false;
   if (send_email) {
+    const letterNoun = isInternship ? "internship offer letter" : "offer letter";
     const emailBody = publicSigningUrl
-      ? `Dear ${offer.candidate_name || "Candidate"},\n\nCongratulations! We are excited to share your offer letter (${offerRef}) for the role of ${offer.designation} at ${offer.company_name}.\n\nPlease review the attached PDF and sign electronically using your secure link:\n${publicSigningUrl}\n\nWarm regards,\n${offer.signatory_name || offer.company_name}`
-      : `Dear ${offer.candidate_name || "Candidate"},\n\nCongratulations! We are excited to share your offer letter (${offerRef}) for the role of ${offer.designation} at ${offer.company_name}.\n\nYou will receive a separate e-signature request from ${provider === "zoho_sign" ? "Zoho Sign" : "DocuSign"} shortly. A copy of your offer letter PDF is also attached.\n\nWarm regards,\n${offer.signatory_name || offer.company_name}`;
+      ? `Dear ${offer.candidate_name || "Candidate"},\n\nCongratulations! We are excited to share your ${letterNoun} (${offerRef}) for the role of ${offer.designation} at ${offer.company_name}.\n\nPlease review the attached PDF and sign electronically using your secure link:\n${publicSigningUrl}\n\nWarm regards,\n${offer.signatory_name || offer.company_name}`
+      : `Dear ${offer.candidate_name || "Candidate"},\n\nCongratulations! We are excited to share your ${letterNoun} (${offerRef}) for the role of ${offer.designation} at ${offer.company_name}.\n\nYou will receive a separate e-signature request from ${provider === "zoho_sign" ? "Zoho Sign" : "DocuSign"} shortly. A copy of your ${letterNoun} PDF is also attached.\n\nWarm regards,\n${offer.signatory_name || offer.company_name}`;
 
     const mailResult = await sendEmailMessage({
       to: [offer.candidate_email],

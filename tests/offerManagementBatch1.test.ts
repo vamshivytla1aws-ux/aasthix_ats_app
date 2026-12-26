@@ -13,14 +13,16 @@ vi.mock("@/lib/db", () => ({
 vi.mock("@/lib/auditLog", () => ({ writeAuditLog: vi.fn(async () => {}) }));
 
 import {
+  buildInternshipCertificateFilename,
   buildOfferMergeValues,
   buildOfferPdfFilename,
   buildSampleOfferValues,
+  computeEndDateIso,
   findUnknownMergeFields,
   formatOfferCurrency,
   renderOfferTemplate,
 } from "@/lib/offers/templates";
-import { generateOfferPdf, sanitizeForPdfWinAnsi } from "@/lib/offers/pdf";
+import { generateInternshipCertificatePdf, generateOfferPdf, sanitizeForPdfWinAnsi } from "@/lib/offers/pdf";
 import { computeOfferBreakupTotals, formatLpaLabel } from "@/lib/offers/ctcBreakup";
 import { normalizeSignaturePng } from "@/lib/offers/signatureImage";
 import { PDFDocument } from "pdf-lib";
@@ -60,11 +62,14 @@ describe("Offer Management & E-Signature — Batch 1", () => {
     `);
     const sql = readFileSync("migrations/0141_offer_management_and_esign.sql", "utf8");
     const sqlBrand = readFileSync("migrations/0143_offer_letter_brand_and_breakup.sql", "utf8");
+    const sqlIntern = readFileSync("migrations/0144_internship_offer_letters.sql", "utf8");
     // Apply twice to verify full idempotency
     await state.db.exec(sql);
     await state.db.exec(sql);
     await state.db.exec(sqlBrand);
     await state.db.exec(sqlBrand);
+    await state.db.exec(sqlIntern);
+    await state.db.exec(sqlIntern);
   }, 25_000);
 
   beforeEach(() => {
@@ -75,11 +80,75 @@ describe("Offer Management & E-Signature — Batch 1", () => {
     await state.db?.close();
   });
 
-  it("applies migrations 0141 & 0143 idempotently and seeds India offer templates + branding", async () => {
+  it("applies migrations 0141, 0143 & 0144 idempotently and seeds India offer templates + branding", async () => {
     const res = await state.db!.query<{ slug: string }>("SELECT slug FROM offer_templates ORDER BY slug ASC");
-    expect(res.rows.map((r) => r.slug)).toEqual(["aasthix_official_4page", "contractor_agreement_in", "standard_full_time_in"]);
+    expect(res.rows.map((r) => r.slug)).toEqual([
+      "aasthix_official_4page",
+      "aasthix_unpaid_internship",
+      "contractor_agreement_in",
+      "standard_full_time_in",
+    ]);
     const brand = await state.db!.query<{ default_signatory_name: string }>("SELECT default_signatory_name FROM offer_brand_settings WHERE id = 1");
     expect(brand.rows[0].default_signatory_name).toBe("T KRISHNA SIMHA");
+  });
+
+  it("generates exact 2-page internship offer PDFs (unpaid & stipend) and 1-page landscape completion certificate", async () => {
+    expect(buildOfferPdfFilename("Anchal Khandelwal", false, "internship")).toBe("Anchal_Khandelwal_Internship_Offer_Letter.pdf");
+    expect(buildOfferPdfFilename("Anchal Khandelwal", true, "internship")).toBe("Anchal_Khandelwal_Internship_Offer_Letter_Signed.pdf");
+    expect(buildInternshipCertificateFilename("Anchal Khandelwal")).toBe("Anchal_Khandelwal_Internship_Certificate.pdf");
+    expect(computeEndDateIso("2027-01-01", 3)).toBe("2027-03-31");
+    expect(computeEndDateIso("2027-01-01", 6)).toBe("2027-06-30");
+
+    const unpaidPdf = await generateOfferPdf({
+      offerId: 55,
+      offerKind: "internship",
+      durationMonths: 3,
+      monthlyStipend: null,
+      companyName: "AASTHIX TALENT",
+      candidateName: "Anchal Khandelwal",
+      designation: "Frontend Engineering Intern",
+      department: "Engineering",
+      workLocation: "Hyderabad / Hybrid",
+      ctcAnnual: 0,
+      joiningDate: "2027-01-01",
+      renderedBody: "",
+    });
+    const unpaidDoc = await PDFDocument.load(unpaidPdf.buffer);
+    expect(unpaidDoc.getPageCount()).toBe(2);
+
+    const paidPdf = await generateOfferPdf({
+      offerId: 56,
+      offerKind: "internship",
+      durationMonths: 6,
+      monthlyStipend: 15000,
+      companyName: "AASTHIX TALENT",
+      candidateName: "Anchal Khandelwal",
+      designation: "Backend Engineering Intern",
+      department: "Engineering",
+      workLocation: "Bengaluru / Hybrid",
+      ctcAnnual: 0,
+      joiningDate: "2027-01-01",
+      renderedBody: "",
+    });
+    const paidDoc = await PDFDocument.load(paidPdf.buffer);
+    expect(paidDoc.getPageCount()).toBe(2);
+    expect(paidPdf.sha256).not.toBe(unpaidPdf.sha256);
+
+    const cert = await generateInternshipCertificatePdf({
+      offerId: 55,
+      companyName: "AASTHIX TALENT",
+      candidateName: "Anchal Khandelwal",
+      designation: "Frontend Engineering Intern",
+      department: "Engineering",
+      durationMonths: 6,
+      startDate: "2027-01-01",
+      endDate: "2027-06-30",
+      issueDate: "2027-07-01",
+    });
+    const certDoc = await PDFDocument.load(cert.buffer);
+    expect(certDoc.getPageCount()).toBe(1);
+    const { width, height } = certDoc.getPage(0).getSize();
+    expect(width).toBeGreaterThan(height); // landscape A4
   });
 
   it("matches the exact 18 LPA AASTHIX CTC breakup and renders an exact 4-page branded PDF", async () => {

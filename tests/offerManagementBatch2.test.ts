@@ -42,6 +42,7 @@ import { POST as submitOffer } from "@/app/api/offers/[id]/submit/route";
 import { POST as approveOffer } from "@/app/api/offers/[id]/approve/route";
 import { POST as sendOffer } from "@/app/api/offers/[id]/send/route";
 import { GET as downloadOfferPdf } from "@/app/api/offers/[id]/pdf/route";
+import { GET as downloadCertificatePdf } from "@/app/api/offers/[id]/certificate/route";
 import { GET as publicGetOffer, POST as publicPostOffer } from "@/app/api/public/offers/[token]/route";
 
 const recruiter: AuthAccess = {
@@ -86,6 +87,7 @@ describe("Offer Management & E-Signature — Batch 2 full workflow", () => {
     `);
     await state.db.exec(readFileSync("migrations/0141_offer_management_and_esign.sql", "utf8"));
     await state.db.exec(readFileSync("migrations/0143_offer_letter_brand_and_breakup.sql", "utf8"));
+    await state.db.exec(readFileSync("migrations/0144_internship_offer_letters.sql", "utf8"));
   }, 25_000);
 
   afterAll(async () => {
@@ -235,5 +237,89 @@ describe("Offer Management & E-Signature — Batch 2 full workflow", () => {
     expect(pdfRes.headers.get("content-type")).toBe("application/pdf");
     expect(pdfRes.headers.get("content-disposition")).toContain("Anchal_Khandelwal_Offer_Letter_Signed.pdf");
     expect(Buffer.from(await pdfRes.arrayBuffer()).subarray(0, 5).toString("ascii")).toBe("%PDF-");
+
+    // Employment offers must NOT generate an internship certificate
+    const wrongCertRes = await downloadCertificatePdf(
+      new Request(`http://localhost/api/offers/${offerId}/certificate`),
+      { params: { id: String(offerId) } }
+    );
+    expect(wrongCertRes.status).toBe(400);
+  });
+
+  it("supports unpaid 6-month internship create -> approve -> send -> sign -> 2-page PDF & completion certificate", async () => {
+    state.access = recruiter;
+    const createRes = await createOffer(
+      new Request("http://localhost/api/offers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          application_id: 1,
+          offer_kind: "internship",
+          designation: "Software Engineering Intern",
+          duration_months: 6,
+          joining_date: "2027-01-01",
+          expiry_date: "2027-12-31",
+          monthly_stipend: null,
+          approval_steps: [{ step_label: "Owner Approval", approver_role: "workspace_owner", approver_user_id: 3 }],
+        }),
+      })
+    );
+    expect(createRes.status).toBe(201);
+    const created = await createRes.json();
+    const offerId = Number(created.offer.id);
+    expect(created.offer.offer_kind).toBe("internship");
+    expect(Number(created.offer.duration_months)).toBe(6);
+    expect(String(created.offer.end_date).slice(0, 10)).toBe("2027-06-30");
+    expect(created.offer.monthly_stipend).toBeNull();
+    expect(Number(created.offer.ctc_annual)).toBe(0);
+    expect(created.offer.rendered_subject).toContain("Internship Offer Letter");
+
+    // Submit & approve
+    expect((await submitOffer(new Request(`http://localhost/api/offers/${offerId}/submit`, { method: "POST" }), { params: { id: String(offerId) } })).status).toBe(200);
+    state.access = owner;
+    expect((await approveOffer(new Request(`http://localhost/api/offers/${offerId}/approve`, { method: "POST", body: JSON.stringify({ decision: "approve" }) }), { params: { id: String(offerId) } })).status).toBe(200);
+
+    // Send & check internship email filename
+    state.access = recruiter;
+    const prevCount = state.sentEmails.length;
+    const sendRes = await sendOffer(
+      new Request(`http://localhost/api/offers/${offerId}/send`, {
+        method: "POST",
+        body: JSON.stringify({ provider: "built_in", send_email: true, send_whatsapp: false }),
+      }),
+      { params: { id: String(offerId) } }
+    );
+    expect(sendRes.status).toBe(200);
+    const sent = await sendRes.json();
+    expect(state.sentEmails.length).toBe(prevCount + 1);
+    expect(state.sentEmails[prevCount].attachments?.[0].filename).toBe("Anchal_Khandelwal_Internship_Offer_Letter.pdf");
+
+    const token = String(sent.signing_url).split("/offer/")[1];
+    const pubData = await (await publicGetOffer(new Request(`http://localhost/api/public/offers/${token}`), { params: { token } })).json();
+    expect(pubData.offer_kind).toBe("internship");
+    expect(pubData.duration_months).toBe(6);
+    expect(pubData.monthly_stipend).toBeNull();
+
+    // Sign
+    expect((await publicPostOffer(
+      new Request(`http://localhost/api/public/offers/${token}`, {
+        method: "POST",
+        body: JSON.stringify({ action: "sign", signed_name: "Anchal Khandelwal", accept_terms: true }),
+      }),
+      { params: { token } }
+    )).status).toBe(200);
+
+    // Signed internship offer PDF filename
+    const pdfRes = await downloadOfferPdf(new Request(`http://localhost/api/offers/${offerId}/pdf`), { params: { id: String(offerId) } });
+    expect(pdfRes.status).toBe(200);
+    expect(pdfRes.headers.get("content-disposition")).toContain("Anchal_Khandelwal_Internship_Offer_Letter_Signed.pdf");
+
+    // 1-click Completion Certificate PDF
+    const certRes = await downloadCertificatePdf(new Request(`http://localhost/api/offers/${offerId}/certificate`), { params: { id: String(offerId) } });
+    expect(certRes.status).toBe(200);
+    expect(certRes.headers.get("content-type")).toBe("application/pdf");
+    expect(certRes.headers.get("content-disposition")).toContain("Anchal_Khandelwal_Internship_Certificate.pdf");
+    expect(certRes.headers.get("x-certificate-pdf-sha256")).toMatch(/^[a-f0-9]{64}$/);
+    expect(Buffer.from(await certRes.arrayBuffer()).subarray(0, 5).toString("ascii")).toBe("%PDF-");
   });
 });

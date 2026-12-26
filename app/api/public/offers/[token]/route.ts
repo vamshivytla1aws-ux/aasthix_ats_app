@@ -79,6 +79,10 @@ export async function GET(request: Request, context: { params: { token: string }
   return NextResponse.json(
     {
       offer_ref: formatOfferReference(offer.id, offer.created_at),
+      offer_kind: offer.offer_kind === "internship" ? "internship" : "employment",
+      duration_months: offer.duration_months ?? null,
+      end_date: offer.end_date ?? null,
+      monthly_stipend: offer.monthly_stipend ?? null,
       status: offer.status,
       company_name: offer.company_name,
       candidate_name: offer.candidate_name,

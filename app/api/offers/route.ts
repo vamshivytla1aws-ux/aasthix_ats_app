@@ -5,7 +5,7 @@ import { requirePermission } from "@/lib/rbac";
 import { candidateAccessPredicate } from "@/lib/dataScope";
 import { parsePositiveInt } from "@/lib/security";
 import { writeAuditLog } from "@/lib/auditLog";
-import { formatOfferReference } from "@/lib/offers/templates";
+import { computeEndDateIso, formatOfferReference } from "@/lib/offers/templates";
 import { getOfferWithDetails, OFFER_SELECT_COLUMNS, renderOfferSnapshot } from "@/lib/offers/service";
 import { buildDefaultBreakupForCtc } from "@/lib/offers/ctcBreakup";
 import { getOfferBrandSettings } from "@/lib/offers/branding";
@@ -24,13 +24,17 @@ const approvalStepSchema = z.object({
 const createOfferSchema = z.object({
   application_id: z.coerce.number().int().positive(),
   template_id: z.coerce.number().int().positive().optional().nullable(),
+  offer_kind: z.enum(["employment", "internship"]).default("employment"),
+  duration_months: z.coerce.number().int().min(1).max(24).optional().nullable(),
+  end_date: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+  monthly_stipend: z.coerce.number().finite().min(0).max(10_000_000).optional().nullable(),
   designation: z.string().trim().min(2).max(160).optional(),
   company_name: z.string().trim().min(1).max(160).optional(),
   department: z.string().trim().max(120).optional().nullable(),
   work_location: z.string().trim().max(160).optional().nullable(),
   employment_type: z.string().trim().max(60).optional(),
   currency: z.string().trim().min(3).max(6).default("INR"),
-  ctc_annual: z.coerce.number().finite().min(0).max(500_000_000),
+  ctc_annual: z.coerce.number().finite().min(0).max(500_000_000).default(0),
   fixed_pay: z.coerce.number().finite().min(0).max(500_000_000).optional().nullable(),
   variable_pay: z.coerce.number().finite().min(0).max(500_000_000).optional().nullable(),
   joining_bonus: z.coerce.number().finite().min(0).max(500_000_000).optional().nullable(),
@@ -176,7 +180,8 @@ export async function POST(request: Request) {
       job_emp_type: string | null;
     };
 
-    // Load template (explicit or default)
+    // Load template (explicit, internship default, or default active)
+    const isInternship = input.offer_kind === "internship";
     type TemplateRow = { id: number; subject_template: string; body_template: string; default_expiry_days: number };
     let templateRow: TemplateRow | null = null;
     if (input.template_id) {
@@ -190,12 +195,21 @@ export async function POST(request: Request) {
       }
       templateRow = tRes.rows[0] as TemplateRow;
     } else if (!input.custom_body) {
-      const tRes = await client.query(
-        `SELECT id, subject_template, body_template, default_expiry_days
-         FROM offer_templates WHERE is_active = TRUE
-         ORDER BY is_default DESC, id ASC LIMIT 1`
-      );
-      templateRow = (tRes.rows[0] as TemplateRow | undefined) ?? null;
+      if (isInternship) {
+        const tRes = await client.query(
+          `SELECT id, subject_template, body_template, default_expiry_days
+           FROM offer_templates WHERE slug = 'aasthix_unpaid_internship' AND is_active = TRUE LIMIT 1`
+        );
+        templateRow = (tRes.rows[0] as TemplateRow | undefined) ?? null;
+      }
+      if (!templateRow) {
+        const tRes = await client.query(
+          `SELECT id, subject_template, body_template, default_expiry_days
+           FROM offer_templates WHERE is_active = TRUE
+           ORDER BY is_default DESC, id ASC LIMIT 1`
+        );
+        templateRow = (tRes.rows[0] as TemplateRow | undefined) ?? null;
+      }
     }
 
     // Auto-increment version for this application
@@ -207,24 +221,36 @@ export async function POST(request: Request) {
 
     const expiryDate =
       input.expiry_date ||
-      new Date(Date.now() + (templateRow?.default_expiry_days ?? 7) * 86_400_000).toISOString().slice(0, 10);
+      new Date(Date.now() + (templateRow?.default_expiry_days ?? (isInternship ? 3 : 7)) * 86_400_000).toISOString().slice(0, 10);
 
     const provider = input.esign_provider || getDefaultEsignProvider();
     const designation = input.designation || app.job_title;
     const companyName = input.company_name || app.job_company || "AASTHIX";
     const workLocation = input.work_location ?? app.job_location ?? "India";
-    const employmentType = input.employment_type || app.job_emp_type || "Full Time";
+    const employmentType = isInternship ? (input.employment_type || "Internship") : (input.employment_type || app.job_emp_type || "Full Time");
+    const durationMonths = isInternship ? (input.duration_months ?? 6) : null;
+    const endDate = isInternship
+      ? (input.end_date || computeEndDateIso(input.joining_date ?? null, durationMonths))
+      : null;
+    const monthlyStipend =
+      isInternship && input.monthly_stipend != null && input.monthly_stipend > 0
+        ? input.monthly_stipend
+        : null;
+    const effectiveCtc = isInternship ? 0 : input.ctc_annual;
 
     const creatorRes = await client.query(`SELECT full_name FROM users WHERE id = $1 LIMIT 1`, [user.user_id]);
     const creatorName = String((creatorRes.rows[0] as { full_name?: string })?.full_name || "Talent Team");
     const branding = await getOfferBrandSettings(false);
-    const resolvedBreakup = input.ctc_breakup && Object.keys(input.ctc_breakup).length > 0
-      ? input.ctc_breakup
-      : buildDefaultBreakupForCtc(input.ctc_annual);
+    const resolvedBreakup = isInternship
+      ? {}
+      : input.ctc_breakup && Object.keys(input.ctc_breakup).length > 0
+        ? input.ctc_breakup
+        : buildDefaultBreakupForCtc(effectiveCtc);
 
     const insRes = await client.query(
       `INSERT INTO offers (
         application_id, candidate_id, job_id, template_id, version,
+        offer_kind, duration_months, end_date, monthly_stipend,
         designation, company_name, department, work_location, employment_type,
         currency, ctc_annual, fixed_pay, variable_pay, joining_bonus,
         probation_months, notice_period_days, joining_date, expiry_date,
@@ -232,11 +258,12 @@ export async function POST(request: Request) {
         candidate_address, ctc_breakup
       ) VALUES (
         $1, $2, $3, $4, $5,
-        $6, $7, $8, $9, $10,
-        $11, $12, $13, $14, $15,
-        $16, $17, $18, $19,
-        $20, $21, $22, $23, 'draft', $24,
-        $25, $26::jsonb
+        $6, $7, $8, $9,
+        $10, $11, $12, $13, $14,
+        $15, $16, $17, $18, $19,
+        $20, $21, $22, $23,
+        $24, $25, $26, $27, 'draft', $28,
+        $29, $30::jsonb
       ) RETURNING *`,
       [
         app.id,
@@ -244,18 +271,22 @@ export async function POST(request: Request) {
         app.job_id,
         templateRow?.id ?? null,
         nextVersion,
+        input.offer_kind,
+        durationMonths,
+        endDate,
+        monthlyStipend,
         designation,
         companyName,
         input.department ?? null,
         workLocation,
         employmentType,
         input.currency.toUpperCase(),
-        input.ctc_annual,
-        input.fixed_pay ?? null,
-        input.variable_pay ?? null,
-        input.joining_bonus ?? null,
-        input.probation_months,
-        input.notice_period_days,
+        effectiveCtc,
+        isInternship ? null : (input.fixed_pay ?? null),
+        isInternship ? null : (input.variable_pay ?? null),
+        isInternship ? null : (input.joining_bonus ?? null),
+        isInternship ? 0 : input.probation_months,
+        isInternship ? 7 : input.notice_period_days,
         input.joining_date ?? null,
         expiryDate,
         input.signatory_name ?? branding.default_signatory_name ?? creatorName,
@@ -270,8 +301,16 @@ export async function POST(request: Request) {
     const created = insRes.rows[0] as { id: number; created_at: string };
 
     // Render initial snapshot
-    const subjectTpl = input.custom_subject || templateRow?.subject_template || "Offer of Employment: {{designation}} at {{company_name}}";
-    const bodyTpl = input.custom_body || templateRow?.body_template || "Dear {{candidate_name}},\n\nWe are pleased to offer you the position of {{designation}} at {{company_name}} with an annual CTC of {{ctc_annual}}.";
+    const subjectTpl =
+      input.custom_subject ||
+      templateRow?.subject_template ||
+      (isInternship ? "Internship Offer Letter - {{designation}}" : "Offer of Employment: {{designation}} at {{company_name}}");
+    const bodyTpl =
+      input.custom_body ||
+      templateRow?.body_template ||
+      (isInternship
+        ? "Dear {{candidate_name}},\n\nWe are pleased to offer you an internship opportunity with {{company_name}} as {{designation}} in our {{department}} team, subject to the terms and conditions set out in this letter and Annexure A."
+        : "Dear {{candidate_name}},\n\nWe are pleased to offer you the position of {{designation}} at {{company_name}} with an annual CTC of {{ctc_annual}}.");
     const rendered = renderOfferSnapshot(
       {
         id: created.id,
@@ -285,14 +324,14 @@ export async function POST(request: Request) {
         work_location: workLocation,
         employment_type: employmentType,
         currency: input.currency.toUpperCase(),
-        ctc_annual: input.ctc_annual,
-        fixed_pay: input.fixed_pay ?? null,
-        variable_pay: input.variable_pay ?? null,
-        joining_bonus: input.joining_bonus ?? null,
+        ctc_annual: effectiveCtc,
+        fixed_pay: isInternship ? null : (input.fixed_pay ?? null),
+        variable_pay: isInternship ? null : (input.variable_pay ?? null),
+        joining_bonus: isInternship ? null : (input.joining_bonus ?? null),
         joining_date: input.joining_date ?? null,
         expiry_date: expiryDate,
-        probation_months: input.probation_months,
-        notice_period_days: input.notice_period_days,
+        probation_months: isInternship ? 0 : input.probation_months,
+        notice_period_days: isInternship ? 7 : input.notice_period_days,
         signatory_name: input.signatory_name ?? creatorName,
         signatory_title: input.signatory_title ?? "Talent & Operations",
       },
@@ -330,8 +369,15 @@ export async function POST(request: Request) {
         created.id,
         user.user_id,
         creatorName,
-        `Created offer v${nextVersion} (${formatOfferReference(created.id, created.created_at)})`,
-        JSON.stringify({ version: nextVersion, ctc_annual: input.ctc_annual, currency: input.currency.toUpperCase() }),
+        `Created ${isInternship ? "internship " : ""}offer v${nextVersion} (${formatOfferReference(created.id, created.created_at)})`,
+        JSON.stringify({
+          version: nextVersion,
+          offer_kind: input.offer_kind,
+          duration_months: durationMonths,
+          monthly_stipend: monthlyStipend,
+          ctc_annual: effectiveCtc,
+          currency: input.currency.toUpperCase(),
+        }),
       ]
     );
 

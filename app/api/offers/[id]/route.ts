@@ -14,6 +14,10 @@ const NO_STORE = { "Cache-Control": "private, no-store" };
 
 const patchOfferSchema = z.object({
   action: z.enum(["update", "withdraw"]).default("update"),
+  offer_kind: z.enum(["employment", "internship"]).optional(),
+  duration_months: z.coerce.number().int().min(1).max(24).optional().nullable(),
+  end_date: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+  monthly_stipend: z.coerce.number().finite().min(0).max(10_000_000).optional().nullable(),
   designation: z.string().trim().min(2).max(160).optional(),
   company_name: z.string().trim().min(1).max(160).optional(),
   department: z.string().trim().max(120).optional().nullable(),
@@ -115,6 +119,10 @@ export async function PATCH(request: Request, context: { params: { id: string } 
     updates.push(`${col} = $${params.length}`);
   };
 
+  if (body.offer_kind !== undefined) push("offer_kind", body.offer_kind);
+  if (body.duration_months !== undefined) push("duration_months", body.duration_months);
+  if (body.end_date !== undefined) push("end_date", body.end_date);
+  if (body.monthly_stipend !== undefined) push("monthly_stipend", body.monthly_stipend);
   if (body.designation !== undefined) push("designation", body.designation);
   if (body.company_name !== undefined) push("company_name", body.company_name);
   if (body.department !== undefined) push("department", body.department);

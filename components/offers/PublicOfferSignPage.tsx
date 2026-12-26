@@ -6,6 +6,10 @@ import { formatOfferCurrency, formatOfferDate } from "@/lib/offers/templates";
 
 type PublicOfferData = {
   offer_ref: string;
+  offer_kind?: "employment" | "internship";
+  duration_months?: number | null;
+  end_date?: string | null;
+  monthly_stipend?: string | number | null;
   status: string;
   company_name: string;
   candidate_name: string;
@@ -132,6 +136,9 @@ export default function PublicOfferSignPage({ token }: { token: string }) {
   }
 
   const canRespond = ["sent", "viewed"].includes(offer.status);
+  const isInternship = offer.offer_kind === "internship";
+  const stipendNum = Number(offer.monthly_stipend || 0);
+  const durationMonths = Number(offer.duration_months || 6);
 
   return (
     <div className="min-h-screen bg-slate-950 px-4 py-10 text-slate-100">
@@ -139,7 +146,9 @@ export default function PublicOfferSignPage({ token }: { token: string }) {
         <header className="rounded-2xl border border-slate-800 bg-slate-900 p-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-widest text-teal-400">{offer.company_name}</p>
+              <p className="text-xs font-semibold uppercase tracking-widest text-teal-400">
+                {offer.company_name}{isInternship ? " · Internship Offer Letter" : ""}
+              </p>
               <h1 className="mt-1 text-2xl font-bold text-white">{offer.designation}</h1>
               <p className="mt-1 text-xs text-slate-400">
                 Reference: <span className="font-mono text-slate-200">{offer.offer_ref}</span> · Prepared for {offer.candidate_name}
@@ -150,20 +159,45 @@ export default function PublicOfferSignPage({ token }: { token: string }) {
             </span>
           </div>
 
-          <div className="mt-5 grid gap-3 sm:grid-cols-3">
-            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-              <div className="text-[10px] uppercase tracking-wider text-slate-400">Annual CTC</div>
-              <div className="mt-1 text-base font-bold text-white">{formatOfferCurrency(offer.ctc_annual, offer.currency)}</div>
+          {isInternship ? (
+            <div className="mt-5 grid gap-3 sm:grid-cols-4">
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+                <div className="text-[10px] uppercase tracking-wider text-slate-400">Stipend</div>
+                <div className="mt-1 text-sm font-bold text-white">
+                  {stipendNum > 0 ? `${formatOfferCurrency(stipendNum, offer.currency)} / mo` : "Unpaid"}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+                <div className="text-[10px] uppercase tracking-wider text-slate-400">Duration</div>
+                <div className="mt-1 text-sm font-semibold text-white">
+                  {durationMonths} {durationMonths === 1 ? "Month" : "Months"}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+                <div className="text-[10px] uppercase tracking-wider text-slate-400">Start Date</div>
+                <div className="mt-1 text-sm font-semibold text-white">{formatOfferDate(offer.joining_date)}</div>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+                <div className="text-[10px] uppercase tracking-wider text-slate-400">End Date</div>
+                <div className="mt-1 text-sm font-semibold text-white">{formatOfferDate(offer.end_date)}</div>
+              </div>
             </div>
-            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-              <div className="text-[10px] uppercase tracking-wider text-slate-400">Joining Date</div>
-              <div className="mt-1 text-sm font-semibold text-white">{formatOfferDate(offer.joining_date)}</div>
+          ) : (
+            <div className="mt-5 grid gap-3 sm:grid-cols-3">
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+                <div className="text-[10px] uppercase tracking-wider text-slate-400">Annual CTC</div>
+                <div className="mt-1 text-base font-bold text-white">{formatOfferCurrency(offer.ctc_annual, offer.currency)}</div>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+                <div className="text-[10px] uppercase tracking-wider text-slate-400">Joining Date</div>
+                <div className="mt-1 text-sm font-semibold text-white">{formatOfferDate(offer.joining_date)}</div>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+                <div className="text-[10px] uppercase tracking-wider text-slate-400">Valid Until</div>
+                <div className="mt-1 text-sm font-semibold text-white">{formatOfferDate(offer.expiry_date)}</div>
+              </div>
             </div>
-            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-              <div className="text-[10px] uppercase tracking-wider text-slate-400">Valid Until</div>
-              <div className="mt-1 text-sm font-semibold text-white">{formatOfferDate(offer.expiry_date)}</div>
-            </div>
-          </div>
+          )}
         </header>
 
         <article className="rounded-2xl border border-slate-800 bg-slate-900 p-6 sm:p-8">
@@ -238,7 +272,7 @@ export default function PublicOfferSignPage({ token }: { token: string }) {
                   className="inline-flex items-center gap-2 rounded-xl bg-teal-600 px-6 py-2.5 text-sm font-semibold text-white hover:bg-teal-500 disabled:opacity-50"
                 >
                   <FileSignature className="h-4 w-4" aria-hidden />
-                  {submitting ? "Signing..." : "Sign & Accept Offer"}
+                  {submitting ? "Signing..." : isInternship ? "Sign & Accept Internship" : "Sign & Accept Offer"}
                 </button>
               </div>
             </form>

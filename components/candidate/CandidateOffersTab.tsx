@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  Award,
   CheckCircle2,
   Clock,
   Copy,
@@ -16,6 +17,7 @@ import {
 } from "lucide-react";
 import { apiFetchJson } from "@/lib/apiClient";
 import { formatDateTimeIST, formatINR } from "@/components/candidate/profileTypes";
+import { computeEndDateIso } from "@/lib/offers/templates";
 import { buildDefaultBreakupForCtc, computeOfferBreakupTotals, formatIndianWhole, type OfferCtcBreakup } from "@/lib/offers/ctcBreakup";
 import { DatePicker } from "@/components/ui/DateTimeFields";
 
@@ -35,6 +37,10 @@ type OfferItem = {
   id: number;
   offer_ref: string;
   version: number;
+  offer_kind?: "employment" | "internship";
+  duration_months?: number | null;
+  end_date?: string | null;
+  monthly_stipend?: string | number | null;
   application_id: number;
   designation: string;
   company_name: string;
@@ -80,6 +86,12 @@ const STATUS_BADGE: Record<string, string> = {
 };
 
 const EMPTY_FORM = {
+  offer_kind: "employment" as "employment" | "internship",
+  duration_months: "6",
+  duration_preset: "6" as "3" | "6" | "custom",
+  end_date: "",
+  add_stipend: false,
+  monthly_stipend: "",
   template_id: "",
   designation: "",
   department: "Engineering & Product Development",
@@ -156,9 +168,20 @@ export default function CandidateOffersTab({
       setError("Link this candidate to a job application before creating an offer.");
       return;
     }
-    const ctc = Number(form.ctc_annual);
-    if (!Number.isFinite(ctc) || ctc <= 0) {
+    const isInternship = form.offer_kind === "internship";
+    const ctc = isInternship ? 0 : Number(form.ctc_annual);
+    if (!isInternship && (!Number.isFinite(ctc) || ctc <= 0)) {
       setError("Enter a valid annual CTC amount.");
+      return;
+    }
+    const durationNum = Number(form.duration_months || 6);
+    if (isInternship && (!Number.isInteger(durationNum) || durationNum < 1 || durationNum > 24)) {
+      setError("Internship duration must be between 1 and 24 months.");
+      return;
+    }
+    const stipendNum = isInternship && form.add_stipend && form.monthly_stipend ? Number(form.monthly_stipend) : null;
+    if (isInternship && form.add_stipend && (stipendNum == null || !Number.isFinite(stipendNum) || stipendNum < 0)) {
+      setError("Enter a valid monthly stipend amount.");
       return;
     }
     setSaving(true);
@@ -170,29 +193,33 @@ export default function CandidateOffersTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           application_id: applicationId,
+          offer_kind: form.offer_kind,
+          duration_months: isInternship ? durationNum : undefined,
+          end_date: isInternship ? (form.end_date || undefined) : undefined,
+          monthly_stipend: isInternship ? (form.add_stipend ? stipendNum : null) : undefined,
           template_id: form.template_id ? Number(form.template_id) : undefined,
-          designation: form.designation.trim() || jobTitle || "Role",
+          designation: form.designation.trim() || jobTitle || (isInternship ? "Software Intern" : "Role"),
           department: form.department.trim() || undefined,
           company_name: form.company_name.trim() || "AASTHIX TALENT",
           candidate_address: form.candidate_address.trim() || form.work_location.trim() || undefined,
           work_location: form.work_location.trim() || undefined,
-          employment_type: form.employment_type,
+          employment_type: isInternship ? "Internship" : form.employment_type,
           currency: form.currency,
           ctc_annual: ctc,
-          ctc_breakup: breakup,
-          fixed_pay: form.fixed_pay ? Number(form.fixed_pay) : undefined,
-          variable_pay: form.variable_pay ? Number(form.variable_pay) : undefined,
-          joining_bonus: form.joining_bonus ? Number(form.joining_bonus) : undefined,
+          ctc_breakup: isInternship ? undefined : breakup,
+          fixed_pay: !isInternship && form.fixed_pay ? Number(form.fixed_pay) : undefined,
+          variable_pay: !isInternship && form.variable_pay ? Number(form.variable_pay) : undefined,
+          joining_bonus: !isInternship && form.joining_bonus ? Number(form.joining_bonus) : undefined,
           joining_date: form.joining_date || undefined,
           expiry_date: form.expiry_date || undefined,
-          probation_months: Number(form.probation_months || 6),
-          notice_period_days: Number(form.notice_period_days || 30),
+          probation_months: isInternship ? 0 : Number(form.probation_months || 6),
+          notice_period_days: isInternship ? 7 : Number(form.notice_period_days || 30),
           esign_provider: form.esign_provider,
         }),
       });
       setShowCreate(false);
       setForm({ ...EMPTY_FORM, designation: jobTitle || "" });
-      setNotice("Draft offer created.");
+      setNotice(isInternship ? "Draft internship offer created." : "Draft offer created.");
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create offer.");
@@ -252,6 +279,44 @@ export default function CandidateOffersTab({
 
       {showCreate ? (
         <form onSubmit={handleCreate} className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-800/40">
+          {/* Segmented Toggle: Employment vs Internship */}
+          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-700 dark:bg-slate-900">
+            <button
+              type="button"
+              onClick={() => setForm((f) => ({ ...f, offer_kind: "employment", employment_type: "Contract To Hire", template_id: "" }))}
+              className={[
+                "rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors",
+                form.offer_kind === "employment"
+                  ? "bg-[#0f766e] text-white"
+                  : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800",
+              ].join(" ")}
+            >
+              Employment Offer
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setForm((f) => ({
+                  ...f,
+                  offer_kind: "internship",
+                  employment_type: "Internship",
+                  template_id: "",
+                  add_stipend: false,
+                  monthly_stipend: "",
+                  end_date: computeEndDateIso(f.joining_date, Number(f.duration_months || 6)) || "",
+                }))
+              }
+              className={[
+                "rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors",
+                form.offer_kind === "internship"
+                  ? "bg-[#0f766e] text-white"
+                  : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800",
+              ].join(" ")}
+            >
+              Internship Offer (Unpaid)
+            </button>
+          </div>
+
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
               Template
@@ -260,7 +325,7 @@ export default function CandidateOffersTab({
                 onChange={(e) => setForm((f) => ({ ...f, template_id: e.target.value }))}
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
               >
-                <option value="">Default active template</option>
+                <option value="">{form.offer_kind === "internship" ? "Default unpaid internship template" : "Default active template"}</option>
                 {templates.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.name}
@@ -269,7 +334,7 @@ export default function CandidateOffersTab({
               </select>
             </label>
             <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-              Designation
+              {form.offer_kind === "internship" ? "Internship Role / Track" : "Designation"}
               <input
                 required
                 value={form.designation}
@@ -277,24 +342,104 @@ export default function CandidateOffersTab({
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
               />
             </label>
-            <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-              Annual CTC ({form.currency})
-              <input
-                required
-                type="number"
-                min="0"
-                step="1000"
-                placeholder="1800000"
-                value={form.ctc_annual}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setForm((f) => ({ ...f, ctc_annual: val }));
-                  const num = Number(val);
-                  if (Number.isFinite(num) && num > 0) setBreakup(buildDefaultBreakupForCtc(num));
-                }}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
-              />
-            </label>
+
+            {form.offer_kind === "internship" ? (
+              <div className="sm:col-span-2 space-y-2 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900/70">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">Internship Duration</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(["3", "6", "custom"] as const).map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          const months = preset === "custom" ? form.duration_months : preset;
+                          setForm((f) => ({
+                            ...f,
+                            duration_preset: preset,
+                            duration_months: months,
+                            end_date: computeEndDateIso(f.joining_date, Number(months || 6)) || f.end_date,
+                          }));
+                        }}
+                        className={[
+                          "rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors",
+                          form.duration_preset === preset
+                            ? "border-[#0f766e] bg-[#0f766e] text-white"
+                            : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200",
+                        ].join(" ")}
+                      >
+                        {preset === "custom" ? "Custom" : `${preset} Months`}
+                      </button>
+                    ))}
+                    {form.duration_preset === "custom" ? (
+                      <input
+                        type="number"
+                        min="1"
+                        max="24"
+                        aria-label="Custom duration in months"
+                        value={form.duration_months}
+                        onChange={(e) => {
+                          const months = e.target.value;
+                          setForm((f) => ({
+                            ...f,
+                            duration_months: months,
+                            end_date: computeEndDateIso(f.joining_date, Number(months)) || f.end_date,
+                          }));
+                        }}
+                        className="w-20 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100"
+                        placeholder="Months"
+                      />
+                    ) : null}
+                  </div>
+                </div>
+                <div className="border-t border-slate-100 pt-2 dark:border-slate-800">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={form.add_stipend}
+                      onChange={(e) => setForm((f) => ({ ...f, add_stipend: e.target.checked, monthly_stipend: e.target.checked ? f.monthly_stipend : "" }))}
+                      className="rounded border-slate-300"
+                    />
+                    Add monthly stipend <span className="text-[11px] text-slate-500 dark:text-slate-400">(unchecked = unpaid internship)</span>
+                  </label>
+                  {form.add_stipend ? (
+                    <label className="mt-2 block max-w-xs text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Monthly Stipend ({form.currency})
+                      <input
+                        type="number"
+                        min="0"
+                        step="500"
+                        required
+                        placeholder="15000"
+                        value={form.monthly_stipend}
+                        onChange={(e) => setForm((f) => ({ ...f, monthly_stipend: e.target.value }))}
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100"
+                      />
+                    </label>
+                  ) : null}
+                </div>
+              </div>
+            ) : (
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Annual CTC ({form.currency})
+                <input
+                  required
+                  type="number"
+                  min="0"
+                  step="1000"
+                  placeholder="1800000"
+                  value={form.ctc_annual}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setForm((f) => ({ ...f, ctc_annual: val }));
+                    const num = Number(val);
+                    if (Number.isFinite(num) && num > 0) setBreakup(buildDefaultBreakupForCtc(num));
+                  }}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
+                />
+              </label>
+            )}
+
             <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
               Department
               <input
@@ -312,57 +457,80 @@ export default function CandidateOffersTab({
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
               />
             </label>
+            {form.offer_kind === "employment" ? (
+              <>
+                <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Employment Type
+                  <select
+                    value={form.employment_type}
+                    onChange={(e) => setForm((f) => ({ ...f, employment_type: e.target.value }))}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
+                  >
+                    <option value="Contract To Hire">Contract To Hire</option>
+                    <option value="Full Time">Full Time</option>
+                    <option value="Contract">Contract</option>
+                    <option value="Internship">Internship</option>
+                  </select>
+                </label>
+                <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Probation (Months)
+                  <input
+                    type="number"
+                    min="0"
+                    max="24"
+                    value={form.probation_months}
+                    onChange={(e) => setForm((f) => ({ ...f, probation_months: e.target.value }))}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
+                  />
+                </label>
+                <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Notice Period (Days)
+                  <input
+                    type="number"
+                    min="0"
+                    max="180"
+                    value={form.notice_period_days}
+                    onChange={(e) => setForm((f) => ({ ...f, notice_period_days: e.target.value }))}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
+                  />
+                </label>
+              </>
+            ) : null}
             <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-              Employment Type
-              <select
-                value={form.employment_type}
-                onChange={(e) => setForm((f) => ({ ...f, employment_type: e.target.value }))}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
-              >
-                <option value="Contract To Hire">Contract To Hire</option>
-                <option value="Full Time">Full Time</option>
-                <option value="Contract">Contract</option>
-                <option value="Internship">Internship</option>
-              </select>
-            </label>
-            <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-              Probation (Months)
-              <input
-                type="number"
-                min="0"
-                max="24"
-                value={form.probation_months}
-                onChange={(e) => setForm((f) => ({ ...f, probation_months: e.target.value }))}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
-              />
-            </label>
-            <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-              Notice Period (Days)
-              <input
-                type="number"
-                min="0"
-                max="180"
-                value={form.notice_period_days}
-                onChange={(e) => setForm((f) => ({ ...f, notice_period_days: e.target.value }))}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
-              />
-            </label>
-            <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-              Joining Date
+              {form.offer_kind === "internship" ? "Start Date" : "Joining Date"}
               <DatePicker
                 value={form.joining_date}
-                onChange={(val) => setForm((f) => ({ ...f, joining_date: val }))}
-                placeholder="Select joining date"
+                onChange={(val) =>
+                  setForm((f) => ({
+                    ...f,
+                    joining_date: val,
+                    end_date:
+                      f.offer_kind === "internship"
+                        ? computeEndDateIso(val, Number(f.duration_months || 6)) || f.end_date
+                        : f.end_date,
+                  }))
+                }
+                placeholder={form.offer_kind === "internship" ? "Select start date" : "Select joining date"}
                 className="mt-1"
               />
             </label>
+            {form.offer_kind === "internship" ? (
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                End Date <span className="font-normal text-slate-500">(auto-calculated)</span>
+                <DatePicker
+                  value={form.end_date}
+                  onChange={(val) => setForm((f) => ({ ...f, end_date: val }))}
+                  placeholder="Select end date"
+                  className="mt-1"
+                />
+              </label>
+            ) : null}
             <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
               Offer Expiry Date
               <DatePicker
                 value={form.expiry_date}
                 onChange={(val) => setForm((f) => ({ ...f, expiry_date: val }))}
                 placeholder="Select expiry date"
-                min={form.joining_date ? undefined : undefined}
                 className="mt-1"
               />
             </label>
@@ -387,48 +555,50 @@ export default function CandidateOffersTab({
               </select>
             </label>
           </div>
-          <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
-            <button
-              type="button"
-              onClick={() => setShowBreakup((v) => !v)}
-              className="flex w-full items-center justify-between text-xs font-semibold text-slate-800 dark:text-slate-200"
-            >
-              <span>Page 4 CTC Breakup ({computedBreakup.lpaLabel} · Net Monthly ₹{formatIndianWhole(computedBreakup.netMonthly)})</span>
-              <span className="text-[#0f766e] dark:text-teal-400">{showBreakup ? "Hide rows" : "Edit rows"}</span>
-            </button>
-            {showBreakup ? (
-              <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                {([
-                  ["basic", "Basic Salary (Annual)"],
-                  ["hra", "HRA (Annual)"],
-                  ["special", "Special Allowance (Annual)"],
-                  ["conveyance", "Conveyance Allowance (Annual)"],
-                  ["employerPf", "Employer PF Income (Annual)"],
-                  ["other", "Other Allowance (Annual)"],
-                  ["professionalTax", "Professional Tax (Annual)"],
-                  ["employerPfDeduction", "Employer PF Deduction (Annual)"],
-                  ["employeePf", "Employee PF (Annual)"],
-                  ["tds", "TDS (Annual)"],
-                ] as const).map(([key, label]) => (
-                  <label key={key} className="text-[11px] text-slate-600 dark:text-slate-400">
-                    {label}
-                    <input
-                      type="number"
-                      min="0"
-                      value={breakup[key]}
-                      onChange={(e) => setBreakup((prev) => ({ ...prev, [key]: Math.max(0, Number(e.target.value) || 0) }))}
-                      className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100"
-                    />
-                  </label>
-                ))}
-                <div className="sm:col-span-2 rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                  <strong>Income Total:</strong> ₹{formatIndianWhole(computedBreakup.totalAnnualIncome)} / yr (₹{formatIndianWhole(computedBreakup.totalMonthlyIncome)} / mo) ·{" "}
-                  <strong>Deductions:</strong> ₹{formatIndianWhole(computedBreakup.totalAnnualDeductions)} / yr ·{" "}
-                  <strong>Net:</strong> ₹{formatIndianWhole(computedBreakup.netMonthly)} / mo ({computedBreakup.netSalaryInWords})
+          {form.offer_kind === "employment" ? (
+            <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
+              <button
+                type="button"
+                onClick={() => setShowBreakup((v) => !v)}
+                className="flex w-full items-center justify-between text-xs font-semibold text-slate-800 dark:text-slate-200"
+              >
+                <span>Page 4 CTC Breakup ({computedBreakup.lpaLabel} · Net Monthly ₹{formatIndianWhole(computedBreakup.netMonthly)})</span>
+                <span className="text-[#0f766e] dark:text-teal-400">{showBreakup ? "Hide rows" : "Edit rows"}</span>
+              </button>
+              {showBreakup ? (
+                <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                  {([
+                    ["basic", "Basic Salary (Annual)"],
+                    ["hra", "HRA (Annual)"],
+                    ["special", "Special Allowance (Annual)"],
+                    ["conveyance", "Conveyance Allowance (Annual)"],
+                    ["employerPf", "Employer PF Income (Annual)"],
+                    ["other", "Other Allowance (Annual)"],
+                    ["professionalTax", "Professional Tax (Annual)"],
+                    ["employerPfDeduction", "Employer PF Deduction (Annual)"],
+                    ["employeePf", "Employee PF (Annual)"],
+                    ["tds", "TDS (Annual)"],
+                  ] as const).map(([key, label]) => (
+                    <label key={key} className="text-[11px] text-slate-600 dark:text-slate-400">
+                      {label}
+                      <input
+                        type="number"
+                        min="0"
+                        value={breakup[key]}
+                        onChange={(e) => setBreakup((prev) => ({ ...prev, [key]: Math.max(0, Number(e.target.value) || 0) }))}
+                        className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100"
+                      />
+                    </label>
+                  ))}
+                  <div className="sm:col-span-2 rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                    <strong>Income Total:</strong> ₹{formatIndianWhole(computedBreakup.totalAnnualIncome)} / yr (₹{formatIndianWhole(computedBreakup.totalMonthlyIncome)} / mo) ·{" "}
+                    <strong>Deductions:</strong> ₹{formatIndianWhole(computedBreakup.totalAnnualDeductions)} / yr ·{" "}
+                    <strong>Net:</strong> ₹{formatIndianWhole(computedBreakup.netMonthly)} / mo ({computedBreakup.netSalaryInWords})
+                  </div>
                 </div>
-              </div>
-            ) : null}
-          </div>
+              ) : null}
+            </div>
+          ) : null}
           <div className="flex justify-end gap-2 pt-1">
             <button
               type="button"
@@ -471,21 +641,54 @@ export default function CandidateOffersTab({
                       <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                         {offer.offer_ref} · v{offer.version} — {offer.designation}
                       </span>
+                      {offer.offer_kind === "internship" ? (
+                        <span className="rounded-full border border-teal-300 bg-teal-50 px-2 py-0.5 text-[10px] font-semibold text-teal-800 dark:border-teal-700 dark:bg-teal-950/40 dark:text-teal-300">
+                          Internship
+                        </span>
+                      ) : null}
                       <span className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold capitalize ${STATUS_BADGE[offer.status] || STATUS_BADGE.draft}`}>
                         {offer.status.replace(/_/g, " ")}
                       </span>
                     </div>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                      CTC: <strong className="text-slate-800 dark:text-slate-200">{formatINR(offer.ctc_annual)}</strong> · {offer.employment_type} · {offer.work_location || "India"} · Provider: {offer.esign_provider.replace("_", " ")}
-                    </p>
+                    {offer.offer_kind === "internship" ? (
+                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                        <strong className="text-slate-800 dark:text-slate-200">
+                          {Number(offer.monthly_stipend || 0) > 0
+                            ? `${formatINR(offer.monthly_stipend)} / mo`
+                            : "Unpaid"}
+                        </strong>{" "}
+                        · {offer.duration_months || 6} {(offer.duration_months || 6) === 1 ? "Month" : "Months"} · {offer.work_location || "India"} · Provider: {offer.esign_provider.replace("_", " ")}
+                      </p>
+                    ) : (
+                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                        CTC: <strong className="text-slate-800 dark:text-slate-200">{formatINR(offer.ctc_annual)}</strong> · {offer.employment_type} · {offer.work_location || "India"} · Provider: {offer.esign_provider.replace("_", " ")}
+                      </p>
+                    )}
                   </div>
-                  <a
-                    href={`/api/offers/${offer.id}/pdf`}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                  >
-                    <Download className="h-3.5 w-3.5" aria-hidden />
-                    {offer.status === "signed" ? "Signed 4-Page PDF" : "4-Page PDF"}
-                  </a>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={`/api/offers/${offer.id}/pdf`}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      <Download className="h-3.5 w-3.5" aria-hidden />
+                      {offer.offer_kind === "internship"
+                        ? offer.status === "signed"
+                          ? "Signed 2-Page PDF"
+                          : "2-Page PDF"
+                        : offer.status === "signed"
+                          ? "Signed 4-Page PDF"
+                          : "4-Page PDF"}
+                    </a>
+                    {offer.offer_kind === "internship" && offer.status === "signed" ? (
+                      <a
+                        href={`/api/offers/${offer.id}/certificate`}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100 dark:border-teal-700 dark:bg-teal-950/40 dark:text-teal-200"
+                      >
+                        <Award className="h-3.5 w-3.5" aria-hidden />
+                        Certificate PDF
+                      </a>
+                    ) : null}
+                  </div>
                 </div>
 
                 {/* Approval Chain Stepper */}

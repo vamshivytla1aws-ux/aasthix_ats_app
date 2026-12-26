@@ -12,6 +12,10 @@ export type OfferRow = {
   template_id: number | null;
   parent_offer_id: number | null;
   version: number;
+  offer_kind?: "employment" | "internship";
+  duration_months?: number | null;
+  end_date?: string | null;
+  monthly_stipend?: string | number | null;
   designation: string;
   company_name: string;
   department: string | null;
@@ -78,6 +82,7 @@ export type OfferApprovalStepRow = {
 
 const OFFER_SELECT_COLUMNS = `
   o.id, o.application_id, o.candidate_id, o.job_id, o.template_id, o.parent_offer_id, o.version,
+  o.offer_kind, o.duration_months, o.end_date, o.monthly_stipend,
   o.designation, o.company_name, o.department, o.work_location, o.employment_type, o.currency,
   o.ctc_annual, o.fixed_pay, o.variable_pay, o.joining_bonus, o.probation_months, o.notice_period_days,
   o.joining_date, o.expiry_date, o.signatory_name, o.signatory_title, o.custom_fields, o.notes,
@@ -221,6 +226,10 @@ export async function generatePdfForOfferRow(offer: OfferRow) {
 
   return generateOfferPdf({
     offerId: offer.id,
+    offerKind: offer.offer_kind === "internship" ? "internship" : "employment",
+    durationMonths: offer.duration_months ?? null,
+    endDate: offer.end_date ?? null,
+    monthlyStipend: offer.monthly_stipend ?? null,
     companyName: offer.company_name || branding.company_name,
     candidateName: offer.candidate_name || "Candidate",
     candidateEmail: offer.candidate_email,

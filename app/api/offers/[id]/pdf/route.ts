@@ -32,7 +32,8 @@ export async function GET(_request: Request, context: { params: { id: string } }
 
   const offer = res.rows[0] as OfferRow;
   const { buffer, sha256 } = await generatePdfForOfferRow(offer);
-  const filename = buildOfferPdfFilename(offer.candidate_name, offer.status === "signed");
+  const offerKind = offer.offer_kind === "internship" ? "internship" : "employment";
+  const filename = buildOfferPdfFilename(offer.candidate_name, offer.status === "signed", offerKind);
 
   return new NextResponse(new Uint8Array(buffer), {
     status: 200,

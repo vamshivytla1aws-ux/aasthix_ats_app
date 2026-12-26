@@ -93,14 +93,40 @@ export function formatOfferReference(offerId: number | string | null | undefined
   return `OFF-${year}-${String(Math.trunc(num)).padStart(4, "0")}`;
 }
 
-export function buildOfferPdfFilename(candidateName: string | null | undefined, signed = false): string {
+export function buildOfferPdfFilename(
+  candidateName: string | null | undefined,
+  signed = false,
+  offerKind: "employment" | "internship" = "employment"
+): string {
   const safeName =
     String(candidateName || "Candidate")
       .trim()
       .replace(/[^a-zA-Z0-9]+/g, "_")
       .replace(/^_+|_+$/g, "")
       .slice(0, 60) || "Candidate";
-  return `${safeName}_Offer_Letter${signed ? "_Signed" : ""}.pdf`;
+  const label = offerKind === "internship" ? "Internship_Offer_Letter" : "Offer_Letter";
+  return `${safeName}_${label}${signed ? "_Signed" : ""}.pdf`;
+}
+
+export function buildInternshipCertificateFilename(candidateName: string | null | undefined): string {
+  const safeName =
+    String(candidateName || "Intern")
+      .trim()
+      .replace(/[^a-zA-Z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 60) || "Intern";
+  return `${safeName}_Internship_Certificate.pdf`;
+}
+
+export function computeEndDateIso(startDateIso: string | null | undefined, durationMonths: number | null | undefined): string | null {
+  if (!startDateIso || !durationMonths || !Number.isFinite(durationMonths) || durationMonths < 1) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(startDateIso).trim());
+  if (!m) return null;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  if (Number.isNaN(d.getTime())) return null;
+  d.setUTCMonth(d.getUTCMonth() + Math.trunc(durationMonths));
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
 }
 
 export function buildOfferMergeValues(input: OfferRenderInput): Record<string, string> {
