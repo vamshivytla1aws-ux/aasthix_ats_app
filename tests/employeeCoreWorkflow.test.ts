@@ -100,7 +100,7 @@ describe("employee setup checklist", () => {
   });
   it("keeps the selected employee filter when a manager opens documents", async () => {
     await listEmployeeDocuments({ actorUserId: 1, role: "manager", employeeId: 12 });
-    expect(query).toHaveBeenCalledWith(expect.stringContaining("WHERE u.reporting_manager_user_id = $1 AND d.user_id = $2"), [1, 12]);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining("WHERE (u.reporting_manager_user_id = $1 OR d.user_id = $1) AND d.user_id = $2"), [1, 12]);
   });
 });
 describe("feature switches", () => {

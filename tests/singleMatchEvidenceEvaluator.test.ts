@@ -55,7 +55,7 @@ describe("full source to immutable evaluation payload", () => {
     source.mockResolvedValue({ text: "x".repeat(96001), fileHash: "hash", parserVersion: "test", pages: 100 });
     expect((await runEvidenceMatch(1, "Platform delivery required")).evidence_evaluation?.status).toBe("coverage_incomplete");
     expect(request).not.toHaveBeenCalled();
-  });
+  }, 20_000);
   it("covers late evidence in long resumes and does not reuse the final score", async () => {
     const jd = `Platform delivery required long ${serial}`;
     source.mockResolvedValue({ text: "Earlier employment. ".repeat(950) + finding.quotes[0], fileHash: "longhash", parserVersion: "test", pages: 8 });

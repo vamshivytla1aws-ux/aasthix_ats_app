@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { resolveCallCorrelationId } from "@/lib/chat/callCorrelation";
 
 describe("resolveCallCorrelationId", () => {
@@ -19,9 +19,8 @@ describe("resolveCallCorrelationId", () => {
   });
 
   it("generates call-prefixed fallback id", () => {
-    vi.spyOn(Date, "now").mockReturnValue(123456);
     const id = resolveCallCorrelationId({});
-    expect(id).toBe("call-123456");
+    expect(id).toMatch(/^call-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
   });
 
   it("trims long values to 120 chars", () => {

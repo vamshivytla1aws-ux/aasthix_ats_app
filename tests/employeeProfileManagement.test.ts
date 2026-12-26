@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/rbac", () => ({ requirePermission: vi.fn() }));
+vi.mock("@/lib/db", () => ({ query: vi.fn(async () => ({ rows: [{ c: 0 }], rowCount: 1 })) }));
 vi.mock("@/lib/hrms/employeeDirectory", () => ({ getEmployeeSelfProfile: vi.fn(), updateEmployee: vi.fn(), deactivateEmployee: vi.fn() }));
 import { PATCH, DELETE } from "@/app/api/hrms/employees/[id]/route";
 import { requirePermission } from "@/lib/rbac";
@@ -8,7 +9,7 @@ const employee = { id: 12, role: "employee", employee_code: "EMP-12", full_name:
 const context = { params: { id: "12" } };
 const request = (data = {}) => new Request("http://localhost/test", { method: "PATCH", body: JSON.stringify(data) });
 describe("HR employee profile management", () => {
-  beforeEach(() => { vi.clearAllMocks(); vi.mocked(requirePermission).mockResolvedValue({ ok: true, access: { user_id: 1, role: "hr" } } as any); vi.mocked(getEmployeeSelfProfile).mockResolvedValue(employee); });
+  beforeEach(() => { vi.clearAllMocks(); vi.mocked(requirePermission).mockResolvedValue({ ok: true, access: { user_id: 1, role: "hr", permissions: {} } } as any); vi.mocked(getEmployeeSelfProfile).mockResolvedValue(employee); });
   it("clears an optional field without overwriting unrelated details", async () => {
     expect((await PATCH(request({ phone: "" }), context)).status).toBe(200);
     expect(updateEmployee).toHaveBeenCalledWith(12, expect.objectContaining({ phone: null, department: "Engineering", joiningDate: "2026-05-13", reportingManagerUserId: 2, fullName: "Test Employee", email: employee.email }), 1);
@@ -17,8 +18,15 @@ describe("HR employee profile management", () => {
     expect((await PATCH(request({ employeeIdCode: "", phone: "", department: "", designation: "", employmentType: "", joiningDate: "", reportingManagerEmail: "", workLocation: "" }), context)).status).toBe(200);
     expect(updateEmployee).toHaveBeenCalledWith(12, expect.objectContaining({ employeeIdCode: "", phone: null, department: null, designation: null, joiningDate: null, reportingManagerUserId: null, workLocation: null }), 1);
   });
-  it.each([{ fullName: "" }, { email: "" }, { email: "not-an-email" }, { joiningDate: "2026-02-30" }, { status: "deleted" }, { role: "workspace_owner" }])("rejects invalid changes %j", async data => {
+  it.each([{ fullName: "" }, { email: "" }, { email: "not-an-email" }, { joiningDate: "2026-02-30" }, { status: "deleted" }])("rejects invalid changes %j", async data => {
     expect((await PATCH(request(data), context)).status).toBe(400);
+    expect(updateEmployee).not.toHaveBeenCalled();
+  });
+  it("blocks role escalation to workspace_owner via employee profile", async () => {
+    expect((await PATCH(request({ role: "workspace_owner" }), context)).status).toBe(403);
+    expect(updateEmployee).not.toHaveBeenCalled();
+    vi.mocked(requirePermission).mockResolvedValue({ ok: true, access: { user_id: 1, role: "hr", permissions: { "access_control.manage": true } } } as any);
+    expect((await PATCH(request({ role: "workspace_owner" }), context)).status).toBe(400);
     expect(updateEmployee).not.toHaveBeenCalled();
   });
   it("deactivates an employee without deleting their history", async () => {

@@ -9,7 +9,8 @@ import {
 
 describe("call session helpers", () => {
   it("normalizes session ids to a safe stable token", () => {
-    expect(normalizeCallSessionId(" s-abc_123!! ")).toBe("s-abc_123");
+    expect(normalizeCallSessionId(" s-abc_123 ")).toBe("s-abc_123");
+    expect(normalizeCallSessionId(" s-abc_123!! ")).toBe("s-abc_123-ac559df3");
   });
 
   it("rejects empty session ids when required", () => {

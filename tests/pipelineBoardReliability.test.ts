@@ -528,6 +528,19 @@ describe("Pipeline board Batch 1 backend reliability", () => {
   });
 
   it("analytics/pipeline includes Screening Failed, aligns pipeline.view scope, and computes cumulative funnel conversion", async () => {
+    // Scoped recruiter (access_scope: "own") sees only their own assigned/created apps (App 1 = Interview, App 4 = Rejected)
+    const scopedRes = await getAnalyticsPipeline(new Request("http://localhost/api/analytics/pipeline"));
+    expect(scopedRes.status).toBe(200);
+    const scopedBody = await scopedRes.json();
+    expect(scopedBody.stage_counts["Screening Failed"]).toBe(0);
+    expect(scopedBody.stage_counts.Applied).toBe(0);
+    expect(scopedBody.stage_counts.Interview).toBe(1);
+    expect(scopedBody.stage_counts.Rejected).toBe(1);
+
+    // Workspace owner sees the full workspace funnel
+    state.access.user_id = 1;
+    state.access.role = "workspace_owner";
+    state.access.access_scope = "all";
     const res = await getAnalyticsPipeline(new Request("http://localhost/api/analytics/pipeline"));
     expect(res.status).toBe(200);
     const body = await res.json();

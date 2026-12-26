@@ -82,11 +82,19 @@ describe("Chat reminders (Morning + 1 hr + 30 min with Dismiss / Snooze / Dismis
 
   it("fires morning/60m/30m idempotently, keeps later alerts after Dismiss, snoozes, and stops on Dismiss-all", async () => {
     state.user = userA;
+    const futureDay = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date(Date.now() + 2 * 86_400_000));
+    const dueAt = new Date(`${futureDay}T15:30:00+05:30`).toISOString();
+    const createdBeforeMorning = new Date(Date.now() - 86_400_000).toISOString();
     const req = new Request("http://localhost/api/chat/reminders", {
       method: "POST",
       body: JSON.stringify({
         title: "Bellfast Client Call",
-        dueAt: new Date("2026-12-24T15:30:00+05:30").toISOString(),
+        dueAt,
         morningHour: 9,
         notifyMorning: true,
         notify60m: true,
@@ -98,10 +106,10 @@ describe("Chat reminders (Morning + 1 hr + 30 min with Dismiss / Snooze / Dismis
     const { reminder } = await res.json();
     const id = Number(reminder.id);
     // Ensure created_at is before morning stage
-    await state.db!.query("UPDATE chat_reminders SET created_at='2026-12-22T05:00:00Z' WHERE id=$1", [id]);
+    await state.db!.query("UPDATE chat_reminders SET created_at=$1 WHERE id=$2", [createdBeforeMorning, id]);
 
     // 1. Morning 09:00 IST (fired 3x -> only 1 delivery!)
-    const tMorning = new Date("2026-12-24T09:01:00+05:30");
+    const tMorning = new Date(`${futureDay}T09:01:00+05:30`);
     expect((await runDueChatReminders(tMorning)).fired).toBe(1);
     expect((await runDueChatReminders(tMorning)).fired).toBe(0);
     let data = await listUserReminders(1);
@@ -125,7 +133,7 @@ describe("Chat reminders (Morning + 1 hr + 30 min with Dismiss / Snooze / Dismis
     expect((await listUserReminders(1)).activeAlerts).toHaveLength(0);
 
     // 4. 1 hr before (14:30 IST) fires and snoozes 10 min
-    expect((await runDueChatReminders(new Date("2026-12-24T14:30:00+05:30"))).fired).toBe(1);
+    expect((await runDueChatReminders(new Date(`${futureDay}T14:30:00+05:30`))).fired).toBe(1);
     data = await listUserReminders(1);
     expect(data.activeAlerts[0].stage).toBe("60m");
     expect((await patchReminder(new Request(`http://localhost/api/chat/reminders/${id}`, {
@@ -140,7 +148,7 @@ describe("Chat reminders (Morning + 1 hr + 30 min with Dismiss / Snooze / Dismis
       method: "PATCH",
       body: JSON.stringify({ action: "dismiss_all" }),
     }), { params: { id: String(id) } })).status).toBe(200);
-    expect((await runDueChatReminders(new Date("2026-12-24T15:00:00+05:30"))).fired).toBe(0);
+    expect((await runDueChatReminders(new Date(`${futureDay}T15:00:00+05:30`))).fired).toBe(0);
   });
 
   it("posts shared group reminders once as Aasthix AI and notifies all group members", async () => {

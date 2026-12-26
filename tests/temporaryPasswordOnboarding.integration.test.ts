@@ -26,9 +26,11 @@ import { generateNewPat, validatePat } from "@/lib/pat";
 
 const email = "sam@example.test";
 const newPassword = "a private memorable phrase";
-const payload = (body: unknown) => new Request("http://localhost", {
-  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+const payload = (body: unknown, headers: Record<string, string> = {}) => new Request("http://localhost", {
+  method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body),
 });
+
+let loginIpSeq = 0;
 
 function setCookie(name: string, value?: string) {
   if (value) context.cookies.set(name, value);
@@ -40,7 +42,7 @@ async function provision(role = "employee") {
 }
 
 async function begin(password: string, portal = "employee", next?: string) {
-  const response = await login(payload({ email, password, portal, next }));
+  const response = await login(payload({ email, password, portal, next }, { "x-forwarded-for": `10.0.0.${++loginIpSeq}` }));
   setCookie(tokenCookieName(), response.cookies.get(tokenCookieName())?.value);
   setCookie(passwordSetupCookieName, response.cookies.get(passwordSetupCookieName)?.value);
   return response;

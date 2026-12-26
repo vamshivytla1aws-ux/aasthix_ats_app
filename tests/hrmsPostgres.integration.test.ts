@@ -6,7 +6,15 @@ import { PDFExtract } from "pdf.js-extract";
 
 const state = vi.hoisted(() => ({ db: null as any, employeeId: 0, access: { user_id: 1, role: "workspace_owner", permissions: {} as Record<string, boolean> } }));
 const syncTeamCalendar = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/services/googleCalendar", () => ({ syncTeamCalendarMeeting: syncTeamCalendar }));
+vi.mock("@/lib/services/googleCalendar", () => ({
+  syncTeamCalendarMeeting: syncTeamCalendar,
+  getSharedGoogleCalendarStatus: vi.fn(async () => ({
+    configured: false,
+    connected: false,
+    account_email: null,
+    sync_error: null,
+  })),
+}));
 vi.mock("@/lib/db", () => {
   const query = async (sql: string, values?: unknown[]) => {
     const result = await state.db.query(sql, values);
