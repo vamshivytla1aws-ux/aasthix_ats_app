@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { Copy, ExternalLink, Instagram, Linkedin, RefreshCw, Share2, X as CloseIcon } from "lucide-react";
 
@@ -271,10 +272,10 @@ export default function SocialShareModal({
     window.open(linkedinUrl, "_blank", "noopener,noreferrer");
   }
 
-  if (!open) return null;
+  if (!open || typeof document === "undefined") return null;
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-2 sm:p-4 sm:items-center">
+  return createPortal(
+    <div className="fixed inset-0 z-[var(--ats-layer-dialog,120)] flex items-start justify-center overflow-y-auto p-2 sm:p-4 sm:items-center" role="dialog" aria-modal="true" aria-label="Post in social media">
       <button type="button" className="absolute inset-0 bg-slate-950/70 backdrop-blur-sm" onClick={onClose} aria-label="Close" />
       <div className="relative z-10 my-2 max-h-[calc(100vh-1rem)] w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-950 sm:my-4 sm:max-h-[calc(100vh-2rem)] sm:rounded-3xl">
         <div className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-slate-200 bg-white px-6 py-5 dark:border-slate-800 dark:bg-slate-950">
@@ -456,6 +457,7 @@ export default function SocialShareModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

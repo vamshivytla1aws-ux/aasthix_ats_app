@@ -1,6 +1,7 @@
 "use client";
 
-import React from "react";
+import React, { useEffect } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { X } from "lucide-react";
 import { normalizeResumeLink } from "@/lib/resumeLink";
@@ -44,7 +45,16 @@ export default function CandidateCompareModal({
   candidates: CompareCandidate[];
   onClose: () => void;
 }) {
-  if (!open || candidates.length === 0) return null;
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
+  if (!open || candidates.length === 0 || typeof document === "undefined") return null;
 
   const skillSets = candidates.map((c) => new Set(formatSkills(c.skills).map((s) => s.toLowerCase())));
   const commonSkills =
@@ -52,7 +62,7 @@ export default function CandidateCompareModal({
       ? Array.from(skillSets[0]).filter((skill) => skillSets.every((set) => set.has(skill)))
       : [];
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-[var(--ats-layer-dialog,120)] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
       role="dialog"
@@ -210,6 +220,7 @@ export default function CandidateCompareModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

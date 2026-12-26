@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import useSWR from "swr";
 import { Plus, Trash2 } from "lucide-react";
 import { apiFetchJson, ApiError } from "@/lib/apiClient";
 import { initialsFromName } from "@/components/jobs/jobTypes";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 
 type TeamMember = {
   id: number;
@@ -48,7 +49,7 @@ export default function JobTeamPanel({
     { revalidateOnFocus: false }
   );
 
-  const members = data?.members ?? [];
+  const members = useMemo(() => data?.members ?? [], [data?.members]);
   const users = usersData?.users ?? [];
 
   const [adding, setAdding] = useState(false);
@@ -85,7 +86,7 @@ export default function JobTeamPanel({
 
   const removeMember = useCallback(
     async (member: TeamMember) => {
-      if (!window.confirm(`Remove ${member.user_name || member.user_email || "this member"} from the hiring team?`)) return;
+      if (!(await appConfirm(`Remove ${member.user_name || member.user_email || "this member"} from the hiring team?`))) return;
       setBusy(true);
       try {
         await apiFetchJson("/api/job-team", {

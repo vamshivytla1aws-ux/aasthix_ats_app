@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Briefcase,
@@ -130,11 +131,13 @@ export default function MemberProfileModal({
     .filter(Boolean)
     .join(" · ");
 
-  return (
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
     <AnimatePresence>
       {userId ? (
         <motion.div
-          className="fixed inset-0 z-[90] flex items-end justify-center sm:items-center sm:p-5"
+          className="fixed inset-0 z-[var(--ats-layer-dialog,120)] flex items-end justify-center sm:items-center sm:p-5"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -323,6 +326,7 @@ export default function MemberProfileModal({
           </motion.div>
         </motion.div>
       ) : null}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 }

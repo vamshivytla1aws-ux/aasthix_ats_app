@@ -1,6 +1,7 @@
 "use client";
 
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import useSWR from "swr";
@@ -428,8 +429,9 @@ function InterviewWorkspace() {
 
   async function removeFromInterviewsBoardEntry(app: ApplicationRow) {
     if (app.stage !== "Interview" || !canManage || app.can_edit === false) return;
-    const ok = window.confirm(
+    const ok = await appConfirm(
       "Remove this interview entry? The candidate will move back to Applied on the pipeline, and all interview scheduling and round progress for this application will be cleared.",
+      { title: "Remove interview", confirmLabel: "Remove", destructive: true }
     );
     if (!ok) return;
     setError(null);
@@ -554,7 +556,7 @@ function InterviewWorkspace() {
     if (selectedIds.length === 0 || bulkBusy || !canManage) return;
     const actionLabel =
       kind === "cancel" ? "cancel" : kind === "no_show" ? "mark as no-show" : "mark as completed";
-    if (!window.confirm(`Are you sure you want to ${actionLabel} ${selectedIds.length} selected interview(s)?`)) {
+    if (!(await appConfirm(`Are you sure you want to ${actionLabel} ${selectedIds.length} selected interview(s)?`, { confirmLabel: "Confirm", destructive: kind === "cancel" }))) {
       return;
     }
     setBulkBusy(true);

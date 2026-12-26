@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import Link from "next/link";
 import useSWR from "swr";
 import {
@@ -362,7 +363,7 @@ export default function TeamCalendarPage() {
   }
 
   async function cancelMeeting(event: TeamCalendarEvent) {
-    if (!window.confirm(`Cancel "${event.title}" and send cancellation to attendees?`)) return;
+    if (!(await appConfirm(`Cancel "${event.title}" and send cancellation to attendees?`))) return;
     setBusy(`cancel-${event.id}`);
     try {
       const response = await apiFetchJson<{

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
@@ -238,7 +239,7 @@ function JobDetailInner() {
 
   async function handleDelete() {
     if (!job) return;
-    if (!window.confirm(`Permanently delete "${job.title}" and all linked applications?`)) return;
+    if (!(await appConfirm(`Permanently delete "${job.title}" and all linked applications?`))) return;
     try {
       await apiFetchJson(`/api/jobs/${jobId}`, { method: "DELETE" });
       router.push("/jobs");

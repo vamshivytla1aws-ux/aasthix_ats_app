@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 
 export default function ViewportPortal({
   children,
@@ -19,9 +20,9 @@ export default function ViewportPortal({
   const rootRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
-  const requestClose = useCallback(() => {
+  const requestClose = useCallback(async () => {
     if (busy) return;
-    if (dirty && !window.confirm(dirtyMessage)) return;
+    if (dirty && !(await appConfirm(dirtyMessage, { title: "Discard changes?", confirmLabel: "Discard", destructive: true }))) return;
     onClose();
   }, [busy, dirty, dirtyMessage, onClose]);
 

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import Link from "next/link";
 import useSWR from "swr";
 import { Download, Eye, FileSpreadsheet, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
@@ -210,7 +211,7 @@ export default function HrmsClientInvoicesPage() {
   }
 
   async function handleDelete(inv: InvoiceRow) {
-    if (!window.confirm(`Delete invoice ${inv.invoice_number} for ${inv.employee_name}? You can regenerate it afterwards.`)) {
+    if (!(await appConfirm(`Delete invoice ${inv.invoice_number} for ${inv.employee_name}? You can regenerate it afterwards.`))) {
       return;
     }
     setBusy(true);

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { Copy, Loader2, Mail, Send, X } from "lucide-react";
 import { apiFetchJson, ApiError } from "@/lib/apiClient";
 import { UI } from "@/lib/ui";
@@ -136,7 +137,17 @@ export default function ApplicationEmailModal({
     }
   }
 
-  return (
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !sendBusy) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose, sendBusy]);
+
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
     <div className="fixed inset-0 z-[var(--ats-layer-dialog,120)] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Draft and send email">
       <button type="button" className="absolute inset-0 bg-slate-950/50" aria-label="Close" onClick={onClose} />
       <div className="relative z-10 flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl dark:border-slate-600 dark:bg-slate-900">
@@ -273,6 +284,7 @@ export default function ApplicationEmailModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

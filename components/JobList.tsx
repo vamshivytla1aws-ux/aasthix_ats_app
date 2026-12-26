@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import DispositionReasonModal from "@/components/DispositionReasonModal";
 import { jobStatusRequiresDispositionReason } from "@/lib/dispositionRules";
 import { ArrowDownAZ, ArrowUpAZ, Download, Search, Trash2, X } from "lucide-react";
@@ -232,7 +233,7 @@ export function JobList({
   async function handleBulkDelete() {
     const ids = [...selectedIds];
     if (ids.length === 0) return;
-    const ok = window.confirm(
+    const ok = await appConfirm(
       `Delete ${ids.length} job${ids.length === 1 ? "" : "s"}? Related applications and data for these jobs will be removed. This cannot be undone.`
     );
     if (!ok) return;

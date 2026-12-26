@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -175,9 +176,9 @@ export default function AiInterviewDetail({ id }: { id: number }) {
   }
   async function deleteInterview() {
     if (
-      !window.confirm(
+      !(await appConfirm(
         "Permanently delete this AI interview, its report, recording, and snapshot? This cannot be undone.",
-      )
+      ))
     )
       return;
     setBusy("delete");
@@ -199,9 +200,9 @@ export default function AiInterviewDetail({ id }: { id: number }) {
   }
   async function deleteRecording() {
     if (
-      !window.confirm(
+      !(await appConfirm(
         "Delete only the stored recording to reclaim disk space? The interview, transcript, evaluation, snapshot, answers, and report will be preserved.",
-      )
+      ))
     )
       return;
     setBusy("recording-delete");
@@ -703,11 +704,11 @@ export default function AiInterviewDetail({ id }: { id: number }) {
               <button
                 type="button"
                 disabled={!!busy}
-                onClick={() => {
+                onClick={async () => {
                   if (
-                    !window.confirm(
+                    !(await appConfirm(
                       "Cancel this AI interview? The candidate link will be revoked immediately.",
-                    )
+                    ))
                   )
                     return;
                   void action("cancel", `/api/ai-interviews/${id}`, {

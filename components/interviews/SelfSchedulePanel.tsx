@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import { Check, Copy, Link2, Lock, Plus, Trash2 } from "lucide-react";
 import { apiFetchJson } from "@/lib/apiClient";
 import { formatInAtsTimezone, kolkataLocalToUtcIso } from "@/lib/timezones";
@@ -126,7 +127,7 @@ export default function SelfSchedulePanel({
 
   async function revokeLink(linkId: number) {
     if (!canEdit) return;
-    if (!window.confirm("Revoke this open booking link? The candidate will no longer be able to use it.")) return;
+    if (!(await appConfirm("Revoke this open booking link? The candidate will no longer be able to use it."))) return;
     setRevokingId(linkId);
     setErr(null);
     try {

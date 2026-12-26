@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import { Loader2, Plus, Save, Sparkles, X } from "lucide-react";
 import { apiFetchJson } from "@/lib/apiClient";
 
@@ -110,7 +111,7 @@ export default function JobQuestionsTab({
   }
 
   async function generateAi() {
-    if (rows.length > 0 && !window.confirm("Generate a new AI question set? Existing interviewer feedback will stay preserved.")) {
+    if (rows.length > 0 && !(await appConfirm("Generate a new AI question set? Existing interviewer feedback will stay preserved.", { confirmLabel: "Generate" }))) {
       return;
     }
     setGenBusy(true);

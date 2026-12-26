@@ -1,6 +1,7 @@
 "use client";
 
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { appConfirm, appPrompt } from "@/components/ui/ConfirmProvider";
 import useSWR from "swr";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -347,7 +348,7 @@ function JobsPageInner() {
   }
 
   async function handleDelete(job: JobRow) {
-    if (!window.confirm(`Permanently delete "${job.title}" and all linked applications?`)) return;
+    if (!(await appConfirm(`Permanently delete "${job.title}" and all linked applications?`))) return;
     try {
       await apiFetchJson(`/api/jobs/${job.id}`, { method: "DELETE" });
       setSelectedIds((prev) => {
@@ -405,7 +406,7 @@ function JobsPageInner() {
   async function handleBulkOpenings() {
     const ids = Array.from(selectedIds);
     if (ids.length === 0) return;
-    const raw = window.prompt(`Set open positions for ${ids.length} selected job(s) (1–1000):`, "1");
+    const raw = await appPrompt(`Set open positions for ${ids.length} selected job(s) (1–1000):`, "1", { title: "Update open positions", confirmLabel: "Apply" });
     if (raw === null) return;
     const n = Number(raw.trim());
     if (!Number.isInteger(n) || n < 1 || n > 1000) {
@@ -430,7 +431,7 @@ function JobsPageInner() {
   async function handleBulkDelete() {
     const ids = Array.from(selectedIds);
     if (ids.length === 0) return;
-    if (!window.confirm(`Permanently delete ${ids.length} selected job(s) and their applications?`)) return;
+    if (!(await appConfirm(`Permanently delete ${ids.length} selected job(s) and their applications?`))) return;
     try {
       const res = await apiFetchJson<{ deleted_count: number; requested_count: number }>("/api/jobs/bulk-delete", {
         method: "POST",

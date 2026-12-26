@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import Link from "next/link";
 import useSWR from "swr";
 import AccessGate from "@/components/AccessGate";
@@ -185,7 +186,7 @@ export default function LeavePage() {
   }
 
   async function cancelLeave(requestId: number) {
-    if (!window.confirm("Cancel this leave request?")) return;
+    if (!(await appConfirm("Cancel this leave request?"))) return;
     setBusy(`cancel-${requestId}`);
     try {
       const response = await apiFetchJson<{ operation_status?: "success" | "partial" | "blocked" | "error"; user_message?: string; hint?: string }>(
@@ -206,7 +207,7 @@ export default function LeavePage() {
   }
 
   async function removeHoliday(holidayId: number) {
-    if (!window.confirm("Remove this holiday from the company calendar?")) return;
+    if (!(await appConfirm("Remove this holiday from the company calendar?"))) return;
     setBusy(`holiday-del-${holidayId}`);
     try {
       const response = await apiFetchJson<{ operation_status?: "success" | "partial" | "blocked" | "error"; user_message?: string; hint?: string }>(

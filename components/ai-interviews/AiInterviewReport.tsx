@@ -1,6 +1,7 @@
 "use client";
 
 /* eslint-disable @next/next/no-img-element -- authenticated snapshots cannot use the public image optimizer */
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -84,9 +85,9 @@ export default function AiInterviewReport({ id }: { id: number }) {
 
   async function deleteRecording() {
     if (
-      !window.confirm(
+      !(await appConfirm(
         "Delete only the recording to save disk space? The transcript, answers, evaluation, snapshot, and report will remain available.",
-      )
+      ))
     )
       return;
     setSaving(true);

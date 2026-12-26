@@ -265,6 +265,9 @@ html.dark :where(.bg-white\/50:not(.careers-theme *, [data-chat-theme] *)),
 html.dark :where(.disabled\:bg-white\/50:not(.careers-theme *, [data-chat-theme] *)):disabled {
   background-color: rgb(18 24 33 / 0.55);
 }
+html.dark :where(.disabled\:bg-slate-50:not(.careers-theme *, [data-chat-theme] *), .disabled\:bg-slate-100:not(.careers-theme *, [data-chat-theme] *), .disabled\:bg-gray-50:not(.careers-theme *, [data-chat-theme] *), .disabled\:bg-gray-100:not(.careers-theme *, [data-chat-theme] *)):disabled {
+  background-color: #141c27;
+}
 html.dark :where(.bg-slate-50:not(.careers-theme *, [data-chat-theme] *), .bg-gray-50:not(.careers-theme *, [data-chat-theme] *), .bg-\[\#f5f7f6\]:not(.careers-theme *, [data-chat-theme] *), .bg-\[\#f8faf9\]:not(.careers-theme *, [data-chat-theme] *)) {
   background-color: var(--ats-bg-panel);
 }

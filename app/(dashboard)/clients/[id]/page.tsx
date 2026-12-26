@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
@@ -210,7 +211,7 @@ export default function ClientDetailPage() {
     if (!data?.client) return;
     if (
       typeof window !== "undefined" &&
-      !window.confirm(`Delete client "${data.client.name}"? Open jobs or unpaid fees will block deletion.`)
+      !(await appConfirm(`Delete client "${data.client.name}"? Open jobs or unpaid fees will block deletion.`))
     ) {
       return;
     }

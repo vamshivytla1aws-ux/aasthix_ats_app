@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import Link from "next/link";
 import AccessGate from "@/components/AccessGate";
 import { Activity, KeyRound, Shield, ScrollText, Users, Building2, ShieldCheck, Mail } from "lucide-react";
@@ -515,7 +516,7 @@ export default function AdminPermissionsPage() {
                           <button type="button" className={UI.secondaryButton} disabled={!u.is_active || u.role === "workspace_owner" || pwBusy || addBusy || Boolean(credential)} onClick={() => { setPwUser(u); setPwMessage(null); }}>Reset sign-in</button>
                           <button type="button" className={UI.secondaryButton} disabled={saving === u.id || u.role === "workspace_owner"} onClick={async () => {
                             const nextActive = !u.is_active;
-                            if (!nextActive && !window.confirm(`Deactivate ${u.email}? They will be signed out immediately.`)) return;
+                            if (!nextActive && !(await appConfirm(`Deactivate ${u.email}? They will be signed out immediately.`))) return;
                             const ok = await saveUser(u.id, { is_active: nextActive });
                             if (ok) setUsers((curr) => curr.map((item) => (item.id === u.id ? { ...item, is_active: nextActive } : item)));
                           }}>{u.is_active ? "Deactivate" : "Reactivate"}</button>
@@ -528,7 +529,7 @@ export default function AdminPermissionsPage() {
                         <div className="mt-3 border-t border-[var(--ats-border)] pt-3">
                           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                             <span className="text-sm font-semibold">Module and action access ({Object.values(u.permissions || {}).filter(Boolean).length} enabled)</span>
-                            <button type="button" disabled={saving === u.id || u.role === "workspace_owner"} className={UI.secondaryButton} onClick={async () => { if (!window.confirm(`Revoke all active sessions for ${u.email}?`)) return; await saveUser(u.id, { revoke_sessions: true }); }}>Revoke active sessions</button>
+                            <button type="button" disabled={saving === u.id || u.role === "workspace_owner"} className={UI.secondaryButton} onClick={async () => { if (!(await appConfirm(`Revoke all active sessions for ${u.email}?`))) return; await saveUser(u.id, { revoke_sessions: true }); }}>Revoke active sessions</button>
                           </div>
                           <div className="grid gap-3 lg:grid-cols-2">
                             {PERMISSION_CATALOG.map((mod) => (

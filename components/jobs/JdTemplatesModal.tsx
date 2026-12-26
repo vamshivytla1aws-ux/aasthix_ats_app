@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import useSWR from "swr";
 import { FileText, Loader2, Plus, Trash2, X } from "lucide-react";
 import { apiFetchJson } from "@/lib/apiClient";
@@ -98,7 +99,7 @@ export default function JdTemplatesModal({
   }
 
   async function handleDelete(tpl: JdTemplateItem) {
-    if (!window.confirm(`Delete JD template "${tpl.title}"?`)) return;
+    if (!(await appConfirm(`Delete JD template "${tpl.title}"?`))) return;
     setDeletingId(tpl.id);
     setFeedback(null);
     try {

@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import useSWR, { useSWRConfig } from "swr";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { apiFetchJson } from "@/lib/apiClient";
@@ -43,7 +44,7 @@ export default function EmployeeProfileEditor({ employee, onUpdated }: { employe
     finally { setBusy(false); }
   }
   async function deactivate() {
-    if (!window.confirm(`Deactivate ${employee.full_name}? Their login will be blocked. Payslips and attendance history will be retained.`)) return;
+    if (!(await appConfirm(`Deactivate ${employee.full_name}? Their login will be blocked. Payslips and attendance history will be retained.`))) return;
     setBusy(true); setMessage("");
     try {
       await apiFetchJson(`/api/hrms/employees/${employee.id}`, { method: "DELETE" });

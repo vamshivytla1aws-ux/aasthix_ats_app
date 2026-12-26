@@ -1,6 +1,7 @@
 ﻿"use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import Link from "next/link";
 import { ExternalLink, RefreshCcw, Save, Trash2 } from "lucide-react";
 import ModulePageFrame from "@/components/enterprise/ModulePageFrame";
@@ -230,7 +231,7 @@ export default function TrainingManagePage() {
 
   async function deleteSubmission() {
     if (!detail) return;
-    const confirmed = window.confirm(
+    const confirmed = await appConfirm(
       `Delete training submission for ${detail.full_name}? This removes the stored trainee attempt so they can submit again.`
     );
     if (!confirmed) return;

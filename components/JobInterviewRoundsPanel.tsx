@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useMemo, useState } from "react";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import useSWR from "swr";
 import { apiFetchJson } from "@/lib/apiClient";
 import { dashboardFetcher } from "@/lib/swrFetcher";
@@ -93,10 +94,10 @@ export default function JobInterviewRoundsPanel({
   }, [data?.rounds]);
 
   const removeRow = useCallback(
-    (displayIdx: number) => {
+    async (displayIdx: number) => {
       const target = sorted[displayIdx];
       if (!target) return;
-      if (target.id != null && !window.confirm(`Remove interview round "${target.round_label}"? Rounds referenced by active applications cannot be removed.`)) {
+      if (target.id != null && !(await appConfirm(`Remove interview round "${target.round_label}"? Rounds referenced by active applications cannot be removed.`))) {
         return;
       }
       setDraft((prev) => {

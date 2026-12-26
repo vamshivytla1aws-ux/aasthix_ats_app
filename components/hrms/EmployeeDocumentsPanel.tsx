@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import useSWR, { useSWRConfig } from "swr";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { apiFetchJson } from "@/lib/apiClient";
@@ -29,7 +30,7 @@ export default function EmployeeDocumentsPanel({ employeeId, canManage }: { empl
     finally { setBusy(false); }
   }
   async function remove(document: Document) {
-    if (!window.confirm(`Delete ${document.file_name} permanently?`)) return;
+    if (!(await appConfirm(`Delete ${document.file_name} permanently?`))) return;
     setBusy(true); setMessage("");
     try { await apiFetchJson(`/api/hrms/documents/${document.id}`, { method: "DELETE" }); await changed(); setMessage("Document deleted."); }
     catch (err) { setMessage(err instanceof Error ? err.message : "Unable to delete document."); }

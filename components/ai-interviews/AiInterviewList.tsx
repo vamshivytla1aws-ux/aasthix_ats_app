@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import { useCallback, useEffect, useState } from "react";
 import { BrainCircuit, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 
@@ -76,9 +77,9 @@ export default function AiInterviewList() {
 
   async function remove(row: Row) {
     if (
-      !window.confirm(
+      !(await appConfirm(
         `Permanently delete the AI interview for ${row.candidate_name}? This also deletes its report and stored media.`,
-      )
+      ))
     )
       return;
     setDeletingId(row.id);

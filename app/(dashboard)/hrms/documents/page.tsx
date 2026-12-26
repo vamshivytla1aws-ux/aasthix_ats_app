@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import useSWR from "swr";
 import AccessGate from "@/components/AccessGate";
 import ModulePageFrame from "@/components/enterprise/ModulePageFrame";
@@ -108,7 +109,7 @@ export default function EmployeeDocumentsPage() {
   }
 
   async function remove(id: number) {
-    if (!window.confirm("Delete this employee document permanently?")) return;
+    if (!(await appConfirm("Delete this employee document permanently?"))) return;
     setBusy(true);
     try {
       const response = await apiFetchJson<OperationFeedback>(`/api/hrms/documents/${id}`, { method: "DELETE" });

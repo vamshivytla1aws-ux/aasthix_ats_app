@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import useSWR from "swr";
 import { Check, Copy, ExternalLink, Link2, Pencil, Receipt, ShieldCheck, Trash2, X } from "lucide-react";
 import { apiFetchJson } from "@/lib/apiClient";
@@ -145,7 +146,7 @@ export default function ClientPortalAndFeesPanel({
   async function revokeInvite(invite: InviteRow) {
     if (
       typeof window !== "undefined" &&
-      !window.confirm(`Revoke portal link "${invite.label}"? Anyone using it will lose access immediately.`)
+      !(await appConfirm(`Revoke portal link "${invite.label}"? Anyone using it will lose access immediately.`))
     ) {
       return;
     }
@@ -233,7 +234,7 @@ export default function ClientPortalAndFeesPanel({
   async function deleteFee(fee: FeeRow) {
     if (
       typeof window !== "undefined" &&
-      !window.confirm(`Delete fee record ${fee.invoice_number || formatInr(fee.amount_inr)}?`)
+      !(await appConfirm(`Delete fee record ${fee.invoice_number || formatInr(fee.amount_inr)}?`))
     ) {
       return;
     }

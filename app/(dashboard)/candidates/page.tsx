@@ -1,6 +1,7 @@
 "use client";
 
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import useSWR from "swr";
 import { Bookmark, ChevronDown, Download, FolderPlus, Layers, Plus, RefreshCw, Search, Trash2, Upload, X } from "lucide-react";
 import { useListSearchParam } from "@/lib/useListSearchParam";
@@ -200,7 +201,7 @@ function CandidatesPageInner() {
   }, []);
 
   async function handleDelete(c: CandidateRow) {
-    if (!window.confirm(`Delete candidate "${c.full_name || c.email}" and all linked applications?`)) return;
+    if (!(await appConfirm(`Delete candidate "${c.full_name || c.email}" and all linked applications?`))) return;
     try {
       await apiFetchJson("/api/candidates", {
         method: "DELETE",

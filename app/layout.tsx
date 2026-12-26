@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 import { APP_CONFIG } from "@/lib/config";
 import { DashboardThemeProvider } from "@/components/DashboardThemeProvider";
+import ConfirmProvider from "@/components/ui/ConfirmProvider";
 import { DASHBOARD_THEME_INIT_SCRIPT } from "@/lib/dashboardTheme";
 import { getPublicBaseUrl } from "@/lib/publicUrl";
 import { Manrope, Sora } from "next/font/google";
@@ -35,7 +36,10 @@ export default function RootLayout({
         <script dangerouslySetInnerHTML={{ __html: DASHBOARD_THEME_INIT_SCRIPT }} />
       </head>
       <body className={`min-h-screen bg-[var(--ats-bg-page)] text-[var(--ats-text)] ${UI_REFRESH_V2_ENABLED ? "ui-refresh-v2" : ""}`} suppressHydrationWarning>
-        <DashboardThemeProvider>{children}</DashboardThemeProvider>
+        <DashboardThemeProvider>
+          {children}
+          <ConfirmProvider />
+        </DashboardThemeProvider>
       </body>
     </html>
   );

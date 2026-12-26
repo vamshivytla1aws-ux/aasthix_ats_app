@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import { useSearchParams } from "next/navigation";
 import useSWR, { useSWRConfig } from "swr";
 import AccessGate from "@/components/AccessGate";
@@ -543,7 +544,7 @@ export default function Employee360SalaryTab({
   }
 
   async function deletePayslip(payslipId: number) {
-    const confirmed = window.confirm("Delete this payslip permanently?");
+    const confirmed = await appConfirm("Delete this payslip permanently?");
     if (!confirmed) return;
     setBusy(true);
     try {

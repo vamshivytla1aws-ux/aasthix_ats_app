@@ -1,6 +1,7 @@
 "use client";
 
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { appConfirm, appPrompt } from "@/components/ui/ConfirmProvider";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
@@ -267,8 +268,8 @@ function CandidateProfilePageContent() {
   }, [candidateId, showToast]);
 
   const eraseCandidate = useCallback(async () => {
-    if (!window.confirm("This permanently deletes this candidate and their applications. Continue?")) return;
-    const typed = window.prompt("Type ERASE to confirm permanent deletion.");
+    if (!(await appConfirm("This permanently deletes this candidate and their applications. Continue?", { destructive: true, confirmLabel: "Continue" }))) return;
+    const typed = await appPrompt("Type ERASE to confirm permanent deletion.", "", { title: "Confirm permanent deletion", confirmLabel: "Erase", destructive: true });
     if (typed !== "ERASE") return;
     setGdprBusy(true);
     try {

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import Link from "next/link";
 import { BarChart3, Clock, RefreshCw, Send, TrendingUp } from "lucide-react";
 import AccessGate from "@/components/AccessGate";
@@ -79,7 +80,7 @@ export default function ScreeningAnalyticsPage() {
 
   async function handleResend(applicationId: number, candidateName: string) {
     if (!canManage || resendingAppId !== null) return;
-    if (!window.confirm(`Generate a fresh screening test link and email ${candidateName}? The previous link will expire.`)) {
+    if (!(await appConfirm(`Generate a fresh screening test link and email ${candidateName}? The previous link will expire.`, { confirmLabel: "Send link" }))) {
       return;
     }
     setResendingAppId(applicationId);

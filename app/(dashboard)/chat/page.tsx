@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { appConfirm } from "@/components/ui/ConfirmProvider";
 import useSWR from "swr";
 import { usePathname } from "next/navigation";
 import Link from "next/link";
@@ -1847,7 +1848,7 @@ function ChatWorkspace({
     (Number(conversation.created_by || 0) === Number(currentUserId || 0) || isChatAdmin);
   const handleLeaveGroup = useCallback(async () => {
     if (conversation.type !== "group") return;
-    if (typeof window !== "undefined" && !window.confirm(`Leave "${conversation.name || "this group"}"?`)) return;
+    if (typeof window !== "undefined" && !(await appConfirm(`Leave "${conversation.name || "this group"}"?`, { confirmLabel: "Leave", destructive: true }))) return;
     try {
       await apiFetchJson(`/api/chat/conversations/${conversation.id}/members`, { method: "DELETE" });
       onConversationRemoved("Left the group.");
@@ -1860,7 +1861,7 @@ function ChatWorkspace({
     if (conversation.type !== "group") return;
     if (
       typeof window !== "undefined" &&
-      !window.confirm(`Delete "${conversation.name || "this group"}" for everyone? This cannot be undone.`)
+      !(await appConfirm(`Delete "${conversation.name || "this group"}" for everyone? This cannot be undone.`))
     ) {
       return;
     }
@@ -6065,7 +6066,7 @@ function MessageBubble({
   }
 
   async function deleteMessage() {
-    if (typeof window !== "undefined" && !window.confirm("Delete this message?")) return;
+    if (typeof window !== "undefined" && !(await appConfirm("Delete this message?"))) return;
     try {
       await apiFetchJson(`/api/chat/messages/${message.id}`, { method: "DELETE" });
       onMutateMessages();
