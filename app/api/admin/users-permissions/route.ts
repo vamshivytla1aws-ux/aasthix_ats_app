@@ -6,50 +6,122 @@ import {
   baselineForRole,
   getEffectivePermissions,
   normalizeRole,
-  requireWorkspaceOwner,
 } from "@/lib/rbac";
 import { writeAuditLog } from "@/lib/auditLog";
 import { PERMISSION_CATALOG } from "@/lib/permissionCatalog";
 import { parsePositiveInt } from "@/lib/security";
+import {
+  canDelegatedAdminAssignRole,
+  isWorkspaceOwnerRow,
+  requireAccessControlManager,
+} from "@/lib/admin/accessAuth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" };
 
-function isWorkspaceOwnerRow(user: { role: string; email: string }): boolean {
-  const configured = process.env.WORKSPACE_OWNER_EMAIL?.trim().toLowerCase();
-  if (configured && user.email.trim().toLowerCase() === configured) return true;
-  return normalizeRole(user.role) === "workspace_owner";
-}
-
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    const auth = await requireWorkspaceOwner();
+    const auth = await requireAccessControlManager();
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status, headers: NO_STORE_HEADERS });
 
+    const url = new URL(request.url);
+    const q = (url.searchParams.get("q") || "").trim().toLowerCase();
+    const roleFilter = (url.searchParams.get("role") || "").trim().toLowerCase();
+    const statusFilter = (url.searchParams.get("status") || "").trim().toLowerCase();
+    const deptId = parsePositiveInt(url.searchParams.get("department_id"));
+    const locId = parsePositiveInt(url.searchParams.get("location_id"));
+    const groupId = parsePositiveInt(url.searchParams.get("group_id"));
+    const rawLimit = Number(url.searchParams.get("limit"));
+    const rawOffset = Number(url.searchParams.get("offset"));
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.trunc(rawLimit)) : 100;
+    const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.trunc(rawOffset) : 0;
+
+    // Gracefully support pre-0142 DBs during rollout
+    let hasOrgSchema = true;
+    try {
+      await query("SELECT 1 FROM user_groups LIMIT 0");
+    } catch (e: unknown) {
+      if ((e as { code?: string })?.code === "42P01") hasOrgSchema = false;
+      else throw e;
+    }
+
+    const params: unknown[] = [];
+    const where: string[] = [`u.email <> 'recruitment-bot@aasthix.invalid'`];
+
+    if (q) {
+      params.push(`%${q}%`);
+      where.push(`(LOWER(COALESCE(u.full_name, '')) LIKE $${params.length} OR LOWER(COALESCE(u.email, '')) LIKE $${params.length})`);
+    }
+    if (roleFilter) {
+      params.push(roleFilter);
+      where.push(`LOWER(COALESCE(u.role, 'user')) = $${params.length}`);
+    }
+    if (statusFilter === "active") where.push(`COALESCE(u.is_active, true) = true`);
+    else if (statusFilter === "inactive") where.push(`COALESCE(u.is_active, true) = false`);
+
+    if (hasOrgSchema) {
+      if (deptId) {
+        params.push(deptId);
+        where.push(`u.department_id = $${params.length}`);
+      }
+      if (locId) {
+        params.push(locId);
+        where.push(`u.location_id = $${params.length}`);
+      }
+      if (groupId) {
+        params.push(groupId);
+        where.push(`EXISTS (SELECT 1 FROM user_group_members gm WHERE gm.user_id = u.id AND gm.group_id = $${params.length})`);
+      }
+    }
+
+    const whereSql = `WHERE ${where.join(" AND ")}`;
+    const countRes = await query(`SELECT COUNT(*)::int AS cnt FROM users u ${whereSql}`, params);
+    const total = Number((countRes.rows[0] as { cnt?: number })?.cnt ?? 0);
+
+    const pagedParams = [...params, limit, offset];
+    const orgCols = hasOrgSchema
+      ? `, u.department_id, d.name AS department_name, u.location_id, l.name AS location_name, u.business_unit_id,
+           COALESCE((SELECT json_agg(json_build_object('id', g.id, 'name', g.name, 'slug', g.slug) ORDER BY g.name ASC)
+                     FROM user_group_members gm JOIN user_groups g ON g.id = gm.group_id
+                     WHERE gm.user_id = u.id), '[]'::json) AS groups`
+      : "";
+    const orgJoins = hasOrgSchema
+      ? `LEFT JOIN departments d ON d.id = u.department_id LEFT JOIN locations l ON l.id = u.location_id`
+      : "";
+
     const usersRes = await query(
-      `SELECT id, full_name, email, role, COALESCE(access_scope, 'own') AS access_scope,
-              COALESCE(is_active, true) AS is_active, deactivated_at, temporary_password_expires_at
-       FROM users WHERE email<>'recruitment-bot@aasthix.invalid' ORDER BY created_at ASC, id ASC`,
-    );
-    const permsRes = await query(
-      `SELECT user_id, permission_key, allowed FROM user_permissions
-       WHERE permission_key = ANY($1::text[])`,
-      [BOARD_PERMISSION_KEYS],
+      `SELECT u.id, u.full_name, u.email, u.role, COALESCE(u.access_scope, 'own') AS access_scope,
+              COALESCE(u.is_active, true) AS is_active, u.deactivated_at, u.temporary_password_expires_at
+              ${orgCols}
+       FROM users u
+       ${orgJoins}
+       ${whereSql}
+       ORDER BY u.created_at DESC, u.id DESC
+       LIMIT $${pagedParams.length - 1} OFFSET $${pagedParams.length}`,
+      pagedParams,
     );
 
+    const userIds = (usersRes.rows as Array<{ id: number }>).map((u) => Number(u.id));
     const explicitByUser = new Map<number, Map<string, boolean>>();
-    for (const p of permsRes.rows as Array<{ user_id: number; permission_key: string; allowed: boolean }>) {
-      const uid = Number(p.user_id);
-      if (!explicitByUser.has(uid)) explicitByUser.set(uid, new Map());
-      explicitByUser.get(uid)!.set(p.permission_key, Boolean(p.allowed));
+    if (userIds.length > 0) {
+      const permsRes = await query(
+        `SELECT user_id, permission_key, allowed FROM user_permissions
+         WHERE user_id = ANY($1::bigint[]) AND permission_key = ANY($2::text[])`,
+        [userIds, BOARD_PERMISSION_KEYS],
+      );
+      for (const p of permsRes.rows as Array<{ user_id: number; permission_key: string; allowed: boolean }>) {
+        const uid = Number(p.user_id);
+        if (!explicitByUser.has(uid)) explicitByUser.set(uid, new Map());
+        explicitByUser.get(uid)!.set(p.permission_key, Boolean(p.allowed));
+      }
     }
 
     const users = (
       usersRes.rows as Array<{ id: number; full_name: string; email: string; role: string }>
     ).map((u) => {
-      const explicit = explicitByUser.get(u.id) ?? new Map<string, boolean>();
+      const explicit = explicitByUser.get(Number(u.id)) ?? new Map<string, boolean>();
       const role = isWorkspaceOwnerRow(u) ? "workspace_owner" : normalizeRole(u.role);
       const permissions = getEffectivePermissions(role, explicit);
       const baseline = baselineForRole(role);
@@ -70,9 +142,34 @@ export async function GET() {
       };
     });
 
+    let migrationSummary: Record<string, number> | null = null;
+    if (hasOrgSchema) {
+      const sumRes = await query(`
+        SELECT
+          COUNT(*)::int AS total_users,
+          COUNT(*) FILTER (WHERE COALESCE(is_active, true) = true)::int AS active_users,
+          COUNT(*) FILTER (WHERE department_id IS NOT NULL)::int AS with_department,
+          COUNT(*) FILTER (WHERE location_id IS NOT NULL)::int AS with_location,
+          COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM user_group_members gm WHERE gm.user_id = users.id))::int AS with_groups
+        FROM users
+        WHERE email <> 'recruitment-bot@aasthix.invalid'
+      `);
+      migrationSummary = sumRes.rows[0] as Record<string, number>;
+    }
+
     return NextResponse.json(
-      { users, permission_keys: BOARD_PERMISSION_KEYS, permission_catalog: PERMISSION_CATALOG, roles: APP_ROLES },
-      { headers: NO_STORE_HEADERS },
+      {
+        users,
+        total,
+        limit,
+        offset,
+        has_org_schema: hasOrgSchema,
+        migration_summary: migrationSummary,
+        permission_keys: BOARD_PERMISSION_KEYS,
+        permission_catalog: PERMISSION_CATALOG,
+        roles: APP_ROLES,
+      },
+      { headers: { ...NO_STORE_HEADERS, "X-Total-Count": String(total) } },
     );
   } catch (error) {
     console.error("Error fetching user permissions", error);
@@ -82,7 +179,7 @@ export async function GET() {
 
 export async function PATCH(request: Request) {
   try {
-    const auth = await requireWorkspaceOwner();
+    const auth = await requireAccessControlManager();
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status, headers: NO_STORE_HEADERS });
 
     const body = (await request.json().catch(() => null)) as {
@@ -90,6 +187,9 @@ export async function PATCH(request: Request) {
       role?: string;
       permissions?: Record<string, boolean>;
       access_scope?: "own" | "team" | "all";
+      department_id?: number | null;
+      location_id?: number | null;
+      business_unit_id?: number | null;
       is_active?: boolean;
       revoke_sessions?: boolean;
     } | null;
@@ -99,22 +199,32 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: "Valid user_id is required" }, { status: 400, headers: NO_STORE_HEADERS });
     }
 
-    const { role, permissions, access_scope, is_active, revoke_sessions } = body || {};
+    const { role, permissions, access_scope, department_id, location_id, business_unit_id, is_active, revoke_sessions } = body || {};
     const auditEntries: Array<{ action: string; metadata: Record<string, unknown> }> = [];
 
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
       const targetRes = await client.query(
-        `SELECT id, role, email, COALESCE(is_active, true) AS is_active FROM users WHERE id = $1 FOR UPDATE`,
+        `SELECT id, role, email, COALESCE(access_scope, 'own') AS access_scope, COALESCE(is_active, true) AS is_active
+         FROM users WHERE id = $1 FOR UPDATE`,
         [uid],
       );
       if (!targetRes.rowCount) {
         await client.query("ROLLBACK");
         return NextResponse.json({ error: "User not found" }, { status: 404, headers: NO_STORE_HEADERS });
       }
-      const target = targetRes.rows[0] as { role: string; email: string; is_active: boolean };
+      const target = targetRes.rows[0] as { role: string; email: string; access_scope: string; is_active: boolean };
       const targetIsOwner = isWorkspaceOwnerRow(target);
+      const targetIsAdmin = normalizeRole(target.role) === "admin";
+
+      if (!auth.isOwner && (targetIsOwner || targetIsAdmin)) {
+        await client.query("ROLLBACK");
+        return NextResponse.json(
+          { error: "Only the workspace owner can modify administrator or owner accounts" },
+          { status: 403, headers: NO_STORE_HEADERS },
+        );
+      }
 
       if (is_active === false && (uid === auth.access.user_id || targetIsOwner)) {
         await client.query("ROLLBACK");
@@ -136,13 +246,23 @@ export async function PATCH(request: Request) {
             { status: 409, headers: NO_STORE_HEADERS },
           );
         }
+        if (!canDelegatedAdminAssignRole(auth.isOwner, r)) {
+          await client.query("ROLLBACK");
+          return NextResponse.json(
+            { error: "Only the workspace owner can assign admin or owner roles" },
+            { status: 403, headers: NO_STORE_HEADERS },
+          );
+        }
         if (targetIsOwner && r !== "workspace_owner") {
           await client.query("ROLLBACK");
           return NextResponse.json({ error: "The workspace owner cannot be demoted" }, { status: 409, headers: NO_STORE_HEADERS });
         }
         await client.query(`UPDATE users SET role = $2 WHERE id = $1`, [uid, r]);
         shouldRevokeAccess = true;
-        auditEntries.push({ action: "rbac.role_updated", metadata: { target_user_id: uid, role: r } });
+        auditEntries.push({
+          action: "rbac.role_updated",
+          metadata: { target_user_id: uid, old_role: target.role, new_role: r },
+        });
       }
 
       if (access_scope !== undefined) {
@@ -152,7 +272,26 @@ export async function PATCH(request: Request) {
         }
         await client.query(`UPDATE users SET access_scope = $2 WHERE id = $1`, [uid, access_scope]);
         shouldRevokeAccess = true;
-        auditEntries.push({ action: "rbac.scope_updated", metadata: { target_user_id: uid, access_scope } });
+        auditEntries.push({
+          action: "rbac.scope_updated",
+          metadata: { target_user_id: uid, old_scope: target.access_scope, new_scope: access_scope },
+        });
+      }
+
+      if (department_id !== undefined) {
+        const val = department_id === null ? null : parsePositiveInt(department_id);
+        await client.query(`UPDATE users SET department_id = $2 WHERE id = $1`, [uid, val]);
+        auditEntries.push({ action: "rbac.department_updated", metadata: { target_user_id: uid, department_id: val } });
+      }
+      if (location_id !== undefined) {
+        const val = location_id === null ? null : parsePositiveInt(location_id);
+        await client.query(`UPDATE users SET location_id = $2 WHERE id = $1`, [uid, val]);
+        auditEntries.push({ action: "rbac.location_updated", metadata: { target_user_id: uid, location_id: val } });
+      }
+      if (business_unit_id !== undefined) {
+        const val = business_unit_id === null ? null : parsePositiveInt(business_unit_id);
+        await client.query(`UPDATE users SET business_unit_id = $2 WHERE id = $1`, [uid, val]);
+        auditEntries.push({ action: "rbac.business_unit_updated", metadata: { target_user_id: uid, business_unit_id: val } });
       }
 
       if (is_active !== undefined) {
@@ -162,13 +301,23 @@ export async function PATCH(request: Request) {
           [uid, active],
         );
         if (!active) shouldRevokeAccess = true;
-        auditEntries.push({ action: active ? "rbac.user_reactivated" : "rbac.user_deactivated", metadata: { target_user_id: uid } });
+        auditEntries.push({
+          action: active ? "rbac.user_reactivated" : "rbac.user_deactivated",
+          metadata: { target_user_id: uid, old_active: target.is_active, new_active: active },
+        });
       }
 
       if (permissions && typeof permissions === "object" && !Array.isArray(permissions)) {
         const keys = Object.keys(permissions).filter((k) =>
           BOARD_PERMISSION_KEYS.includes(k as (typeof BOARD_PERMISSION_KEYS)[number]),
         );
+        if (!auth.isOwner && keys.some((k) => k === "access_control.manage" && permissions[k] === true)) {
+          await client.query("ROLLBACK");
+          return NextResponse.json(
+            { error: "Only the workspace owner can grant access_control.manage" },
+            { status: 403, headers: NO_STORE_HEADERS },
+          );
+        }
         for (const key of keys) {
           await client.query(
             `INSERT INTO user_permissions (user_id, permission_key, allowed)
@@ -180,7 +329,10 @@ export async function PATCH(request: Request) {
         }
         if (keys.length) {
           shouldRevokeAccess = true;
-          auditEntries.push({ action: "rbac.permissions_updated", metadata: { target_user_id: uid, keys } });
+          auditEntries.push({
+            action: "rbac.permissions_updated",
+            metadata: { target_user_id: uid, changes: Object.fromEntries(keys.map((k) => [k, Boolean(permissions[k])])) },
+          });
         }
       }
 

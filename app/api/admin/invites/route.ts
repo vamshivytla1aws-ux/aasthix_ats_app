@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
-import { BOARD_PERMISSION_KEYS, requireWorkspaceOwner } from "@/lib/rbac";
+import { BOARD_PERMISSION_KEYS } from "@/lib/rbac";
 import { generateInviteToken, hashInviteToken } from "@/lib/inviteToken";
 import { writeAuditLog } from "@/lib/auditLog";
 import { INVITE_ROLES } from "@/lib/rbacConstants";
 import { buildPublicUrl } from "@/lib/publicUrl";
-import { sendTransactionalEmail } from "@/lib/sendTransactionalEmail";
-import { escapeHtml, parsePositiveInt } from "@/lib/security";
+import { parsePositiveInt } from "@/lib/security";
+import { requireAccessControlManager } from "@/lib/admin/accessAuth";
+import { sendInviteEmail } from "@/lib/admin/inviteEmail";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,20 +15,39 @@ export const dynamic = "force-dynamic";
 const INVITE_TTL_MS = 24 * 60 * 60 * 1000;
 const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" };
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    const auth = await requireWorkspaceOwner();
+    const auth = await requireAccessControlManager();
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status, headers: NO_STORE_HEADERS });
+
+    const url = new URL(request.url);
+    const rawLimit = Number(url.searchParams.get("limit"));
+    const rawOffset = Number(url.searchParams.get("offset"));
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.trunc(rawLimit)) : 100;
+    const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.trunc(rawOffset) : 0;
+    const status = (url.searchParams.get("status") || "").trim().toLowerCase();
+
+    const where: string[] = ["TRUE"];
+    if (status === "pending") where.push("accepted_at IS NULL AND revoked_at IS NULL AND expires_at > NOW()");
+    else if (status === "accepted") where.push("accepted_at IS NOT NULL");
+    else if (status === "revoked") where.push("revoked_at IS NOT NULL");
+    else if (status === "expired") where.push("accepted_at IS NULL AND revoked_at IS NULL AND expires_at <= NOW()");
+    const whereSql = `WHERE ${where.join(" AND ")}`;
+
+    const countRes = await query(`SELECT COUNT(*)::int AS cnt FROM user_invites ${whereSql}`);
+    const total = Number((countRes.rows[0] as { cnt?: number })?.cnt ?? 0);
 
     const res = await query(
       `SELECT id, email, role, access_scope, expires_at, created_at, accepted_at,
               sent_at, send_provider, message_id, delivery_error, revoked_at, updated_at,
               permission_overrides
        FROM user_invites
+       ${whereSql}
        ORDER BY created_at DESC
-       LIMIT 100`,
+       LIMIT $1 OFFSET $2`,
+      [limit, offset],
     );
-    return NextResponse.json({ invites: res.rows }, { headers: NO_STORE_HEADERS });
+    return NextResponse.json({ invites: res.rows, total, limit, offset }, { headers: NO_STORE_HEADERS });
   } catch (e) {
     console.error("admin invites GET", e);
     return NextResponse.json({ error: "Failed to list invites" }, { status: 500, headers: NO_STORE_HEADERS });
@@ -36,7 +56,7 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
-    const auth = await requireWorkspaceOwner();
+    const auth = await requireAccessControlManager();
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status, headers: NO_STORE_HEADERS });
 
     const body = (await request.json().catch(() => ({}))) as {
@@ -63,6 +83,7 @@ export async function POST(request: Request) {
     const safeOverrides = Object.fromEntries(
       Object.entries(permission_overrides || {})
         .filter(([key]) => BOARD_PERMISSION_KEYS.includes(key as (typeof BOARD_PERMISSION_KEYS)[number]))
+        .filter(([key, allowed]) => auth.isOwner || !(key === "access_control.manage" && allowed === true))
         .map(([key, allowed]) => [key, Boolean(allowed)]),
     );
     const existing = await query(`SELECT 1 FROM users WHERE lower(email) = lower($1)`, [emailNorm]);
@@ -109,21 +130,9 @@ export async function POST(request: Request) {
   }
 }
 
-async function sendInviteEmail(email: string, role: string, scope: string, inviteUrl: string, expiresAt: Date) {
-  const expires = expiresAt.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" });
-  const roleLabel = role.replace(/_/g, " ");
-  const text = `You have been invited to AASTHIX ATS.\n\nRole: ${roleLabel}\nData access: ${scope}\nInvite expires: ${expires} IST\n\nVerify your email and set your password:\n${inviteUrl}\n\nIf you were not expecting this invitation, you can ignore this email.`;
-  return sendTransactionalEmail({
-    to: [email],
-    subject: "Your AASTHIX ATS workspace invitation",
-    text,
-    html: `<p>You have been invited to <strong>AASTHIX ATS</strong>.</p><p><strong>Role:</strong> ${escapeHtml(roleLabel)}<br/><strong>Data access:</strong> ${escapeHtml(scope)}<br/><strong>Expires:</strong> ${escapeHtml(expires)} IST</p><p><a href="${escapeHtml(inviteUrl)}">Verify email and set password</a></p><p>If you were not expecting this invitation, you can ignore this email.</p>`,
-  });
-}
-
 export async function PATCH(request: Request) {
   try {
-    const auth = await requireWorkspaceOwner();
+    const auth = await requireAccessControlManager();
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status, headers: NO_STORE_HEADERS });
     const body = (await request.json().catch(() => ({}))) as { id?: unknown; action?: "resend" | "revoke" | "extend"; days?: unknown };
     const id = parsePositiveInt(body.id);

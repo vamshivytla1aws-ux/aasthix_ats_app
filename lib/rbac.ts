@@ -228,6 +228,27 @@ const BASELINE_COORDINATOR = mergeBaseline({
   "chat.view": true,
 });
 
+const BASELINE_INTERVIEWER = mergeBaseline({
+  "dashboard.view": true,
+  "attendance.view_self": true,
+  "attendance.manage_self": true,
+  "timesheet.view_self": true,
+  "timesheet.manage_self": true,
+  "leave.view_self": true,
+  "leave.apply_self": true,
+  "employee_directory.view_self": true,
+  "documents.view_self": true,
+  "onboarding_exit.view_self": true,
+  "performance.view_self": true,
+  "candidates.view": true,
+  "jobs.view": true,
+  "interviews.view": true,
+  "ai_interviews.view": true,
+  "alerts.view": true,
+  "chat.view": true,
+  "salary.view": true,
+});
+
 const BASELINE_EMPLOYEE = mergeBaseline({
   "dashboard.view": true,
   "attendance.view_self": true,
@@ -308,6 +329,8 @@ export function baselineForRole(role: string): Record<BoardPermissionKey, boolea
       return BASELINE_HIRING_MANAGER;
     case "coordinator":
       return BASELINE_COORDINATOR;
+    case "interviewer":
+      return BASELINE_INTERVIEWER;
     case "employee":
       return BASELINE_EMPLOYEE;
     default:
@@ -325,25 +348,33 @@ export function normalizeRole(role: string | null | undefined): string {
   if (r === "manager") return "hiring_manager";
   if (r === "hiring_manager") return "hiring_manager";
   if (r === "coordinator") return "coordinator";
+  if (r === "interviewer") return "interviewer";
   if (r === "employee") return "employee";
   return "user";
 }
 
 /**
- * Effective permissions = role baseline, then explicit user_permissions override when present.
+ * Effective permissions = (role baseline ∪ group/template grants), then explicit user_permissions override when present.
+ * Explicit deny (`allowed = false`) always wins.
  */
 export function getEffectivePermissions(
   roleRaw: string | null | undefined,
-  explicit: Map<string, boolean>
+  explicit: Map<string, boolean>,
+  groupRoles: string[] = [],
+  customRoleGrants: Set<string> = new Set()
 ): Record<string, boolean> {
   const role = normalizeRole(roleRaw);
   const permissions: Record<string, boolean> = {};
+  const groupBaselines = groupRoles.map((gr) => baselineForRole(normalizeRole(gr)));
   for (const key of BOARD_PERMISSION_KEYS) {
     if (role === "workspace_owner") {
       permissions[key] = true;
       continue;
     }
-    const base = baselineForRole(role)[key] ?? false;
+    const base =
+      Boolean(baselineForRole(role)[key]) ||
+      groupBaselines.some((gb) => Boolean(gb[key])) ||
+      customRoleGrants.has(key);
     permissions[key] = explicit.has(key) ? Boolean(explicit.get(key)) : base;
   }
   if (process.env.AI_INTERVIEW_ENABLED === "false") {
@@ -402,7 +433,38 @@ export async function loadUserAccess(userId:number,tokenVersion?:number, db: { q
     console.warn("[rbac] user_permissions table unavailable; falling back to role baseline", error);
   }
 
-  const permissions = getEffectivePermissions(role, explicit);
+  const groupRoles: string[] = [];
+  const customRoleGrants = new Set<string>();
+  try {
+    const grRes = await db.query(
+      `SELECT DISTINCT gr.role_key
+       FROM user_group_members gm
+       JOIN user_groups g ON g.id = gm.group_id AND g.is_active = TRUE
+       JOIN user_group_roles gr ON gr.group_id = gm.group_id
+       WHERE gm.user_id = $1`,
+      [userId]
+    );
+    for (const r of grRes.rows as Array<{ role_key: string }>) {
+      if (r.role_key) groupRoles.push(r.role_key);
+    }
+
+    const customKeys = [...new Set([role, ...groupRoles])];
+    const crRes = await db.query(
+      `SELECT DISTINCT rp.permission_key
+       FROM rbac_roles rr
+       JOIN rbac_role_permissions rp ON rp.role_id = rr.id
+       WHERE rr.is_active = TRUE AND rp.allowed = TRUE AND rr.role_key = ANY($1::text[])`,
+      [customKeys]
+    );
+    for (const r of crRes.rows as Array<{ permission_key: string }>) {
+      if (r.permission_key) customRoleGrants.add(r.permission_key);
+    }
+  } catch (error) {
+    const code = typeof error === "object" && error && "code" in error ? (error as { code?: unknown }).code : undefined;
+    if (code !== "42P01" && code !== "42703") throw error;
+  }
+
+  const permissions = getEffectivePermissions(role, explicit, groupRoles, customRoleGrants);
 
   return {
     user_id: row.id,
