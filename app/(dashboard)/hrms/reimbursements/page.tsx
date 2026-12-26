@@ -11,6 +11,7 @@ import { apiFetchJson } from "@/lib/apiClient";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { UI } from "@/lib/ui";
 import { DatePicker } from "@/components/ui/DateTimeFields";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
 
 type ClaimRow = {
   id: number;
@@ -43,6 +44,8 @@ export default function ReimbursementsPage() {
   const [incurredDate, setIncurredDate] = useState("");
   const [repaymentMonths, setRepaymentMonths] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   async function submitClaim(e: React.FormEvent) {
     e.preventDefault();
@@ -87,13 +90,17 @@ export default function ReimbursementsPage() {
   }
 
   async function removeClaim(id: number) {
+    setDeleteBusy(true);
     setMsg(null);
     try {
       await apiFetchJson(`/api/hrms/reimbursements?id=${id}`, { method: "DELETE" });
       setMsg("Claim deleted.");
+      setConfirmDeleteId(null);
       await mutate();
     } catch (err) {
       setMsg(err instanceof Error ? err.message : "Could not delete claim.");
+    } finally {
+      setDeleteBusy(false);
     }
   }
 
@@ -202,7 +209,7 @@ export default function ReimbursementsPage() {
                             <button
                               type="button"
                               aria-label="Delete claim"
-                              onClick={() => void removeClaim(claim.id)}
+                              onClick={() => setConfirmDeleteId(claim.id)}
                               className="text-slate-400 hover:text-rose-600"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -225,6 +232,16 @@ export default function ReimbursementsPage() {
           </div>
         </div>
       </ModulePageFrame>
+      <ConfirmDialog
+        open={confirmDeleteId != null}
+        title="Delete claim?"
+        description="This permanently removes the reimbursement, arrear, or loan request."
+        confirmLabel="Delete claim"
+        destructive
+        busy={deleteBusy}
+        onClose={() => setConfirmDeleteId(null)}
+        onConfirm={() => confirmDeleteId != null ? removeClaim(confirmDeleteId) : undefined}
+      />
     </AccessGate>
   );
 }

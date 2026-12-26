@@ -488,16 +488,16 @@ export default function AdminAuditPage() {
 
         {selectedEvent ? (
           <div
-            className="fixed inset-0 z-[9999] flex justify-end bg-slate-950/40 backdrop-blur-xs"
+            className="fixed inset-0 z-[var(--ats-layer-dialog,120)] flex justify-end bg-slate-950/50 backdrop-blur-xs"
             onMouseDown={(e) => {
               if (e.target === e.currentTarget) setSelectedEvent(null);
             }}
           >
-            <div className="flex h-full w-full max-w-xl flex-col bg-white shadow-2xl">
-              <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+            <div className="flex h-full w-full max-w-xl flex-col bg-white shadow-2xl dark:border-l dark:border-slate-700 dark:bg-slate-900">
+              <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-700">
                 <div>
-                  <div className="font-mono text-sm font-semibold text-slate-900">{selectedEvent.action}</div>
-                  <div className="text-xs text-slate-500">
+                  <div className="font-mono text-sm font-semibold text-slate-900 dark:text-slate-100">{selectedEvent.action}</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
                     Event #{selectedEvent.id} ·{" "}
                     {new Date(selectedEvent.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}
                   </div>

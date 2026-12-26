@@ -54,7 +54,7 @@ export default function CandidateCompareModal({
 
   return (
     <div
-      className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[var(--ats-layer-dialog,120)] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-label="Compare candidates"

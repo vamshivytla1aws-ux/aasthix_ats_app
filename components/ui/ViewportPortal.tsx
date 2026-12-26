@@ -3,15 +3,27 @@
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-export default function ViewportPortal({ children, onClose, dirty = false, busy = false }: { children: ReactNode; onClose: () => void; dirty?: boolean; busy?: boolean }) {
+export default function ViewportPortal({
+  children,
+  onClose,
+  dirty = false,
+  dirtyMessage = "Discard your unsaved changes?",
+  busy = false,
+}: {
+  children: ReactNode;
+  onClose: () => void;
+  dirty?: boolean;
+  dirtyMessage?: string;
+  busy?: boolean;
+}) {
   const rootRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const requestClose = useCallback(() => {
     if (busy) return;
-    if (dirty && !window.confirm("Discard the unsaved interview changes?")) return;
+    if (dirty && !window.confirm(dirtyMessage)) return;
     onClose();
-  }, [busy, dirty, onClose]);
+  }, [busy, dirty, dirtyMessage, onClose]);
 
   useEffect(() => {
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;

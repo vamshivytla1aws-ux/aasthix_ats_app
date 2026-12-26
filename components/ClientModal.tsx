@@ -247,7 +247,7 @@ export default function ClientModal({
 
   return (
     <ViewportPortal onClose={() => !submitting && onClose()} dirty={dirty} busy={submitting}>
-      <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4">
+      <div className="fixed inset-0 z-[var(--ats-layer-dialog,120)] flex items-center justify-center p-3 sm:p-4">
         <button
           type="button"
           aria-label="Close dialog"

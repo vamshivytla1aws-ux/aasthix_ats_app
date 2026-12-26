@@ -502,27 +502,27 @@ function selectAiShortlisted() {
 
   return createPortal(
     <>
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-6">
+    <div className="fixed inset-0 z-[var(--ats-layer-dialog,120)] flex items-center justify-center p-3 sm:p-6">
       <button
         type="button"
         aria-label="Close dialog"
-        className="absolute inset-0 bg-black/40"
+        className="absolute inset-0 bg-slate-950/50"
         onClick={onClose}
       />
       <div
-        className="relative flex max-h-[min(92vh,calc(100dvh-1.5rem))] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+        className="relative flex max-h-[min(92vh,calc(100dvh-1.5rem))] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-labelledby="job-match-hub-title"
       >
-          <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200 bg-slate-50 px-5 py-4">
+          <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200 bg-slate-50 px-5 py-4 dark:border-slate-700 dark:bg-slate-800/70">
             <div>
-              <div id="job-match-hub-title" className="flex items-center gap-2 text-lg font-semibold text-slate-900">
-                <Sparkles className="h-5 w-5 text-indigo-600" />
+              <div id="job-match-hub-title" className="flex items-center gap-2 text-lg font-semibold text-slate-900 dark:text-slate-100">
+                <Sparkles className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
                 JD &amp; resume match hub
               </div>
-              <div className="text-sm text-slate-600">
+              <div className="text-sm text-slate-600 dark:text-slate-400">
                 {job.title} — {job.company}
               </div>
             </div>

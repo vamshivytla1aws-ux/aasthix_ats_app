@@ -15,6 +15,7 @@ import { dashboardFetcher } from "@/lib/swrFetcher";
 import { UI } from "@/lib/ui";
 import { toneFromStatus, toToastTone, toastMsForTone } from "@/lib/operationFeedback";
 import { DatePicker } from "@/components/ui/DateTimeFields";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { atsIsoDate } from "@/lib/timezones";
 
 type TimesheetStatus = "draft" | "submitted" | "approved" | "rejected";
@@ -129,6 +130,8 @@ export default function TimesheetPage() {
   const [searchFilter, setSearchFilter] = useState("");
   const [selectedHeaderId, setSelectedHeaderId] = useState<number | null>(null);
   const [selectedHeaderDetails, setSelectedHeaderDetails] = useState<{ header: TimesheetHeader | null; entries: TimesheetEntry[] } | null>(null);
+  const [rejectTarget, setRejectTarget] = useState<RegisterRow | null>(null);
+  const [rejectBusy, setRejectBusy] = useState(false);
 
   React.useEffect(() => {
     let active = true;
@@ -609,28 +612,7 @@ export default function TimesheetPage() {
                                     {
                                       type: "button" as const,
                                       label: "Reject",
-                                      onClick: () => {
-                                        const note = window.prompt("Optional rejection reason:");
-                                        if (note === null) return;
-                                        void apiFetchJson("/api/timesheet/register", {
-                                          method: "PATCH",
-                                          headers: { "Content-Type": "application/json" },
-                                          body: JSON.stringify({
-                                            user_id: row.user_id,
-                                            entry_date: row.entry_date,
-                                            notes: row.notes || "",
-                                            status: "rejected",
-                                            review_note: note,
-                                          }),
-                                        })
-                                          .then(async () => {
-                                            setResult({ tone: "success", message: "Timesheet rejected." });
-                                            await refreshAll();
-                                          })
-                                          .catch((error) => {
-                                            setResult({ tone: "error", message: error instanceof Error ? error.message : "Failed to reject timesheet." });
-                                          });
-                                      },
+                                      onClick: () => setRejectTarget(row),
                                     },
                                     {
                                       type: "button" as const,
@@ -719,6 +701,41 @@ export default function TimesheetPage() {
           ) : null}
         </div>
       </ModulePageFrame>
+      <ConfirmDialog
+        open={Boolean(rejectTarget)}
+        title="Reject timesheet?"
+        description={rejectTarget ? `Reject timesheet for ${rejectTarget.full_name} (${rejectTarget.entry_date}).` : undefined}
+        promptLabel="Rejection reason (optional)"
+        promptPlaceholder="Explain what needs to be updated…"
+        confirmLabel="Reject timesheet"
+        destructive
+        busy={rejectBusy}
+        onClose={() => setRejectTarget(null)}
+        onConfirm={async (note) => {
+          if (!rejectTarget) return;
+          setRejectBusy(true);
+          try {
+            await apiFetchJson("/api/timesheet/register", {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                user_id: rejectTarget.user_id,
+                entry_date: rejectTarget.entry_date,
+                notes: rejectTarget.notes || "",
+                status: "rejected",
+                review_note: note.trim(),
+              }),
+            });
+            setResult({ tone: "success", message: "Timesheet rejected." });
+            setRejectTarget(null);
+            await refreshAll();
+          } catch (error) {
+            setResult({ tone: "error", message: error instanceof Error ? error.message : "Failed to reject timesheet." });
+          } finally {
+            setRejectBusy(false);
+          }
+        }}
+      />
     </AccessGate>
   );
 }

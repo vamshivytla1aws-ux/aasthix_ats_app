@@ -4,7 +4,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import useSWR from "swr";
 import type { Source, SourceInput } from "@/lib/recruitmentIntelligence/sheet";
 import { endpoint, errorMessage, load, post } from "./ReportViews";
-import { DatePicker } from "@/components/ui/DateTimeFields";
+import { DatePicker, TimePicker } from "@/components/ui/DateTimeFields";
 
 type Id = string | number;
 type Audience = "management" | "recruiting" | "hourly";
@@ -217,7 +217,9 @@ function ScheduleRow({ slot, refresh }: { slot: Slot; refresh: () => void }) {
     finally { setBusy(false); }
   }}>
     <span className="flex-1">{names[slot.slot_key]}</span>
-    <input aria-label={`${names[slot.slot_key]} time IST`} type="time" required value={time} onChange={e => setTime(e.target.value)} className="rounded-lg border border-current/25 bg-transparent p-2"/>
+    <div className="w-36">
+      <TimePicker value={time} onChange={setTime} placeholder="Select time" />
+    </div>
     <label className="flex gap-1"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)}/> Active</label>
     <button className={button} disabled={busy}>Save</button>{message && <span role="status">{message}</span>}
   </form>;

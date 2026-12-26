@@ -260,7 +260,7 @@ export default function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-[10000] flex items-start justify-center bg-slate-950/45 px-4 pt-20 backdrop-blur-sm"
+      className="fixed inset-0 z-[150] flex items-start justify-center bg-slate-950/45 px-4 pt-20 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-label="Command palette"

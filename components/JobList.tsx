@@ -91,6 +91,8 @@ export function JobList({
   const [questionsJob, setQuestionsJob] = useState<Job | null>(null);
   const [questionsLoading, setQuestionsLoading] = useState(false);
   const [questions, setQuestions] = useState<JobQuestion[]>([]);
+  const [questionsError, setQuestionsError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const [bulkDeleteBusy, setBulkDeleteBusy] = useState(false);
   const pageSelectAllRef = useRef<HTMLInputElement>(null);
@@ -245,7 +247,7 @@ export function JobList({
       onJobsRefresh?.();
     } catch (e: unknown) {
       const msg = e instanceof ApiError ? e.message : e instanceof Error ? e.message : "Bulk delete failed";
-      window.alert(msg);
+      setActionError(msg);
     } finally {
       setBulkDeleteBusy(false);
     }
@@ -376,11 +378,17 @@ export function JobList({
             setJobDisposition(null);
             onJobsRefresh?.();
           } catch (e) {
-            console.error(e);
+            setActionError(e instanceof Error ? e.message : "Failed to update job status.");
           }
         }}
       />
       <div className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-900">
+        {actionError ? (
+          <div role="alert" className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200">
+            <span>{actionError}</span>
+            <button type="button" onClick={() => setActionError(null)} className="font-semibold hover:underline">Dismiss</button>
+          </div>
+        ) : null}
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -884,6 +892,7 @@ export function JobList({
                     className="rounded-xl bg-indigo-600 px-3 py-2 text-xs font-semibold text-white"
                     onClick={async () => {
                       setQuestionsLoading(true);
+                      setQuestionsError(null);
                       try {
                         const res = await apiFetchJson<{ questions: JobQuestion[] }>(`/api/jobs/${questionsJob.id}/interview-questions`, {
                           method: "POST",
@@ -891,6 +900,8 @@ export function JobList({
                           body: JSON.stringify({}),
                         });
                         setQuestions(res.questions || []);
+                      } catch (e) {
+                        setQuestionsError(e instanceof Error ? e.message : "Failed to generate AI questions.");
                       } finally {
                         setQuestionsLoading(false);
                       }
@@ -903,6 +914,11 @@ export function JobList({
                   </button>
                 </div>
               </div>
+              {questionsError ? (
+                <div role="alert" className="mb-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200">
+                  {questionsError}
+                </div>
+              ) : null}
               <div className="mt-3 max-h-[60vh] overflow-y-auto space-y-3">
                 {questionsLoading ? <div className="text-sm text-slate-500 dark:text-slate-400">Loading...</div> : null}
                 {(["technical", "scenario", "behavioral", "hr"] as const).map((cat) => (

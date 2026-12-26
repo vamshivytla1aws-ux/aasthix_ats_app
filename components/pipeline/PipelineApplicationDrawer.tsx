@@ -107,12 +107,12 @@ export default function PipelineApplicationDrawer({
     <>
       <button
         type="button"
-        className="fixed inset-0 z-[60] bg-black/35 backdrop-blur-[1px] dark:bg-black/60"
+        className="fixed inset-0 z-[119] bg-black/35 backdrop-blur-[1px] dark:bg-black/60"
         aria-label="Close panel"
         onClick={onClose}
       />
       <aside
-        className="fixed inset-y-0 right-0 z-[70] flex w-full max-w-md flex-col border-l border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-950"
+        className="fixed inset-y-0 right-0 z-[120] flex w-full max-w-md flex-col border-l border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-950"
         role="dialog"
         aria-modal="true"
         aria-labelledby="pipeline-drawer-title"

@@ -749,7 +749,7 @@ export default function MegaMenuNavbar() {
           role="dialog"
           aria-modal="true"
           aria-label="Keyboard shortcuts"
-          className="fixed bottom-6 right-6 z-[9999] w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+          className="fixed bottom-6 right-6 z-[150] w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
         >
           <div className="mb-2 flex items-center justify-between">
             <span className="text-sm font-bold text-slate-900 dark:text-slate-100">Keyboard Shortcuts</span>

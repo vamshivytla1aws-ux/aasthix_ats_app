@@ -276,21 +276,21 @@ export default function SingleMatchCheckModal({
       <button
         type="button"
         aria-label="Close single match dialog backdrop"
-        className="fixed inset-0 z-[110] bg-black/40"
+        className="fixed inset-0 z-[120] bg-slate-950/50"
         onClick={onClose}
       />
       <div
-        className="fixed left-1/2 top-1/2 z-[111] flex max-h-[min(92vh,780px)] w-[min(96vw,760px)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+        className="fixed left-1/2 top-1/2 z-[121] flex max-h-[min(92vh,780px)] w-[min(96vw,760px)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
         role="dialog"
         aria-modal="true"
         aria-labelledby="single-match-title"
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3">
+        <div className="flex items-start justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-700 dark:bg-slate-800/70">
           <div className="flex items-start gap-2">
-            <UserRound className="mt-0.5 h-5 w-5 shrink-0 text-indigo-600" />
+            <UserRound className="mt-0.5 h-5 w-5 shrink-0 text-indigo-600 dark:text-indigo-400" />
             <div>
-              <h2 id="single-match-title" className="text-base font-semibold text-slate-900">
+              <h2 id="single-match-title" className="text-base font-semibold text-slate-900 dark:text-slate-100">
                 1-to-1 match check
               </h2>
               <p className="text-xs text-slate-600">Does not update bulk match table or shortlist.</p>
