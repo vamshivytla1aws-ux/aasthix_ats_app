@@ -14,6 +14,7 @@ vi.mock("@/lib/auditLog", () => ({ writeAuditLog: vi.fn(async () => {}) }));
 
 import {
   buildOfferMergeValues,
+  buildOfferPdfFilename,
   buildSampleOfferValues,
   findUnknownMergeFields,
   formatOfferCurrency,
@@ -21,7 +22,9 @@ import {
 } from "@/lib/offers/templates";
 import { generateOfferPdf, sanitizeForPdfWinAnsi } from "@/lib/offers/pdf";
 import { computeOfferBreakupTotals, formatLpaLabel } from "@/lib/offers/ctcBreakup";
+import { normalizeSignaturePng } from "@/lib/offers/signatureImage";
 import { PDFDocument } from "pdf-lib";
+import { PNG } from "pngjs";
 import { canApplyEsignStatus } from "@/lib/offers/transitions";
 import { sendViaZohoSign, verifyZohoSignWebhookSignature } from "@/lib/offers/esign/zohoSign";
 import { sendViaDocuSign, verifyDocuSignWebhookSignature } from "@/lib/offers/esign/docusign";
@@ -138,8 +141,37 @@ describe("Offer Management & E-Signature — Batch 1", () => {
     expect(buildSampleOfferValues().candidate_name).toBeTruthy();
   });
 
+  it("generates candidate-named PDF filenames and normalizes transparent signature PNGs onto pure white", () => {
+    expect(buildOfferPdfFilename("Anchal Khandelwal", false)).toBe("Anchal_Khandelwal_Offer_Letter.pdf");
+    expect(buildOfferPdfFilename("Anchal Khandelwal", true)).toBe("Anchal_Khandelwal_Offer_Letter_Signed.pdf");
+    expect(buildOfferPdfFilename("  A. B. / Test  ", false)).toBe("A_B_Test_Offer_Letter.pdf");
+
+    // Synthetic 60x40 transparent PNG with (0,0,0,0) black background + small blue ink stroke
+    const rawPng = new PNG({ width: 60, height: 40 });
+    for (let y = 0; y < 40; y++) {
+      for (let x = 0; x < 60; x++) {
+        const idx = (y * 60 + x) * 4;
+        const isInk = x >= 20 && x <= 35 && y >= 15 && y <= 20;
+        rawPng.data[idx] = isInk ? 20 : 0;
+        rawPng.data[idx + 1] = isInk ? 50 : 0;
+        rawPng.data[idx + 2] = isInk ? 140 : 0;
+        rawPng.data[idx + 3] = isInk ? 255 : 0;
+      }
+    }
+    const normalizedBuf = normalizeSignaturePng(PNG.sync.write(rawPng));
+    const parsed = PNG.sync.read(normalizedBuf);
+    // Corner pixel MUST be opaque pure white (255,255,255,255) — never black!
+    expect(parsed.data[0]).toBe(255);
+    expect(parsed.data[1]).toBe(255);
+    expect(parsed.data[2]).toBe(255);
+    expect(parsed.data[3]).toBe(255);
+    // Excess transparent padding MUST be cropped tightly (16px ink + 6px*2 pad = 28w, 6px ink + 6px*2 pad = 18h)
+    expect(parsed.width).toBe(28);
+    expect(parsed.height).toBe(18);
+  });
+
   it("generates a valid multi-page A4 PDF with WinAnsi sanitization and signed stamp", async () => {
-    expect(sanitizeForPdfWinAnsi("₹18,00,000 — “test”")).toBe('Rs. 18,00,000 - "test"');
+    expect(sanitizeForPdfWinAnsi("₹18,00,000 — “test”")).toBe('INR 18,00,000 - "test"');
 
     const longBody = Array.from({ length: 12 }, (_, i) => `${i + 1}. Clause\n${"Confidential employment terms and compensation details ₹18,00,000. ".repeat(8)}`).join("\n\n");
     const unsignedPdf = await generateOfferPdf({

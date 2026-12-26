@@ -7,7 +7,7 @@ import { parsePositiveInt } from "@/lib/security";
 import { buildPublicUrl } from "@/lib/publicUrl";
 import { sendEmailMessage } from "@/lib/sendEmail";
 import { writeAuditLog } from "@/lib/auditLog";
-import { formatOfferReference } from "@/lib/offers/templates";
+import { buildOfferPdfFilename, formatOfferReference } from "@/lib/offers/templates";
 import { createOfferSigningToken, dispatchOfferToEsign } from "@/lib/offers/esign";
 import {
   generatePdfForOfferRow,
@@ -70,7 +70,7 @@ export async function POST(request: Request, context: { params: { id: string } }
   const provider = parsed.data.provider || offer.esign_provider || "built_in";
   const offerRef = formatOfferReference(offer.id, offer.created_at);
   const subject = offer.rendered_subject || `Offer of Employment: ${offer.designation} at ${offer.company_name} (${offerRef})`;
-  const filename = `${offerRef}-${offer.designation.replace(/[^a-zA-Z0-9_-]+/g, "_")}.pdf`.slice(0, 80);
+  const filename = buildOfferPdfFilename(offer.candidate_name, false);
 
   const { buffer: pdfBuffer, sha256: pdfSha256 } = await generatePdfForOfferRow(offer);
   const builtIn = provider === "built_in" ? createOfferSigningToken() : null;

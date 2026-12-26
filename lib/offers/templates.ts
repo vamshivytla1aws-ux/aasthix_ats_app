@@ -93,6 +93,16 @@ export function formatOfferReference(offerId: number | string | null | undefined
   return `OFF-${year}-${String(Math.trunc(num)).padStart(4, "0")}`;
 }
 
+export function buildOfferPdfFilename(candidateName: string | null | undefined, signed = false): string {
+  const safeName =
+    String(candidateName || "Candidate")
+      .trim()
+      .replace(/[^a-zA-Z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 60) || "Candidate";
+  return `${safeName}_Offer_Letter${signed ? "_Signed" : ""}.pdf`;
+}
+
 export function buildOfferMergeValues(input: OfferRenderInput): Record<string, string> {
   const currency = String(input.currency || "INR").trim().toUpperCase();
   const ctcNum = Number(input.ctcAnnual ?? 0);

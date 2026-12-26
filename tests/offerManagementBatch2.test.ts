@@ -233,7 +233,7 @@ describe("Offer Management & E-Signature — Batch 2 full workflow", () => {
     );
     expect(pdfRes.status).toBe(200);
     expect(pdfRes.headers.get("content-type")).toBe("application/pdf");
-    expect(pdfRes.headers.get("content-disposition")).toContain("-SIGNED.pdf");
+    expect(pdfRes.headers.get("content-disposition")).toContain("Anchal_Khandelwal_Offer_Letter_Signed.pdf");
     expect(Buffer.from(await pdfRes.arrayBuffer()).subarray(0, 5).toString("ascii")).toBe("%PDF-");
   });
 });

@@ -4,6 +4,7 @@ import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { writeAuditLog } from "@/lib/auditLog";
 import { getOfferBrandSettings, isValidJpegSignature, isValidPngSignature } from "@/lib/offers/branding";
+import { normalizeSignaturePng } from "@/lib/offers/signatureImage";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -44,11 +45,12 @@ export async function PATCH(request: Request) {
     if (file.size > MAX_SIG_BYTES) {
       return NextResponse.json({ error: "Signature image must be 500 KB or smaller." }, { status: 400, headers: NO_STORE });
     }
-    const buf = Buffer.from(await file.arrayBuffer());
-    const mime = isValidPngSignature(buf) ? "image/png" : isValidJpegSignature(buf) ? "image/jpeg" : null;
+    const rawBuf = Buffer.from(await file.arrayBuffer());
+    const mime = isValidPngSignature(rawBuf) ? "image/png" : isValidJpegSignature(rawBuf) ? "image/jpeg" : null;
     if (!mime) {
       return NextResponse.json({ error: "Only valid PNG or JPEG image files are allowed." }, { status: 400, headers: NO_STORE });
     }
+    const buf = mime === "image/png" ? normalizeSignaturePng(rawBuf) : rawBuf;
     await query(
       `UPDATE offer_brand_settings
        SET signature_image_blob = $1, signature_image_mime = $2, updated_by_user_id = $3, updated_at = NOW()

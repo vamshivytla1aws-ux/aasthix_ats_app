@@ -3,7 +3,7 @@ import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { candidateAccessPredicate } from "@/lib/dataScope";
 import { parsePositiveInt } from "@/lib/security";
-import { formatOfferReference } from "@/lib/offers/templates";
+import { buildOfferPdfFilename } from "@/lib/offers/templates";
 import { generatePdfForOfferRow, OFFER_SELECT_COLUMNS, type OfferRow } from "@/lib/offers/service";
 
 export const runtime = "nodejs";
@@ -32,14 +32,13 @@ export async function GET(_request: Request, context: { params: { id: string } }
 
   const offer = res.rows[0] as OfferRow;
   const { buffer, sha256 } = await generatePdfForOfferRow(offer);
-  const ref = formatOfferReference(offer.id, offer.created_at);
-  const suffix = offer.status === "signed" ? "-SIGNED" : "";
+  const filename = buildOfferPdfFilename(offer.candidate_name, offer.status === "signed");
 
   return new NextResponse(new Uint8Array(buffer), {
     status: 200,
     headers: {
       "Content-Type": "application/pdf",
-      "Content-Disposition": `attachment; filename="${ref}${suffix}.pdf"`,
+      "Content-Disposition": `attachment; filename="${filename}"`,
       "Cache-Control": "private, no-store",
       "X-Offer-PDF-SHA256": sha256,
       "X-Content-Type-Options": "nosniff",

@@ -2,9 +2,10 @@ import { createHash } from "crypto";
 import { readFile } from "fs/promises";
 import path from "path";
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFImage, type PDFPage } from "pdf-lib";
-import { formatOfferDate, formatOfferReference } from "@/lib/offers/templates";
+import { formatOfferReference } from "@/lib/offers/templates";
 import { computeOfferBreakupTotals, formatIndianWhole, type OfferCtcBreakup } from "@/lib/offers/ctcBreakup";
 import { DEFAULT_OFFER_BRAND, isValidJpegSignature, isValidPngSignature, type OfferBrandSettings } from "@/lib/offers/branding";
+import { normalizeSignaturePng } from "@/lib/offers/signatureImage";
 
 export type OfferPdfInput = {
   offerId: number | string;
@@ -44,7 +45,7 @@ export function sanitizeForPdfWinAnsi(input: string | null | undefined): string 
   return String(input ?? "")
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")
-    .replace(/₹/g, "Rs. ")
+    .replace(/₹/g, "INR ")
     .replace(/€/g, "EUR ")
     .replace(/£/g, "GBP ")
     .replace(/[\u2018\u2019]/g, "'")
@@ -84,6 +85,7 @@ function fitContain(img: PDFImage, maxW: number, maxH: number) {
   return { width: Math.max(1, img.width * ratio), height: Math.max(1, img.height * ratio) };
 }
 
+/** Always embeds the user's exact original AASTHIX logo asset unchanged. */
 async function tryEmbedLogo(pdf: PDFDocument): Promise<PDFImage | null> {
   const candidates = [
     path.join(process.cwd(), "public", "assets", "aasthix-invoice-logo.png"),
@@ -101,11 +103,17 @@ async function tryEmbedLogo(pdf: PDFDocument): Promise<PDFImage | null> {
   return null;
 }
 
+/** Normalizes transparent signature PNGs onto pure white so pdf-lib never draws a black box. */
 async function tryEmbedSignatureBlob(pdf: PDFDocument, blob?: Buffer | null): Promise<PDFImage | null> {
   if (!blob || blob.length < 16) return null;
   try {
-    if (isValidPngSignature(blob)) return await pdf.embedPng(blob);
-    if (isValidJpegSignature(blob)) return await pdf.embedJpg(blob);
+    if (isValidPngSignature(blob)) {
+      const cleanPng = normalizeSignaturePng(blob);
+      return await pdf.embedPng(cleanPng);
+    }
+    if (isValidJpegSignature(blob)) {
+      return await pdf.embedJpg(blob);
+    }
   } catch {
     return null;
   }
@@ -116,32 +124,31 @@ export function sha256Hex(buffer: Buffer): string {
   return createHash("sha256").update(buffer).digest("hex");
 }
 
-function formatDashDate(value: string | Date | null | undefined): string {
+function formatLongDate(value: string | Date | null | undefined): string {
   if (!value) return "To be mutually agreed";
   const d = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(d.getTime())) return sanitizeForPdfWinAnsi(String(value));
-  const day = String(d.getDate()).padStart(2, "0");
-  const month = new Intl.DateTimeFormat("en-IN", { month: "short" }).format(d);
-  return `${day}-${month}-${d.getFullYear()}`;
-}
-
-function drawSplitBar(page: PDFPage, x: number, y: number, width: number, height: number) {
-  const cyanW = Math.round(width * 0.52);
-  page.drawRectangle({ x, y, width: cyanW, height, color: rgb(0.08, 0.67, 0.88) });
-  page.drawRectangle({ x: x + cyanW, y, width: width - cyanW, height, color: rgb(0.24, 0.25, 0.28) });
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  }).format(d);
 }
 
 /**
- * Generates the official 4-page AASTHIX TALENT Offer Letter PDF:
- * - Page 1: Letterhead, OFFER OF EMPLOYMENT, Employment Details table, BGV & 3-day validity, Director signatory
+ * Generates the minimalist executive 4-page AASTHIX TALENT Offer Letter PDF
+ * (preserving the exact original AASTHIX logo asset unchanged):
+ * - Page 1: Executive letterhead, Offer of Employment, borderless Key Employment Terms, BGV/3-day validity, pure-white signatory
  * - Page 2: Annexure A — Terms & Conditions (Clauses 1–7)
- * - Page 3: Annexure A (Clauses 8–10) + Annexure B — Compensation summary table
- * - Page 4: Side-by-side CTC Breakup table + Net Salary in Words + Acknowledgement & Acceptance table
+ * - Page 3: Annexure A (Clauses 8–10) + Annexure B — Compensation summary
+ * - Page 4: Financial-statement CTC Breakup (horizontal hairline rules only) + Acknowledgement & Acceptance
  */
 export async function generateOfferPdf(input: OfferPdfInput): Promise<{ buffer: Buffer; sha256: string }> {
   const pdf = await PDFDocument.create();
   const fontRegular = await pdf.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const fontItalic = await pdf.embedFont(StandardFonts.HelveticaOblique);
   const logoImg = await tryEmbedLogo(pdf);
   const sigImg = await tryEmbedSignatureBlob(pdf, input.branding?.signature_image_blob ?? null);
 
@@ -153,100 +160,104 @@ export async function generateOfferPdf(input: OfferPdfInput): Promise<{ buffer: 
 
   const PAGE_W = 595.28; // A4
   const PAGE_H = 841.89;
-  const MARGIN_X = 54;
+  const MARGIN_X = 58;
   const CONTENT_W = PAGE_W - MARGIN_X * 2;
-  const BAR_X = 48;
-  const BAR_W = PAGE_W - BAR_X * 2;
 
-  const NAVY = rgb(0.09, 0.21, 0.36);
-  const DARK = rgb(0.11, 0.13, 0.16);
-  const MUTED = rgb(0.32, 0.35, 0.4);
-  const MAROON_HDR = rgb(0.76, 0.56, 0.56);
-  const MAROON_LIGHT = rgb(0.88, 0.78, 0.78);
-  const BORDER = rgb(0.25, 0.27, 0.3);
+  // Minimalist executive palette (zero dusty maroon, zero loud cyan blocks)
+  const INK = rgb(0.08, 0.11, 0.16); // #141C29
+  const BODY = rgb(0.18, 0.22, 0.28); // #2E3847
+  const MUTED = rgb(0.41, 0.45, 0.52); // #697385
+  const RULE_DARK = rgb(0.12, 0.16, 0.23); // #1E293B
+  const RULE_LIGHT = rgb(0.84, 0.87, 0.91); // #D6DEE8
+  const TINT = rgb(0.97, 0.98, 0.99); // #F7F9FC
+  const TEAL = rgb(0.06, 0.46, 0.43); // #0F766E (verified e-sign accent)
 
-  const drawChrome = (page: PDFPage) => {
-    // Top-left logo + company name + tagline
-    const topY = PAGE_H - 32;
+  const drawChrome = (page: PDFPage, pageNum: number, totalPages: number) => {
+    const topY = PAGE_H - 36;
     if (logoImg) {
-      const sz = fitContain(logoImg, 48, 42);
+      const sz = fitContain(logoImg, 44, 38);
       page.drawImage(logoImg, { x: MARGIN_X, y: topY - sz.height, width: sz.width, height: sz.height });
     }
-    const textX = logoImg ? MARGIN_X + 58 : MARGIN_X;
-    page.drawText(sanitizeForPdfWinAnsi(brand.company_name), {
+    const textX = logoImg ? MARGIN_X + 54 : MARGIN_X;
+    page.drawText(sanitizeForPdfWinAnsi(brand.company_name).toUpperCase(), {
       x: textX,
-      y: topY - 19,
-      size: 14,
+      y: topY - 17,
+      size: 13.5,
       font: fontBold,
-      color: DARK,
+      color: INK,
     });
-    page.drawText(sanitizeForPdfWinAnsi(brand.tagline), {
+    page.drawText(sanitizeForPdfWinAnsi(brand.tagline).toUpperCase(), {
       x: textX,
-      y: topY - 33,
-      size: 9,
+      y: topY - 29,
+      size: 6.7,
       font: fontRegular,
       color: MUTED,
     });
 
-    // Top-right contact info
-    const contacts = [brand.phone, brand.email, brand.website].filter(Boolean);
-    contacts.forEach((line, idx) => {
-      const txt = sanitizeForPdfWinAnsi(line);
-      page.drawText(txt, {
-        x: PAGE_W - MARGIN_X - fontRegular.widthOfTextAtSize(txt, 8.8),
-        y: topY - 11 - idx * 12,
-        size: 8.8,
+    const contactLine = [brand.phone, brand.email, brand.website].filter(Boolean).join("  |  ");
+    const safeContact = sanitizeForPdfWinAnsi(contactLine);
+    page.drawText(safeContact, {
+      x: PAGE_W - MARGIN_X - fontRegular.widthOfTextAtSize(safeContact, 7.6),
+      y: topY - 21,
+      size: 7.6,
+      font: fontRegular,
+      color: MUTED,
+    });
+
+    // Single razor-thin hairline header rule
+    page.drawLine({
+      start: { x: MARGIN_X, y: PAGE_H - 86 },
+      end: { x: PAGE_W - MARGIN_X, y: PAGE_H - 86 },
+      thickness: 0.75,
+      color: RULE_DARK,
+    });
+
+    // Quiet minimalist footer
+    page.drawLine({
+      start: { x: MARGIN_X, y: 58 },
+      end: { x: PAGE_W - MARGIN_X, y: 58 },
+      thickness: 0.5,
+      color: RULE_LIGHT,
+    });
+    const shortAddr = sanitizeForPdfWinAnsi(
+      `${brand.address_line_1} ${brand.address_line_2}`.replace(/\s+/g, " ").trim()
+    );
+    const addrText = shortAddr.length > 102 ? `${brand.address_line_1}` : shortAddr;
+    page.drawText(addrText, {
+      x: MARGIN_X,
+      y: 42,
+      size: 7.0,
+      font: fontRegular,
+      color: MUTED,
+    });
+    if (shortAddr.length > 102 && brand.address_line_2) {
+      page.drawText(sanitizeForPdfWinAnsi(brand.address_line_2), {
+        x: MARGIN_X,
+        y: 32,
+        size: 7.0,
         font: fontRegular,
         color: MUTED,
       });
-    });
-
-    // Top cyan + charcoal bar
-    drawSplitBar(page, BAR_X, PAGE_H - 92, BAR_W, 4);
-
-    // Bottom cyan + charcoal bar + address
-    drawSplitBar(page, BAR_X, 66, BAR_W, 4);
-    const addr1 = sanitizeForPdfWinAnsi(brand.address_line_1);
-    const addr2 = sanitizeForPdfWinAnsi(brand.address_line_2);
-    page.drawText(addr1, {
-      x: PAGE_W / 2 - fontRegular.widthOfTextAtSize(addr1, 8) / 2,
-      y: 48,
-      size: 8,
-      font: fontRegular,
-      color: DARK,
-    });
-    page.drawText(addr2, {
-      x: PAGE_W / 2 - fontRegular.widthOfTextAtSize(addr2, 8) / 2,
-      y: 37,
-      size: 8,
-      font: fontRegular,
-      color: DARK,
-    });
-  };
-
-  const drawKvTable = (
-    page: PDFPage,
-    startY: number,
-    rows: Array<[string, string]>,
-    leftColRatio = 0.42,
-    rowH = 22
-  ) => {
-    const leftW = CONTENT_W * leftColRatio;
-    const rightW = CONTENT_W - leftW;
-    let y = startY;
-    for (const [label, value] of rows) {
-      page.drawRectangle({ x: MARGIN_X, y: y - rowH, width: leftW, height: rowH, borderColor: BORDER, borderWidth: 0.7 });
-      page.drawRectangle({ x: MARGIN_X + leftW, y: y - rowH, width: rightW, height: rowH, borderColor: BORDER, borderWidth: 0.7 });
-      const lTxt = sanitizeForPdfWinAnsi(label);
-      const vTxt = sanitizeForPdfWinAnsi(value);
-      page.drawText(lTxt, { x: MARGIN_X + leftW / 2 - fontRegular.widthOfTextAtSize(lTxt, 9.5) / 2, y: y - 14.5, size: 9.5, font: fontRegular, color: DARK });
-      page.drawText(vTxt, { x: MARGIN_X + leftW + rightW / 2 - fontRegular.widthOfTextAtSize(vTxt, 9.5) / 2, y: y - 14.5, size: 9.5, font: fontRegular, color: DARK });
-      y -= rowH;
     }
-    return y;
+    const pgLabel = `Page ${pageNum} of ${totalPages}`;
+    page.drawText(pgLabel, {
+      x: PAGE_W - MARGIN_X - fontRegular.widthOfTextAtSize(pgLabel, 7.4),
+      y: 42,
+      size: 7.4,
+      font: fontRegular,
+      color: MUTED,
+    });
   };
 
-  const drawParagraph = (page: PDFPage, text: string, y: number, font: PDFFont, size: number, lineH: number, color = DARK) => {
+  const drawParagraph = (
+    page: PDFPage,
+    text: string,
+    y: number,
+    font: PDFFont,
+    size: number,
+    lineH: number,
+    color = BODY
+  ) => {
     const lines = wrapText(text, font, size, CONTENT_W);
     for (const line of lines) {
       if (line === "") {
@@ -259,34 +270,90 @@ export async function generateOfferPdf(input: OfferPdfInput): Promise<{ buffer: 
     return y;
   };
 
+  /** Borderless horizontal-hairline key/value table (zero vertical lines, zero outer box). */
+  const drawHairlineKvTable = (
+    page: PDFPage,
+    startY: number,
+    rows: Array<[string, string]>,
+    labelWidthRatio = 0.36,
+    rowH = 22,
+    boldValueIndex = -1
+  ) => {
+    const valueX = MARGIN_X + CONTENT_W * labelWidthRatio;
+    let y = startY;
+    page.drawLine({
+      start: { x: MARGIN_X, y },
+      end: { x: PAGE_W - MARGIN_X, y },
+      thickness: 0.75,
+      color: RULE_DARK,
+    });
+    rows.forEach(([label, value], idx) => {
+      const midY = y - rowH / 2 - 3;
+      page.drawText(sanitizeForPdfWinAnsi(label), {
+        x: MARGIN_X,
+        y: midY,
+        size: 9.2,
+        font: fontRegular,
+        color: MUTED,
+      });
+      page.drawText(sanitizeForPdfWinAnsi(value), {
+        x: valueX,
+        y: midY,
+        size: 9.4,
+        font: idx === boldValueIndex ? fontBold : fontRegular,
+        color: INK,
+      });
+      y -= rowH;
+      page.drawLine({
+        start: { x: MARGIN_X, y },
+        end: { x: PAGE_W - MARGIN_X, y },
+        thickness: idx === rows.length - 1 ? 0.75 : 0.4,
+        color: idx === rows.length - 1 ? RULE_DARK : RULE_LIGHT,
+      });
+    });
+    return y;
+  };
+
   const offerRef = formatOfferReference(input.offerId, input.issueDate);
   const empType = input.employmentType || "Contract To Hire";
   const location = input.workLocation || "Bangalore";
   const dept = input.department || "Engineering & Product Development";
   const probationMonths = input.probationMonths ?? 6;
   const noticeDays = input.noticePeriodDays ?? 30;
-  const issueStr = formatDashDate(input.issueDate || new Date());
-  const dojStr = formatDashDate(input.joiningDate);
+  const issueStr = formatLongDate(input.issueDate || new Date());
+  const dojStr = formatLongDate(input.joiningDate);
+  const expiryStr = input.expiryDate ? formatLongDate(input.expiryDate) : null;
   const breakup = computeOfferBreakupTotals(input.ctcBreakup, input.ctcAnnual);
   const sigName = input.signatoryName || brand.default_signatory_name;
   const sigTitle = input.signatoryTitle || brand.default_signatory_title;
+  const firstName = String(input.candidateName || "Candidate").trim().split(/\s+/)[0] || "Candidate";
 
   // =========================================================================
   // PAGE 1 — OFFER OF EMPLOYMENT
   // =========================================================================
   const p1 = pdf.addPage([PAGE_W, PAGE_H]);
-  drawChrome(p1);
+  drawChrome(p1, 1, 4);
 
-  let y = PAGE_H - 118;
-  const title = "OFFER OF EMPLOYMENT";
-  p1.drawText(title, { x: PAGE_W / 2 - fontBold.widthOfTextAtSize(title, 11.5) / 2, y, size: 11.5, font: fontBold, color: DARK });
-  y -= 18;
-  p1.drawText(issueStr, { x: PAGE_W - MARGIN_X - fontBold.widthOfTextAtSize(issueStr, 9.5), y, size: 9.5, font: fontBold, color: DARK });
+  let y = PAGE_H - 114;
+  p1.drawText(issueStr, {
+    x: PAGE_W - MARGIN_X - fontRegular.widthOfTextAtSize(issueStr, 8.8),
+    y,
+    size: 8.8,
+    font: fontRegular,
+    color: MUTED,
+  });
+  p1.drawText(`Ref: ${offerRef}`, {
+    x: PAGE_W - MARGIN_X - fontRegular.widthOfTextAtSize(`Ref: ${offerRef}`, 8.4),
+    y: y - 13,
+    size: 8.4,
+    font: fontRegular,
+    color: MUTED,
+  });
 
-  y -= 14;
-  p1.drawText("To,", { x: MARGIN_X, y, size: 10, font: fontRegular, color: DARK });
-  y -= 15;
-  p1.drawText(sanitizeForPdfWinAnsi(input.candidateName).toUpperCase(), { x: MARGIN_X, y, size: 10, font: fontBold, color: DARK });
+  // Recipient block
+  p1.drawText("To,", { x: MARGIN_X, y: y - 14, size: 9.5, font: fontRegular, color: MUTED });
+  y -= 30;
+  p1.drawText(sanitizeForPdfWinAnsi(input.candidateName), { x: MARGIN_X, y, size: 10.2, font: fontBold, color: INK });
   y -= 14;
   const addrLines = String(input.candidateAddress || location)
     .split(/\n|,/)
@@ -294,64 +361,61 @@ export async function generateOfferPdf(input: OfferPdfInput): Promise<{ buffer: 
     .filter(Boolean)
     .slice(0, 3);
   for (const line of addrLines) {
-    p1.drawText(sanitizeForPdfWinAnsi(line), { x: MARGIN_X, y, size: 9.8, font: fontRegular, color: DARK });
-    y -= 13.5;
+    p1.drawText(sanitizeForPdfWinAnsi(line), { x: MARGIN_X, y, size: 9.4, font: fontRegular, color: BODY });
+    y -= 13;
   }
 
-  y -= 18;
-  p1.drawText(sanitizeForPdfWinAnsi(`Subject: Offer of Employment - ${input.designation}`), {
-    x: MARGIN_X,
-    y,
-    size: 10,
-    font: fontBold,
-    color: DARK,
-  });
-  y -= 20;
-  p1.drawText(sanitizeForPdfWinAnsi(`Dear ${input.candidateName},`), { x: MARGIN_X, y, size: 10, font: fontRegular, color: DARK });
-  y -= 18;
+  // Formal Title Block
+  y -= 26;
+  p1.drawText("OFFER OF EMPLOYMENT", { x: MARGIN_X, y, size: 8.0, font: fontBold, color: MUTED });
+  y -= 19;
+  p1.drawText(sanitizeForPdfWinAnsi(input.designation), { x: MARGIN_X, y, size: 14.5, font: fontBold, color: INK });
+
+  // Salutation & Intro
+  y -= 28;
+  p1.drawText(sanitizeForPdfWinAnsi(`Dear ${firstName},`), { x: MARGIN_X, y, size: 9.8, font: fontRegular, color: INK });
+  y -= 19;
 
   y = drawParagraph(
     p1,
-    `We are pleased to offer you employment with Aasthix in the position of ${input.designation} subject to the terms and conditions set out in this letter and the attached annexures.`,
+    `We are pleased to offer you employment with Aasthix Talent in the position of ${input.designation} subject to the terms and conditions set out in this letter and the attached annexures.`,
     y,
     fontRegular,
-    9.8,
-    14
+    9.5,
+    14.5
   );
-  y -= 8;
+  y -= 9;
   y = drawParagraph(
     p1,
     "We believe your technical expertise and problem-solving abilities will be a valuable addition to the client's engineering team and will contribute significantly to the organization's business and technology goals.",
     y,
     fontRegular,
-    9.8,
-    14
+    9.5,
+    14.5
   );
-  y -= 16;
 
-  p1.drawText("Employment Details", { x: MARGIN_X, y, size: 10.5, font: fontBold, color: NAVY });
+  // Borderless Key Employment Terms
+  y -= 22;
+  p1.drawText("KEY EMPLOYMENT TERMS", { x: MARGIN_X, y, size: 8.0, font: fontBold, color: MUTED });
   y -= 10;
-  y = drawKvTable(
-    p1,
-    y,
-    [
-      ["Designation", input.designation],
-      ["Department", dept],
-      ["Work Location", location],
-      ["Date of Joining", dojStr],
-      ["Employment Type", empType],
-    ],
-    0.42,
-    21
-  );
+  const termRows: Array<[string, string]> = [
+    ["Designation", input.designation],
+    ["Department", dept],
+    ["Work Location", location],
+    ["Date of Joining", dojStr],
+    ["Employment Type", empType],
+    ...(expiryStr ? [["Offer Valid Until", expiryStr] as [string, string]] : []),
+  ];
+  y = drawHairlineKvTable(p1, y, termRows, 0.36, 22);
 
-  y -= 20;
+  // Compliance paragraphs (exact original wording preserved)
+  y -= 22;
   y = drawParagraph(
     p1,
     "This offer is subject to your acceptance of this letter, satisfactory submission and verification of the required documents, successful completion of background or reference checks where applicable, and compliance with company policies in force from time to time.",
     y,
     fontRegular,
-    9.8,
+    9.3,
     14
   );
   y -= 8;
@@ -360,7 +424,7 @@ export async function generateOfferPdf(input: OfferPdfInput): Promise<{ buffer: 
     "Your detailed terms and conditions of employment are provided in Annexure A. Compensation and benefits are outlined in Annexure B. These annexures form an integral part of this offer letter.",
     y,
     fontRegular,
-    9.8,
+    9.3,
     14
   );
   y -= 8;
@@ -369,41 +433,47 @@ export async function generateOfferPdf(input: OfferPdfInput): Promise<{ buffer: 
     "Please note that your appointment with us is subject to getting the receipt of a satisfactory response from the background verification check. Furthermore, the said appointment letter is valid only within 3 days from signing otherwise this offer becomes null and void.",
     y,
     fontRegular,
-    9.8,
+    9.3,
     14
   );
 
-  // Signatory block
-  y = Math.max(150, y - 36);
-  p1.drawText("Regards,", { x: MARGIN_X, y, size: 10.5, font: fontBold, color: DARK });
-  if (sigImg) {
-    const sSz = fitContain(sigImg, 110, 42);
-    p1.drawImage(sigImg, { x: MARGIN_X, y: y - sSz.height - 4, width: sSz.width, height: sSz.height });
-    y -= sSz.height + 16;
-  } else {
-    y -= 34;
-  }
-  p1.drawText(sanitizeForPdfWinAnsi(sigName), { x: MARGIN_X, y, size: 9.8, font: fontBold, color: DARK });
+  // Clean classic signatory block (pure-white signature background — zero black box!)
+  y = Math.max(120, y - 30);
+  p1.drawText("Sincerely,", { x: MARGIN_X, y, size: 9.5, font: fontRegular, color: BODY });
   y -= 13;
-  p1.drawText(sanitizeForPdfWinAnsi(sigTitle), { x: MARGIN_X, y, size: 9.2, font: fontRegular, color: MUTED });
-  p1.drawText(`Ref: ${offerRef}`, {
-    x: PAGE_W - MARGIN_X - fontRegular.widthOfTextAtSize(`Ref: ${offerRef}`, 8),
-    y,
-    size: 8,
-    font: fontRegular,
-    color: MUTED,
+  p1.drawText(sanitizeForPdfWinAnsi(`For ${brand.company_name}`), { x: MARGIN_X, y, size: 9.4, font: fontBold, color: INK });
+
+  if (sigImg) {
+    const sSz = fitContain(sigImg, 132, 42);
+    p1.drawImage(sigImg, { x: MARGIN_X, y: y - sSz.height - 6, width: sSz.width, height: sSz.height });
+    y -= sSz.height + 12;
+  } else {
+    y -= 38;
+  }
+
+  p1.drawLine({
+    start: { x: MARGIN_X, y },
+    end: { x: MARGIN_X + 160, y },
+    thickness: 0.5,
+    color: RULE_LIGHT,
   });
+  y -= 13;
+  p1.drawText(sanitizeForPdfWinAnsi(sigName), { x: MARGIN_X, y, size: 9.5, font: fontBold, color: INK });
+  y -= 12;
+  p1.drawText(sanitizeForPdfWinAnsi(sigTitle), { x: MARGIN_X, y, size: 8.6, font: fontRegular, color: MUTED });
 
   // =========================================================================
   // PAGE 2 — ANNEXURE A (CLAUSES 1–7)
   // =========================================================================
   const p2 = pdf.addPage([PAGE_W, PAGE_H]);
-  drawChrome(p2);
-  y = PAGE_H - 122;
+  drawChrome(p2, 2, 4);
+  y = PAGE_H - 118;
 
-  p2.drawText("Annexure A", { x: MARGIN_X, y, size: 12, font: fontBold, color: NAVY });
-  y -= 20;
-  p2.drawText("Terms and Conditions of Employment", { x: MARGIN_X, y, size: 10.5, font: fontBold, color: DARK });
+  p2.drawText("ANNEXURE A", { x: MARGIN_X, y, size: 8.0, font: fontBold, color: MUTED });
+  y -= 19;
+  p2.drawText("Terms and Conditions of Employment", { x: MARGIN_X, y, size: 13.5, font: fontBold, color: INK });
+  y -= 14;
+  p2.drawLine({ start: { x: MARGIN_X, y }, end: { x: PAGE_W - MARGIN_X, y }, thickness: 0.5, color: RULE_LIGHT });
   y -= 22;
 
   const clausesPage2: Array<[string, string]> = [
@@ -438,18 +508,18 @@ export async function generateOfferPdf(input: OfferPdfInput): Promise<{ buffer: 
   ];
 
   for (const [heading, body] of clausesPage2) {
-    p2.drawText(sanitizeForPdfWinAnsi(heading), { x: MARGIN_X, y, size: 10.2, font: fontBold, color: NAVY });
-    y -= 16;
-    y = drawParagraph(p2, body, y, fontRegular, 9.5, 14.5);
-    y -= 12;
+    p2.drawText(sanitizeForPdfWinAnsi(heading), { x: MARGIN_X, y, size: 9.8, font: fontBold, color: INK });
+    y -= 15;
+    y = drawParagraph(p2, body, y, fontRegular, 9.3, 14.3);
+    y -= 14;
   }
 
   // =========================================================================
   // PAGE 3 — ANNEXURE A (CLAUSES 8–10) + ANNEXURE B (COMPENSATION)
   // =========================================================================
   const p3 = pdf.addPage([PAGE_W, PAGE_H]);
-  drawChrome(p3);
-  y = PAGE_H - 122;
+  drawChrome(p3, 3, 4);
+  y = PAGE_H - 118;
 
   const clausesPage3: Array<[string, string]> = [
     [
@@ -467,148 +537,182 @@ export async function generateOfferPdf(input: OfferPdfInput): Promise<{ buffer: 
   ];
 
   for (const [heading, body] of clausesPage3) {
-    p3.drawText(sanitizeForPdfWinAnsi(heading), { x: MARGIN_X, y, size: 10.2, font: fontBold, color: NAVY });
+    p3.drawText(sanitizeForPdfWinAnsi(heading), { x: MARGIN_X, y, size: 9.8, font: fontBold, color: INK });
+    y -= 15;
+    y = drawParagraph(p3, body, y, fontRegular, 9.3, 14.3);
     y -= 16;
-    y = drawParagraph(p3, body, y, fontRegular, 9.5, 14.5);
-    y -= 14;
   }
 
-  y -= 6;
-  p3.drawText("Annexure B", { x: MARGIN_X, y, size: 11.5, font: fontBold, color: NAVY });
   y -= 18;
-  p3.drawText("Compensation", { x: MARGIN_X, y, size: 10.2, font: fontBold, color: DARK });
-  y -= 12;
+  p3.drawText("ANNEXURE B", { x: MARGIN_X, y, size: 8.0, font: fontBold, color: MUTED });
+  y -= 19;
+  p3.drawText("Compensation Summary", { x: MARGIN_X, y, size: 13.0, font: fontBold, color: INK });
+  y -= 16;
 
-  drawKvTable(
+  drawHairlineKvTable(
     p3,
     y,
     [
       ["Employee Name", String(input.candidateName || "").toUpperCase()],
       ["Designation", input.designation],
-      ["Salary", breakup.lpaLabel],
-      ["Date of Joining", formatOfferDate(input.joiningDate)],
+      ["Annual Cost to Company (CTC)", `INR ${formatIndianWhole(breakup.totalAnnualIncome)} p.a. (${breakup.lpaLabel})`],
+      ["Date of Joining", dojStr],
     ],
-    0.42,
-    24
+    0.4,
+    25,
+    2
   );
 
   // =========================================================================
-  // PAGE 4 — CTC BREAKUP + ACKNOWLEDGEMENT & ACCEPTANCE
+  // PAGE 4 — FINANCIAL-STATEMENT CTC BREAKUP + ACKNOWLEDGEMENT & ACCEPTANCE
   // =========================================================================
   const p4 = pdf.addPage([PAGE_W, PAGE_H]);
-  drawChrome(p4);
-  y = PAGE_H - 122;
+  drawChrome(p4, 4, 4);
+  y = PAGE_H - 118;
 
-  p4.drawText("CTC Breakup", { x: MARGIN_X, y, size: 11.2, font: fontBold, color: NAVY });
-  y -= 14;
+  p4.drawText("ANNEXURE B  ·  COMPENSATION STRUCTURE", { x: MARGIN_X, y, size: 8.0, font: fontBold, color: MUTED });
+  y -= 19;
+  p4.drawText("Annual Cost to Company (CTC) Breakup", { x: MARGIN_X, y, size: 13.0, font: fontBold, color: INK });
+  const ctcBadge = `CTC: INR ${formatIndianWhole(breakup.totalAnnualIncome)} p.a. (${breakup.lpaLabel})`;
+  p4.drawText(ctcBadge, {
+    x: PAGE_W - MARGIN_X - fontRegular.widthOfTextAtSize(ctcBadge, 8.8),
+    y: y + 1,
+    size: 8.8,
+    font: fontRegular,
+    color: MUTED,
+  });
+  y -= 24;
 
-  // Dual-column table matching exact layout (Income | Deductions)
-  const wLabelL = CONTENT_W * 0.28;
-  const wAnnL = CONTENT_W * 0.125;
-  const wMonL = CONTENT_W * 0.095;
-  const wLabelR = CONTENT_W * 0.255;
-  const wAnnR = CONTENT_W * 0.13;
-  const wMonR = CONTENT_W - (wLabelL + wAnnL + wMonL + wLabelR + wAnnR);
-  const halfL = wLabelL + wAnnL + wMonL;
-  const halfR = CONTENT_W - halfL;
-  const rowH = 18;
+  // Clean horizontal-ruled financial statement table (ZERO vertical lines, ZERO dusty maroon!)
+  const colAnnRight = PAGE_W - MARGIN_X - 94;
+  const colMonRight = PAGE_W - MARGIN_X;
+  const rowH = 20;
 
-  const drawCell = (x: number, cy: number, w: number, h: number, txt: string, align: "left" | "center" | "right", bold = false, fill?: ReturnType<typeof rgb>, size = 8.2) => {
-    if (fill) p4.drawRectangle({ x, y: cy - h, width: w, height: h, color: fill, borderColor: BORDER, borderWidth: 0.6 });
-    else p4.drawRectangle({ x, y: cy - h, width: w, height: h, borderColor: BORDER, borderWidth: 0.6 });
-    if (!txt) return;
-    const f = bold ? fontBold : fontRegular;
-    const safe = sanitizeForPdfWinAnsi(txt);
-    const tw = f.widthOfTextAtSize(safe, size);
-    const tx = align === "center" ? x + (w - tw) / 2 : align === "right" ? x + w - tw - 4 : x + 4;
-    p4.drawText(safe, { x: tx, y: cy - h / 2 - size / 3, size, font: f, color: DARK });
+  const drawFinHeader = (title: string, cy: number) => {
+    p4.drawText(title, { x: MARGIN_X, y: cy, size: 8.0, font: fontBold, color: MUTED });
+    const aLbl = "Annual (INR)";
+    const mLbl = "Monthly (INR)";
+    p4.drawText(aLbl, { x: colAnnRight - fontBold.widthOfTextAtSize(aLbl, 8.0), y: cy, size: 8.0, font: fontBold, color: MUTED });
+    p4.drawText(mLbl, { x: colMonRight - fontBold.widthOfTextAtSize(mLbl, 8.0), y: cy, size: 8.0, font: fontBold, color: MUTED });
+    p4.drawLine({ start: { x: MARGIN_X, y: cy - 6 }, end: { x: PAGE_W - MARGIN_X, y: cy - 6 }, thickness: 0.75, color: RULE_DARK });
+    return cy - 22;
   };
 
-  // Header row 1: Income | Deductions
-  drawCell(MARGIN_X, y, halfL, rowH, "Income", "center", true, MAROON_HDR, 9);
-  drawCell(MARGIN_X + halfL, y, halfR, rowH, "Deductions", "center", true, MAROON_HDR, 9);
-  y -= rowH;
+  const drawFinRow = (label: string, ann: number | null, mon: number | null, cy: number, opts?: { bold?: boolean; tint?: boolean; topRule?: boolean; bottomRule?: "light" | "dark" | "double" }) => {
+    if (opts?.tint) {
+      p4.drawRectangle({ x: MARGIN_X, y: cy - 6, width: CONTENT_W, height: rowH, color: TINT });
+    }
+    if (opts?.topRule) {
+      p4.drawLine({ start: { x: MARGIN_X, y: cy + rowH - 6 }, end: { x: PAGE_W - MARGIN_X, y: cy + rowH - 6 }, thickness: 0.6, color: RULE_DARK });
+    }
+    const f = opts?.bold ? fontBold : fontRegular;
+    const sz = 9.2;
+    p4.drawText(sanitizeForPdfWinAnsi(label), { x: MARGIN_X, y: cy, size: sz, font: f, color: opts?.bold ? INK : BODY });
+    const annTxt = ann != null ? formatIndianWhole(ann) : "";
+    const monTxt = mon != null ? formatIndianWhole(mon) : "";
+    if (annTxt) {
+      p4.drawText(annTxt, { x: colAnnRight - f.widthOfTextAtSize(annTxt, sz), y: cy, size: sz, font: f, color: INK });
+    }
+    if (monTxt) {
+      p4.drawText(monTxt, { x: colMonRight - f.widthOfTextAtSize(monTxt, sz), y: cy, size: sz, font: f, color: INK });
+    }
+    const ruleY = cy - 6;
+    if (opts?.bottomRule === "double") {
+      p4.drawLine({ start: { x: MARGIN_X, y: ruleY }, end: { x: PAGE_W - MARGIN_X, y: ruleY }, thickness: 0.75, color: RULE_DARK });
+      p4.drawLine({ start: { x: MARGIN_X, y: ruleY - 2.5 }, end: { x: PAGE_W - MARGIN_X, y: ruleY - 2.5 }, thickness: 0.75, color: RULE_DARK });
+    } else if (opts?.bottomRule === "dark") {
+      p4.drawLine({ start: { x: MARGIN_X, y: ruleY }, end: { x: PAGE_W - MARGIN_X, y: ruleY }, thickness: 0.75, color: RULE_DARK });
+    } else {
+      p4.drawLine({ start: { x: MARGIN_X, y: ruleY }, end: { x: PAGE_W - MARGIN_X, y: ruleY }, thickness: 0.4, color: RULE_LIGHT });
+    }
+    return cy - rowH;
+  };
 
-  // Header row 2
-  let cx = MARGIN_X;
-  drawCell(cx, y, wLabelL, rowH, "Particulars", "left", true, MAROON_LIGHT); cx += wLabelL;
-  drawCell(cx, y, wAnnL, rowH, "Annual", "center", true, MAROON_LIGHT); cx += wAnnL;
-  drawCell(cx, y, wMonL, rowH, "Monthly", "center", true, MAROON_LIGHT); cx += wMonL;
-  drawCell(cx, y, wLabelR, rowH, "Particulars", "left", true, MAROON_LIGHT); cx += wLabelR;
-  drawCell(cx, y, wAnnR, rowH, "Annual", "center", true, MAROON_LIGHT); cx += wAnnR;
-  drawCell(cx, y, wMonR, rowH, "Monthly", "center", true, MAROON_LIGHT);
-  y -= rowH;
-
-  // 8 body rows (matching sample visual density)
-  const totalBodyRows = 8;
-  for (let i = 0; i < totalBodyRows; i++) {
-    const inc = breakup.incomeRows[i];
-    const ded = breakup.deductionRows[i];
-    cx = MARGIN_X;
-    drawCell(cx, y, wLabelL, rowH, inc?.label || "", "left"); cx += wLabelL;
-    drawCell(cx, y, wAnnL, rowH, inc ? formatIndianWhole(inc.annual) : "", "right"); cx += wAnnL;
-    drawCell(cx, y, wMonL, rowH, inc ? formatIndianWhole(inc.monthly) : "", "right"); cx += wMonL;
-    drawCell(cx, y, wLabelR, rowH, ded?.label || "", "left"); cx += wLabelR;
-    drawCell(cx, y, wAnnR, rowH, ded ? formatIndianWhole(ded.annual) : "", "right"); cx += wAnnR;
-    drawCell(cx, y, wMonR, rowH, ded ? formatIndianWhole(ded.monthly) : "", "right");
-    y -= rowH;
+  // Section A — Earnings
+  y = drawFinHeader("A. FIXED & ALLOWANCE EARNINGS", y);
+  for (const row of breakup.incomeRows) {
+    y = drawFinRow(row.label, row.annual, row.monthly, y);
   }
+  y = drawFinRow("Total Cost to Company (Gross)", breakup.totalAnnualIncome, breakup.totalMonthlyIncome, y, {
+    bold: true,
+    tint: true,
+    bottomRule: "dark",
+  });
 
-  // Total row
-  cx = MARGIN_X;
-  drawCell(cx, y, wLabelL, rowH, "Total", "left", true); cx += wLabelL;
-  drawCell(cx, y, wAnnL, rowH, formatIndianWhole(breakup.totalAnnualIncome), "right", true); cx += wAnnL;
-  drawCell(cx, y, wMonL, rowH, formatIndianWhole(breakup.totalMonthlyIncome), "right", true); cx += wMonL;
-  drawCell(cx, y, wLabelR, rowH, "Total", "left", true); cx += wLabelR;
-  drawCell(cx, y, wAnnR, rowH, formatIndianWhole(breakup.totalAnnualDeductions), "right", true); cx += wAnnR;
-  drawCell(cx, y, wMonR, rowH, formatIndianWhole(breakup.totalMonthlyDeductions), "right", true);
-  y -= rowH + 10;
+  y -= 18;
 
-  // Net Salary in Rs. + Words rows
-  drawCell(MARGIN_X, y, wLabelL, rowH, "Net Salary in Rs.", "left", true, MAROON_HDR);
-  drawCell(MARGIN_X + wLabelL, y, wAnnL, rowH, "", "right", false, MAROON_HDR);
-  drawCell(MARGIN_X + wLabelL + wAnnL, y, CONTENT_W - wLabelL - wAnnL, rowH, formatIndianWhole(breakup.netMonthly), "right", true);
-  y -= rowH;
-  drawCell(MARGIN_X, y, wLabelL, rowH, "Net Salary in Words", "left", true, MAROON_HDR);
-  drawCell(MARGIN_X + wLabelL, y, wAnnL, rowH, "", "left", false, MAROON_HDR);
-  drawCell(MARGIN_X + wLabelL + wAnnL, y, CONTENT_W - wLabelL - wAnnL, rowH, breakup.netSalaryInWords.replace(/ Only$/, ""), "left", true, undefined, 7.6);
+  // Section B — Deductions
+  y = drawFinHeader("B. STATUTORY & ESTIMATED DEDUCTIONS", y);
+  for (const row of breakup.deductionRows) {
+    y = drawFinRow(row.label, row.annual, row.monthly, y);
+  }
+  y = drawFinRow("Total Deductions", breakup.totalAnnualDeductions, breakup.totalMonthlyDeductions, y, {
+    bold: true,
+    tint: true,
+    bottomRule: "dark",
+  });
 
-  // Acknowledgement and Acceptance
-  y -= 52;
-  p4.drawText("Acknowledgement and Acceptance", { x: MARGIN_X, y, size: 11, font: fontBold, color: NAVY });
+  // Understated executive Net Monthly Take-Home row (double underline)
+  y -= 14;
+  p4.drawRectangle({ x: MARGIN_X, y: y - 16, width: CONTENT_W, height: 34, color: TINT });
+  p4.drawLine({ start: { x: MARGIN_X, y: y + 18 }, end: { x: PAGE_W - MARGIN_X, y: y + 18 }, thickness: 0.75, color: RULE_DARK });
+  p4.drawText("Estimated Net Monthly Take-Home", { x: MARGIN_X + 2, y: y + 1, size: 10.2, font: fontBold, color: INK });
+  const netTxt = `INR ${formatIndianWhole(breakup.netMonthly)}`;
+  p4.drawText(netTxt, { x: colMonRight - fontBold.widthOfTextAtSize(netTxt, 11.2), y: y + 1, size: 11.2, font: fontBold, color: INK });
+  const words = sanitizeForPdfWinAnsi(`In words: ${breakup.netSalaryInWords}`);
+  p4.drawText(words, { x: MARGIN_X + 2, y: y - 11, size: 7.6, font: fontItalic, color: MUTED });
+  p4.drawLine({ start: { x: MARGIN_X, y: y - 16 }, end: { x: PAGE_W - MARGIN_X, y: y - 16 }, thickness: 0.75, color: RULE_DARK });
+  p4.drawLine({ start: { x: MARGIN_X, y: y - 18.5 }, end: { x: PAGE_W - MARGIN_X, y: y - 18.5 }, thickness: 0.75, color: RULE_DARK });
+
+  // Acknowledgement and Acceptance (baseline signature grid)
+  y -= 56;
+  p4.drawText("ACKNOWLEDGEMENT & ACCEPTANCE", { x: MARGIN_X, y, size: 8.0, font: fontBold, color: MUTED });
+  y -= 8;
+  p4.drawLine({ start: { x: MARGIN_X, y }, end: { x: PAGE_W - MARGIN_X, y }, thickness: 0.75, color: RULE_DARK });
   y -= 20;
+
   y = drawParagraph(
     p4,
-    `I, ${input.candidateName}, have read and understood the terms and conditions of employment set out in this offer letter and the attached annexures, and I accept the offer of employment with Aasthix.`,
+    `I, ${input.candidateName}, have read and understood the terms and conditions of employment set out in this offer letter and the attached annexures, and I accept the offer of employment with Aasthix Talent.`,
     y,
     fontRegular,
-    9.8,
+    9.4,
     14.5
   );
-  y -= 12;
+  y -= 36;
 
-  const placeVal = input.signature?.signedIp ? `${location} (IP: ${input.signature.signedIp})` : "";
-  const dateVal = input.signature?.signedAt ? formatDashDate(input.signature.signedAt) : "";
-  const nameVal = input.signature?.signedByName || "";
-  const sigVal = input.signature
-    ? `Signed electronically via ${input.signature.provider || "Aasthix E-Sign"}`
-    : "";
+  const colGap = 44;
+  const colW = (CONTENT_W - colGap) / 2;
+  const rightColX = MARGIN_X + colW + colGap;
 
-  y = drawKvTable(
-    p4,
-    y,
-    [
-      ["Place", placeVal],
-      ["Date", dateVal],
-      ["Candidate Name", nameVal],
-      ["Candidate Signature", sigVal],
-    ],
-    0.38,
-    30
-  );
+  const drawSignLine = (x: number, ly: number, label: string, value?: string | null, accent = false) => {
+    if (value) {
+      p4.drawText(sanitizeForPdfWinAnsi(value), {
+        x,
+        y: ly + 6,
+        size: 9.2,
+        font: accent ? fontBold : fontRegular,
+        color: accent ? TEAL : INK,
+      });
+    }
+    p4.drawLine({ start: { x, y: ly }, end: { x: x + colW, y: ly }, thickness: 0.6, color: RULE_DARK });
+    p4.drawText(label, { x, y: ly - 11, size: 7.8, font: fontRegular, color: MUTED });
+  };
+
+  const placeVal = input.signature?.signedIp ? `${location} (IP: ${input.signature.signedIp})` : null;
+  const dateVal = input.signature?.signedAt ? formatLongDate(input.signature.signedAt) : null;
+  const sigText = input.signature
+    ? `Electronically signed via ${input.signature.provider || "Aasthix E-Sign"}`
+    : null;
+
+  drawSignLine(MARGIN_X, y, "Candidate Signature", sigText, Boolean(input.signature));
+  drawSignLine(rightColX, y, "Date", dateVal);
+  y -= 52;
+  drawSignLine(MARGIN_X, y, "Full Legal Name", input.signature?.signedByName || null);
+  drawSignLine(rightColX, y, "Place", placeVal);
 
   if (input.signature?.documentSha256) {
-    y -= 16;
+    y -= 36;
     p4.drawText(`Verified Document SHA-256: ${input.signature.documentSha256}`, {
       x: MARGIN_X,
       y,
