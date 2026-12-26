@@ -467,7 +467,7 @@ export async function loadUserAccess(userId:number,tokenVersion?:number, db: { q
   const permissions = getEffectivePermissions(role, explicit, groupRoles, customRoleGrants);
 
   return {
-    user_id: row.id,
+    user_id: Number(row.id),
     email: row.email,
     role,
     permissions,

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { apiFetchJson } from "@/lib/apiClient";
 import { UI } from "@/lib/ui";
 type ReasonRow = { id: number; code: string; label: string; category: string };
@@ -61,6 +62,19 @@ export default function DispositionReasonModal({
     };
   }, [open, reasonSet]);
 
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    }
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [open, onClose]);
+
   async function submit() {
     const id = Number(reasonId);
     if (!Number.isFinite(id) || id <= 0) {
@@ -71,14 +85,14 @@ export default function DispositionReasonModal({
     await onConfirm(id);
   }
 
-  if (!open) return null;
+  if (!open || typeof document === "undefined") return null;
 
-  return (
-    <div className="fixed inset-0 z-[120]">
-      <div className="absolute inset-0 bg-black/40" onClick={onClose} aria-hidden />
+  return createPortal(
+    <div className="fixed inset-0 z-[150]" data-ats-nested-dialog="true">
+      <div className="absolute inset-0 bg-black/45" onClick={onClose} aria-hidden />
       <div className="absolute inset-0 flex items-center justify-center p-4">
         <div
-          className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+          className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
           role="dialog"
           aria-modal="true"
           aria-labelledby="disposition-modal-title"
@@ -91,7 +105,7 @@ export default function DispositionReasonModal({
           {error ? <p className="mt-3 text-sm text-red-600 dark:text-red-400">{error}</p> : null}
           {!loading && reasons.length > 0 ? (
             <select
-              className="mt-4 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-800"
+              className="mt-4 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-[#0f766e] focus:ring-2 focus:ring-[#0f766e]/20 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
               value={reasonId}
               onChange={(e) => setReasonId(e.target.value)}
             >
@@ -116,13 +130,14 @@ export default function DispositionReasonModal({
               type="button"
               disabled={loading || !reasonId}
               onClick={() => void submit()}
-              className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+              className="rounded-xl bg-[#0f766e] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0d5f59] disabled:opacity-50"
             >
               {confirmLabel}
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

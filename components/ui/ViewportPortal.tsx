@@ -30,6 +30,9 @@ export default function ViewportPortal({ children, onClose, dirty = false, busy 
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      if (document.querySelector('[data-ats-nested-dialog="true"]')) {
+        return;
+      }
       const activePopover = document.querySelector<HTMLElement>('[data-ats-dialog-popover][data-state="open"]');
       if (activePopover && (activePopover.contains(event.target as Node) || activePopover.contains(document.activeElement))) {
         return;

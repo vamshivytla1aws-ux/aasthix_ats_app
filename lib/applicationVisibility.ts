@@ -26,21 +26,22 @@ export async function hasJobTeamTable(): Promise<boolean> {
 
 export function activeUserPredicateSql(alias?: string): string {
   const prefix = alias ? `${alias}.` : "";
-  return `COALESCE(${prefix}is_active, TRUE) = TRUE AND COALESCE(${prefix}employment_status, 'active') = 'active'`;
+  return `COALESCE(${prefix}is_active, TRUE) = TRUE AND LOWER(COALESCE(${prefix}employment_status, 'active')) = 'active'`;
 }
 
 export async function isActiveAssignableUser(userId: number): Promise<boolean> {
-  if (!Number.isFinite(userId) || userId <= 0) return false;
+  const id = Number(userId);
+  if (!Number.isFinite(id) || id <= 0) return false;
   try {
     const res = await query(
       `SELECT 1 FROM users WHERE id = $1 AND ${activeUserPredicateSql()} LIMIT 1`,
-      [userId]
+      [id]
     );
     return res.rowCount > 0;
   } catch (error) {
     const code = (error as { code?: string } | null)?.code;
     if (code !== "42703") throw error;
-    const fallback = await query(`SELECT 1 FROM users WHERE id = $1 LIMIT 1`, [userId]);
+    const fallback = await query(`SELECT 1 FROM users WHERE id = $1 LIMIT 1`, [id]);
     return fallback.rowCount > 0;
   }
 }

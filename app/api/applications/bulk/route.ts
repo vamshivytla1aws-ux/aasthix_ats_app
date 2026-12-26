@@ -42,9 +42,9 @@ export async function POST(request: Request) {
     const ownerId =
       assigned_recruiter_user_id === null
         ? null
-        : assigned_recruiter_user_id !== undefined && Number.isFinite(Number(assigned_recruiter_user_id))
+        : assigned_recruiter_user_id !== undefined && String(assigned_recruiter_user_id).trim() !== ""
           ? Number(assigned_recruiter_user_id)
-          : user.user_id;
+          : Number(user.user_id);
     if (ownerId !== null) {
       const validOwner = await isActiveAssignableUser(ownerId);
       if (!validOwner) {
