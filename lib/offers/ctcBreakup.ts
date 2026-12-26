@@ -41,6 +41,33 @@ function nonNeg(value: unknown, fallback = 0): number {
 }
 
 /**
+ * Rough annual TDS estimator using India FY 2025-26 New Tax Regime slabs
+ * (₹75,000 standard deduction + full rebate u/s 87A up to ₹12L taxable income + marginal relief + 4% cess).
+ * Avoids a discontinuous cliff above ₹12L CTC.
+ */
+function estimateAnnualNewRegimeTds(grossAnnual: number, employeePfAnnual: number): number {
+  const taxable = Math.max(0, grossAnnual - employeePfAnnual - 75_000);
+  if (taxable <= 1_200_000) return 0;
+  let tax = 0;
+  const slabs: Array<[number, number, number]> = [
+    [400_000, 800_000, 0.05],
+    [800_000, 1_200_000, 0.1],
+    [1_200_000, 1_600_000, 0.15],
+    [1_600_000, 2_000_000, 0.2],
+    [2_000_000, 2_400_000, 0.25],
+    [2_400_000, Infinity, 0.3],
+  ];
+  for (const [low, high, rate] of slabs) {
+    if (taxable > low) {
+      tax += (Math.min(taxable, high) - low) * rate;
+    }
+  }
+  const excessOver12L = taxable - 1_200_000;
+  const baseTax = Math.min(tax, excessOver12L);
+  return Math.round((baseTax * 1.04) / 100) * 100;
+}
+
+/**
  * Formats an annual CTC number into Indian LPA notation (e.g. 1800000 -> "18 LPA", 1250000 -> "12.5 LPA").
  */
 export function formatLpaLabel(ctcAnnual: number | string | null | undefined): string {
@@ -88,7 +115,7 @@ export function buildDefaultBreakupForCtc(ctcAnnual: number | string): OfferCtcB
 
   const professionalTax = ctc >= 240_000 ? 2_400 : 0;
   const employeePf = employerPf;
-  const tds = ctc > 1_200_000 ? Math.round((OFFER_BREAKUP.tds * ratio) / 100) * 100 : 0;
+  const tds = estimateAnnualNewRegimeTds(ctc, employeePf);
 
   return {
     basic,
@@ -150,7 +177,7 @@ export function computeOfferBreakupTotals(
     monthlyOf(b.employerPf) +
     monthlyOf(b.other);
   const targetMonthly = monthlyOf(totalAnnualIncome);
-  const otherMonthlyAdjusted = monthlyOf(b.other) + (targetMonthly - baseMonthlySum);
+  const otherMonthlyAdjusted = Math.max(0, monthlyOf(b.other) + (targetMonthly - baseMonthlySum));
 
   const incomeRows: OfferBreakupRow[] = [
     { label: "Basic Salary", annual: b.basic, monthly: monthlyOf(b.basic) },

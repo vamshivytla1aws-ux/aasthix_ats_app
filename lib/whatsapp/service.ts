@@ -298,6 +298,14 @@ export async function sendCandidateWhatsAppTemplate(params: {
     return { ok: false, status: 404, code: "TEMPLATE_NOT_FOUND", error: "Active WhatsApp template not found." };
   }
   const tpl = tplRes.rows[0] as WhatsAppTemplateRow;
+  if (Number(tpl.variables_count) > 0 && params.bodyParams.length !== Number(tpl.variables_count)) {
+    return {
+      ok: false,
+      status: 400,
+      code: "INVALID_TEMPLATE_PARAMS",
+      error: `Template "${tpl.key}" expects ${tpl.variables_count} variable(s), received ${params.bodyParams.length}.`,
+    };
+  }
   const rendered = renderTemplatePreview(tpl.body_preview, params.bodyParams);
 
   const insRes = await db.query(
@@ -650,10 +658,10 @@ export async function handleIncomingWhatsAppWebhook(
           const alertMsg = `WhatsApp reply from ${cand.full_name || "Candidate"}: "${preview}"`;
           await db
             .query(
-              `INSERT INTO alerts (user_id, application_id, type, message, read_at, created_at)
-               VALUES ($1, $2, 'whatsapp_reply', $3, NULL, NOW())
+              `INSERT INTO alerts (user_id, application_id, type, message, status, read_at, expires_at, created_at)
+               VALUES ($1, $2, 'whatsapp_reply', $3, 'unread', NULL, NOW() + INTERVAL '7 days', NOW())
                ON CONFLICT (user_id, application_id, type)
-               DO UPDATE SET message = EXCLUDED.message, read_at = NULL, created_at = NOW()`,
+               DO UPDATE SET message = EXCLUDED.message, status = 'unread', read_at = NULL, expires_at = NOW() + INTERVAL '7 days', created_at = NOW()`,
               [ownerUserId, appRow.id, alertMsg]
             )
             .catch(() => undefined);

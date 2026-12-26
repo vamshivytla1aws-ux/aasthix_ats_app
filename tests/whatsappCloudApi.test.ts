@@ -57,7 +57,9 @@ describe("Meta WhatsApp Cloud API — Batch 1", () => {
         application_id BIGINT NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
         type TEXT NOT NULL,
         message TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'unread',
         read_at TIMESTAMPTZ,
+        expires_at TIMESTAMPTZ,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         CONSTRAINT alerts_user_application_type_unique UNIQUE (user_id, application_id, type)
       );

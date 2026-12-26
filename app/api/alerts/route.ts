@@ -193,7 +193,14 @@ export async function GET(request: Request) {
       typeParam === "upcoming" ||
       typeParam === "careers_apply" ||
       typeParam === "interview_complete" ||
-      typeParam === "renewal"
+      typeParam === "renewal" ||
+      typeParam === "whatsapp_reply" ||
+      typeParam === "offer_approval_needed" ||
+      typeParam === "offer_approved" ||
+      typeParam === "offer_rejected" ||
+      typeParam === "offer_signed" ||
+      typeParam === "offer_declined" ||
+      typeParam === "offer_expired"
     ) {
       params.push(typeParam);
       where.push(`al.type = $${params.length}`);

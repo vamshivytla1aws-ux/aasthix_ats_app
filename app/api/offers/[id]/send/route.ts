@@ -107,7 +107,7 @@ export async function POST(request: Request, context: { params: { id: string } }
     );
   }
 
-  await query(
+  const updRes = await query(
     `UPDATE offers
      SET status = 'sent',
          esign_provider = $2,
@@ -118,7 +118,8 @@ export async function POST(request: Request, context: { params: { id: string } }
          pdf_sha256 = $6,
          sent_at = NOW(),
          updated_at = NOW()
-     WHERE id = $1`,
+     WHERE id = $1 AND status = 'approved'
+     RETURNING id`,
     [
       offerId,
       provider,
@@ -128,6 +129,12 @@ export async function POST(request: Request, context: { params: { id: string } }
       pdfSha256,
     ]
   );
+  if (updRes.rowCount === 0) {
+    return NextResponse.json(
+      { error: "Offer was already sent or its status changed." },
+      { status: 409, headers: NO_STORE }
+    );
+  }
 
   // Send offer email with PDF attachment (non-blocking for provider-dispatched envelopes)
   let emailSent = false;
@@ -152,8 +159,8 @@ export async function POST(request: Request, context: { params: { id: string } }
     const waRes = await sendCandidateWhatsAppTemplate({
       candidateId: offer.candidate_id,
       applicationId: offer.application_id,
-      templateKey: "interview_scheduled_v1",
-      bodyParams: [offer.candidate_name || "Candidate", offer.designation, `Offer ${offerRef} sent to email`],
+      templateKey: "offer_sent",
+      bodyParams: [offer.candidate_name || "Candidate", offer.designation, `${offerRef}`],
       actorUserId: auth.access.user_id,
     }).catch(() => null);
     whatsappSent = Boolean(waRes && "ok" in waRes && waRes.ok);

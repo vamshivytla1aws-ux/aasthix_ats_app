@@ -80,9 +80,10 @@ export async function POST(_request: Request, context: { params: { id: string } 
   const firstStep = stepsRes.rows[0] as { step_label: string; approver_user_id: number | null };
   if (firstStep.approver_user_id) {
     await query(
-      `INSERT INTO alerts (user_id, application_id, type, message, status)
-       VALUES ($1, $2, 'offer_approval_needed', $3, 'unread')
-       ON CONFLICT DO NOTHING`,
+      `INSERT INTO alerts (user_id, application_id, type, message, status, read_at, expires_at, created_at)
+       VALUES ($1, $2, 'offer_approval_needed', $3, 'unread', NULL, NOW() + INTERVAL '7 days', NOW())
+       ON CONFLICT (user_id, application_id, type)
+       DO UPDATE SET message = EXCLUDED.message, status = 'unread', read_at = NULL, expires_at = NOW() + INTERVAL '7 days', created_at = NOW()`,
       [
         firstStep.approver_user_id,
         offer.application_id,

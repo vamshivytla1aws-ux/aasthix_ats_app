@@ -130,7 +130,8 @@ export default function CandidateOffersTab({
   const [showCreate, setShowCreate] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
-  const [approvalComment, setApprovalComment] = useState("");
+  const [approvalComments, setApprovalComments] = useState<Record<number, string>>({});
+  const [templateLoadError, setTemplateLoadError] = useState(false);
   const [sendWhatsapp, setSendWhatsapp] = useState(false);
   const [lastSigningUrl, setLastSigningUrl] = useState<Record<number, string>>({});
   const [confirmWithdrawId, setConfirmWithdrawId] = useState<number | null>(null);
@@ -145,9 +146,13 @@ export default function CandidateOffersTab({
     setLoading(true);
     setError(null);
     try {
+      setTemplateLoadError(false);
       const [offerRes, tplRes] = await Promise.all([
         apiFetchJson<{ offers: OfferItem[] }>(`/api/offers?candidate_id=${candidateId}`),
-        apiFetchJson<{ templates: OfferTemplate[] }>("/api/offer-templates").catch(() => ({ templates: [] })),
+        apiFetchJson<{ templates: OfferTemplate[] }>("/api/offer-templates").catch(() => {
+          setTemplateLoadError(true);
+          return { templates: [] };
+        }),
       ]);
       setOffers(Array.isArray(offerRes.offers) ? offerRes.offers : []);
       setTemplates(Array.isArray(tplRes.templates) ? tplRes.templates : []);
@@ -267,6 +272,13 @@ export default function CandidateOffersTab({
         <div role="alert" className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200">
           <AlertCircle className="h-4 w-4 shrink-0" aria-hidden />
           {error}
+        </div>
+      ) : null}
+
+      {templateLoadError ? (
+        <div role="alert" className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          <AlertCircle className="h-4 w-4 shrink-0" aria-hidden />
+          Could not load offer templates — default template will be used when creating offers.
         </div>
       ) : null}
 
@@ -763,12 +775,12 @@ export default function CandidateOffersTab({
                     </button>
                   ) : null}
 
-                  {offer.status === "pending_approval" ? (
+                  {canManage && offer.status === "pending_approval" ? (
                     <div className="flex flex-wrap items-center gap-2">
                       <input
                         placeholder="Optional comment..."
-                        value={approvalComment}
-                        onChange={(e) => setApprovalComment(e.target.value)}
+                        value={approvalComments[offer.id] || ""}
+                        onChange={(e) => setApprovalComments((prev) => ({ ...prev, [offer.id]: e.target.value }))}
                         className="h-8 rounded-lg border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
                       />
                       <button
@@ -779,9 +791,9 @@ export default function CandidateOffersTab({
                             await apiFetchJson(`/api/offers/${offer.id}/approve`, {
                               method: "POST",
                               headers: { "Content-Type": "application/json" },
-                              body: JSON.stringify({ decision: "approve", comment: approvalComment }),
+                              body: JSON.stringify({ decision: "approve", comment: approvalComments[offer.id] || "" }),
                             });
-                            setApprovalComment("");
+                            setApprovalComments((prev) => ({ ...prev, [offer.id]: "" }));
                             setNotice("Approval step recorded.");
                           })
                         }
@@ -798,9 +810,9 @@ export default function CandidateOffersTab({
                             await apiFetchJson(`/api/offers/${offer.id}/approve`, {
                               method: "POST",
                               headers: { "Content-Type": "application/json" },
-                              body: JSON.stringify({ decision: "reject", comment: approvalComment }),
+                              body: JSON.stringify({ decision: "reject", comment: approvalComments[offer.id] || "" }),
                             });
-                            setApprovalComment("");
+                            setApprovalComments((prev) => ({ ...prev, [offer.id]: "" }));
                             setNotice("Offer rejected and returned to draft.");
                           })
                         }

@@ -160,9 +160,10 @@ export async function POST(request: Request, context: { params: { token: string 
     });
     if (offer.created_by_user_id) {
       await query(
-        `INSERT INTO alerts (user_id, application_id, type, message, status)
-         VALUES ($1, $2, 'offer_declined', $3, 'unread')
-         ON CONFLICT DO NOTHING`,
+        `INSERT INTO alerts (user_id, application_id, type, message, status, read_at, expires_at, created_at)
+         VALUES ($1, $2, 'offer_declined', $3, 'unread', NULL, NOW() + INTERVAL '7 days', NOW())
+         ON CONFLICT (user_id, application_id, type)
+         DO UPDATE SET message = EXCLUDED.message, status = 'unread', read_at = NULL, expires_at = NOW() + INTERVAL '7 days', created_at = NOW()`,
         [offer.created_by_user_id, offer.application_id, `${offer.candidate_name || "Candidate"} declined the offer for ${offer.designation}.`]
       ).catch(() => {});
     }
@@ -170,14 +171,7 @@ export async function POST(request: Request, context: { params: { token: string 
   }
 
   const signedAtIso = new Date().toISOString();
-  const signedPdf = await generatePdfForOfferRow({
-    ...offer,
-    status: "signed",
-    signed_by_name: parsed.data.signed_name,
-    signed_at: signedAtIso,
-    signed_ip: ip,
-  });
-
+  // Atomically claim the transition BEFORE rendering the signed PDF to avoid wasted CPU on duplicate POSTs
   const upd = await query(
     `UPDATE offers
      SET status = 'signed',
@@ -186,15 +180,23 @@ export async function POST(request: Request, context: { params: { token: string 
          signed_at = $3,
          signed_ip = $4,
          signed_user_agent = $5,
-         signed_pdf_sha256 = $6,
          updated_at = NOW()
      WHERE id = $1 AND status IN ('sent', 'viewed')
      RETURNING id`,
-    [offer.id, parsed.data.signed_name, signedAtIso, ip, userAgent, signedPdf.sha256]
+    [offer.id, parsed.data.signed_name, signedAtIso, ip, userAgent]
   );
   if (upd.rowCount === 0) {
     return NextResponse.json({ error: "Offer status already changed." }, { status: 409, headers: NO_STORE });
   }
+
+  const signedPdf = await generatePdfForOfferRow({
+    ...offer,
+    status: "signed",
+    signed_by_name: parsed.data.signed_name,
+    signed_at: signedAtIso,
+    signed_ip: ip,
+  });
+  await query(`UPDATE offers SET signed_pdf_sha256 = $2 WHERE id = $1`, [offer.id, signedPdf.sha256]);
 
   await recordOfferEvent({
     offerId: offer.id,
@@ -206,9 +208,10 @@ export async function POST(request: Request, context: { params: { token: string 
 
   if (offer.created_by_user_id) {
     await query(
-      `INSERT INTO alerts (user_id, application_id, type, message, status)
-       VALUES ($1, $2, 'offer_signed', $3, 'unread')
-       ON CONFLICT DO NOTHING`,
+      `INSERT INTO alerts (user_id, application_id, type, message, status, read_at, expires_at, created_at)
+       VALUES ($1, $2, 'offer_signed', $3, 'unread', NULL, NOW() + INTERVAL '7 days', NOW())
+       ON CONFLICT (user_id, application_id, type)
+       DO UPDATE SET message = EXCLUDED.message, status = 'unread', read_at = NULL, expires_at = NOW() + INTERVAL '7 days', created_at = NOW()`,
       [offer.created_by_user_id, offer.application_id, `${parsed.data.signed_name} signed the offer for ${offer.designation}!`]
     ).catch(() => {});
   }

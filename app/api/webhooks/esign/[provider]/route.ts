@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { query } from "@/lib/db";
+import { pool, query } from "@/lib/db";
 import { checkSlidingRateLimit, getClientIp } from "@/lib/chat/rateLimit";
 import { writeAuditLog } from "@/lib/auditLog";
 import {
@@ -95,9 +95,14 @@ export async function POST(
     return NextResponse.json({ ok: true, ignored: true }, { status: 200, headers: NO_STORE });
   }
 
+  const client = await pool.connect();
+  let nextStatusForAudit: string | null = null;
+  let auditOfferId: number | null = null;
+  let auditCreatorId: number | null = null;
   try {
-    // Idempotency dedupe
-    const dedupe = await query(
+    await client.query("BEGIN");
+    // Idempotency dedupe INSIDE the same transaction so transient failures never swallow retries
+    const dedupe = await client.query(
       `INSERT INTO offer_esign_webhook_events (provider, external_event_id, envelope_id, event_type, payload)
        VALUES ($1, $2, $3, $4, $5::jsonb)
        ON CONFLICT (provider, external_event_id) DO NOTHING
@@ -105,15 +110,17 @@ export async function POST(
       [provider, parsedEvent.externalEventId, parsedEvent.envelopeId, parsedEvent.eventType, JSON.stringify(payload)]
     );
     if (dedupe.rowCount === 0) {
+      await client.query("ROLLBACK");
       return NextResponse.json({ ok: true, duplicate: true }, { status: 200, headers: NO_STORE });
     }
 
-    const offerRes = await query(
+    const offerRes = await client.query(
       `SELECT id, status, application_id, candidate_id, created_by_user_id, designation
        FROM offers
        WHERE esign_provider = $1 AND esign_envelope_id = $2
        ORDER BY id DESC
-       LIMIT 1`,
+       LIMIT 1
+       FOR UPDATE`,
       [provider, parsedEvent.envelopeId]
     );
     const offer = offerRes.rows[0] as
@@ -128,10 +135,11 @@ export async function POST(
       | undefined;
 
     if (!offer) {
+      await client.query("COMMIT");
       return NextResponse.json({ ok: true, matched: false }, { status: 200, headers: NO_STORE });
     }
 
-    await query(
+    await client.query(
       `INSERT INTO offer_events (offer_id, event_type, actor_label, message, metadata)
        VALUES ($1, 'webhook_received', $2, $3, $4::jsonb)`,
       [
@@ -144,7 +152,7 @@ export async function POST(
 
     if (parsedEvent.mappedStatus && canApplyEsignStatus(offer.status, parsedEvent.mappedStatus)) {
       const next = parsedEvent.mappedStatus;
-      await query(
+      await client.query(
         `UPDATE offers
          SET status = $2,
              esign_status = $3,
@@ -159,10 +167,11 @@ export async function POST(
       );
 
       if (offer.created_by_user_id && ["signed", "declined", "expired"].includes(next)) {
-        await query(
-          `INSERT INTO alerts (user_id, application_id, type, message, status)
-           VALUES ($1, $2, $3, $4, 'unread')
-           ON CONFLICT DO NOTHING`,
+        await client.query(
+          `INSERT INTO alerts (user_id, application_id, type, message, status, read_at, expires_at, created_at)
+           VALUES ($1, $2, $3, $4, 'unread', NULL, NOW() + INTERVAL '7 days', NOW())
+           ON CONFLICT (user_id, application_id, type)
+           DO UPDATE SET message = EXCLUDED.message, status = 'unread', read_at = NULL, expires_at = NOW() + INTERVAL '7 days', created_at = NOW()`,
           [
             offer.created_by_user_id,
             offer.application_id,
@@ -172,11 +181,19 @@ export async function POST(
         ).catch(() => {});
       }
 
+      nextStatusForAudit = next;
+      auditOfferId = Number(offer.id);
+      auditCreatorId = offer.created_by_user_id;
+    }
+
+    await client.query("COMMIT");
+
+    if (nextStatusForAudit && auditOfferId != null) {
       await writeAuditLog({
-        actorUserId: offer.created_by_user_id,
-        action: `offer.esign_${next}`,
+        actorUserId: auditCreatorId,
+        action: `offer.esign_${nextStatusForAudit}`,
         metadata: {
-          offer_id: Number(offer.id),
+          offer_id: auditOfferId,
           provider,
           envelope_id: parsedEvent.envelopeId,
         },
@@ -185,7 +202,10 @@ export async function POST(
 
     return NextResponse.json({ ok: true, matched: true, status: parsedEvent.mappedStatus }, { status: 200, headers: NO_STORE });
   } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
     console.error("POST /api/webhooks/esign error", err);
     return NextResponse.json({ error: "Webhook processing error" }, { status: 500, headers: NO_STORE });
+  } finally {
+    client.release();
   }
 }

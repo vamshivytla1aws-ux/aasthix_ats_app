@@ -4,12 +4,16 @@ import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({ db: null as PGlite | null }));
-vi.mock("@/lib/db", () => ({
-  query: async (sql: string, params?: unknown[]) => {
+vi.mock("@/lib/db", () => {
+  const query = async (sql: string, params?: unknown[]) => {
     const out = await state.db!.query(sql, params);
     return { rows: out.rows, rowCount: out.rows.length || (out.affectedRows ?? 0) };
-  },
-}));
+  };
+  return {
+    query,
+    pool: { connect: async () => ({ query, release() {} }) },
+  };
+});
 vi.mock("@/lib/auditLog", () => ({ writeAuditLog: vi.fn(async () => {}) }));
 
 import {
@@ -53,6 +57,9 @@ describe("Offer Management & E-Signature — Batch 1", () => {
         type TEXT,
         message TEXT,
         status TEXT DEFAULT 'unread',
+        read_at TIMESTAMPTZ,
+        expires_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
         UNIQUE (user_id, application_id, type)
       );
       INSERT INTO users (email, full_name, role) VALUES ('hr@aasthix.com', 'HR Lead', 'hr');

@@ -76,6 +76,18 @@ export async function POST(request: Request, context: { params: { id: string } }
   }
 
   const applicationId = body.applicationId != null ? parsePositiveInt(body.applicationId) : null;
+  if (applicationId) {
+    const appCheck = await query(
+      `SELECT 1 FROM applications WHERE id = $1 AND candidate_id = $2 LIMIT 1`,
+      [applicationId, candidateId]
+    );
+    if (appCheck.rowCount === 0) {
+      return NextResponse.json(
+        { error: "Application does not belong to this candidate." },
+        { status: 400, headers: NO_STORE }
+      );
+    }
+  }
   const mode = body.mode === "text" ? "text" : "template";
 
   try {

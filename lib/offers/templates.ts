@@ -122,11 +122,20 @@ export function computeEndDateIso(startDateIso: string | null | undefined, durat
   if (!startDateIso || !durationMonths || !Number.isFinite(durationMonths) || durationMonths < 1) return null;
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(startDateIso).trim());
   if (!m) return null;
-  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-  if (Number.isNaN(d.getTime())) return null;
-  d.setUTCMonth(d.getUTCMonth() + Math.trunc(durationMonths));
-  d.setUTCDate(d.getUTCDate() - 1);
-  return d.toISOString().slice(0, 10);
+  const startYear = Number(m[1]);
+  const startMonth = Number(m[2]) - 1;
+  const startDay = Number(m[3]);
+  const probe = new Date(Date.UTC(startYear, startMonth, startDay));
+  if (Number.isNaN(probe.getTime())) return null;
+  // Clamp month-end overflow (e.g. 2026-01-31 + 1 mo -> 2026-02-27 instead of 2026-03-02)
+  const targetMonthIndex = startMonth + Math.trunc(durationMonths);
+  const targetYear = startYear + Math.floor(targetMonthIndex / 12);
+  const targetMonth = ((targetMonthIndex % 12) + 12) % 12;
+  const maxDayInTarget = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(startDay, maxDayInTarget);
+  const end = new Date(Date.UTC(targetYear, targetMonth, clampedDay));
+  end.setUTCDate(end.getUTCDate() - 1);
+  return end.toISOString().slice(0, 10);
 }
 
 export function buildOfferMergeValues(input: OfferRenderInput): Record<string, string> {

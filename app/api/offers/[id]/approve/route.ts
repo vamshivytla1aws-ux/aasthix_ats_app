@@ -75,20 +75,25 @@ export async function POST(request: Request, context: { params: { id: string } }
     return NextResponse.json({ error: canDecide.reason || "Forbidden" }, { status: 403, headers: NO_STORE });
   }
 
-  await query(
+  const stepUpd = await query(
     `UPDATE offer_approval_steps
      SET status = $2, comment = $3, decided_by_user_id = $4, decided_at = NOW()
-     WHERE id = $1`,
+     WHERE id = $1 AND status = 'pending'
+     RETURNING id`,
     [step.id, decision === "approve" ? "approved" : "rejected", comment || null, user.user_id]
   );
+  if (stepUpd.rowCount === 0) {
+    return NextResponse.json({ error: "This approval step was already decided." }, { status: 409, headers: NO_STORE });
+  }
 
   if (decision === "reject") {
     await query(`UPDATE offers SET status = 'rejected', updated_at = NOW() WHERE id = $1`, [offerId]);
     if (offer.created_by_user_id) {
       await query(
-        `INSERT INTO alerts (user_id, application_id, type, message, status)
-         VALUES ($1, $2, 'offer_rejected', $3, 'unread')
-         ON CONFLICT DO NOTHING`,
+        `INSERT INTO alerts (user_id, application_id, type, message, status, read_at, expires_at, created_at)
+         VALUES ($1, $2, 'offer_rejected', $3, 'unread', NULL, NOW() + INTERVAL '7 days', NOW())
+         ON CONFLICT (user_id, application_id, type)
+         DO UPDATE SET message = EXCLUDED.message, status = 'unread', read_at = NULL, expires_at = NOW() + INTERVAL '7 days', created_at = NOW()`,
         [
           offer.created_by_user_id,
           offer.application_id,
@@ -123,9 +128,10 @@ export async function POST(request: Request, context: { params: { id: string } }
     await query(`UPDATE offer_approval_steps SET status = 'pending' WHERE id = $1`, [nextStep.id]);
     if (nextStep.approver_user_id) {
       await query(
-        `INSERT INTO alerts (user_id, application_id, type, message, status)
-         VALUES ($1, $2, 'offer_approval_needed', $3, 'unread')
-         ON CONFLICT DO NOTHING`,
+        `INSERT INTO alerts (user_id, application_id, type, message, status, read_at, expires_at, created_at)
+         VALUES ($1, $2, 'offer_approval_needed', $3, 'unread', NULL, NOW() + INTERVAL '7 days', NOW())
+         ON CONFLICT (user_id, application_id, type)
+         DO UPDATE SET message = EXCLUDED.message, status = 'unread', read_at = NULL, expires_at = NOW() + INTERVAL '7 days', created_at = NOW()`,
         [
           nextStep.approver_user_id,
           offer.application_id,
@@ -145,9 +151,10 @@ export async function POST(request: Request, context: { params: { id: string } }
     await query(`UPDATE offers SET status = 'approved', approved_at = NOW(), updated_at = NOW() WHERE id = $1`, [offerId]);
     if (offer.created_by_user_id) {
       await query(
-        `INSERT INTO alerts (user_id, application_id, type, message, status)
-         VALUES ($1, $2, 'offer_approved', $3, 'unread')
-         ON CONFLICT DO NOTHING`,
+        `INSERT INTO alerts (user_id, application_id, type, message, status, read_at, expires_at, created_at)
+         VALUES ($1, $2, 'offer_approved', $3, 'unread', NULL, NOW() + INTERVAL '7 days', NOW())
+         ON CONFLICT (user_id, application_id, type)
+         DO UPDATE SET message = EXCLUDED.message, status = 'unread', read_at = NULL, expires_at = NOW() + INTERVAL '7 days', created_at = NOW()`,
         [
           offer.created_by_user_id,
           offer.application_id,

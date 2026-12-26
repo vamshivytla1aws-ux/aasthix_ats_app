@@ -150,6 +150,7 @@ export async function POST(request: Request) {
   }
   const input = parsed.data;
 
+  const branding = await getOfferBrandSettings(false);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -212,6 +213,8 @@ export async function POST(request: Request) {
       }
     }
 
+    // Lock application row so concurrent offer creates never produce duplicate version numbers
+    await client.query(`SELECT id FROM applications WHERE id = $1 FOR UPDATE`, [app.id]);
     // Auto-increment version for this application
     const verRes = await client.query(
       `SELECT COALESCE(MAX(version), 0)::int AS max_ver FROM offers WHERE application_id = $1`,
@@ -240,7 +243,6 @@ export async function POST(request: Request) {
 
     const creatorRes = await client.query(`SELECT full_name FROM users WHERE id = $1 LIMIT 1`, [user.user_id]);
     const creatorName = String((creatorRes.rows[0] as { full_name?: string })?.full_name || "Talent Team");
-    const branding = await getOfferBrandSettings(false);
     const resolvedBreakup = isInternship
       ? {}
       : input.ctc_breakup && Object.keys(input.ctc_breakup).length > 0
@@ -332,8 +334,8 @@ export async function POST(request: Request) {
         expiry_date: expiryDate,
         probation_months: isInternship ? 0 : input.probation_months,
         notice_period_days: isInternship ? 7 : input.notice_period_days,
-        signatory_name: input.signatory_name ?? creatorName,
-        signatory_title: input.signatory_title ?? "Talent & Operations",
+        signatory_name: input.signatory_name ?? branding.default_signatory_name ?? creatorName,
+        signatory_title: input.signatory_title ?? branding.default_signatory_title ?? "DIRECTOR",
       },
       subjectTpl,
       bodyTpl
@@ -350,7 +352,7 @@ export async function POST(request: Request) {
       input.approval_steps && input.approval_steps.length > 0
         ? input.approval_steps
         : [
-            { step_label: "HR Review", approver_role: "hr", approver_user_id: null },
+            { step_label: "Admin Review", approver_role: "admin", approver_user_id: null },
             { step_label: "Executive Approval", approver_role: "workspace_owner", approver_user_id: null },
           ];
 

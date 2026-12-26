@@ -39,6 +39,12 @@ export async function GET(_request: Request, context: { params: { id: string } }
       { status: 400 }
     );
   }
+  if (offer.status !== "signed") {
+    return NextResponse.json(
+      { error: "Completion certificates can only be downloaded for signed internships." },
+      { status: 409 }
+    );
+  }
 
   const branding = await getOfferBrandSettings(true);
   const { buffer, sha256 } = await generateInternshipCertificatePdf({
