@@ -35,13 +35,11 @@ export async function GET() {
         NULLIF(j.experience_requirement, '') AS experience_requirement,
         j.created_at
       FROM jobs j
-      WHERE j.created_by_user_id = $1
-        AND j.open_positions IS NOT NULL
+      WHERE j.open_positions IS NOT NULL
         AND j.open_positions > 0
         AND lower(trim(j.status)) LIKE '%open%'
       ORDER BY j.created_at DESC NULLS LAST, j.id DESC
-      `,
-      [publisherId]
+      `
     );
 
     return NextResponse.json(

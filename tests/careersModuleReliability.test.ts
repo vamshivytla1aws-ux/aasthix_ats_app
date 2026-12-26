@@ -8,12 +8,16 @@ function readRepo(rel: string) {
 }
 
 describe("Careers / Public Pages reliability & security", () => {
-  it("keeps /api/careers/jobs aligned with CAREERS_PUBLISHER_USER_ID scope", () => {
+  it("exposes all Open jobs with open_positions > 0 across /api/careers/jobs, getPublicCareersJob, and SEO feeds", () => {
     const jobsRoute = readRepo("app/api/careers/jobs/route.ts");
     const publicJobLib = readRepo("lib/careersPublicJob.ts");
-    expect(jobsRoute).toContain("j.created_by_user_id = $1");
-    expect(publicJobLib).toContain("created_by_user_id = $2");
+    const seoLib = readRepo("lib/careersSeo.ts");
+    expect(jobsRoute).not.toContain("j.created_by_user_id = $1");
+    expect(jobsRoute).toContain("j.open_positions > 0");
+    expect(publicJobLib).not.toContain("created_by_user_id = $2");
     expect(publicJobLib).toContain("AS company");
+    expect(seoLib).not.toContain("j.created_by_user_id = $1");
+    expect(seoLib).toContain("j.open_positions > 0");
   });
 
   it("hardens public apply: magic bytes, DB-only resume_blob, rate limit, optional salary, no overwrite", () => {

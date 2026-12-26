@@ -410,9 +410,9 @@ describe("Jobs module Batch 1 reliability & security", () => {
     );
     expect(resTeamOther.status).toBe(404);
 
-    // Public careers lookup must NOT leak non-publisher open job (owner=3 vs publisher=2)
+    // Public careers portal mirrors all Open company jobs when CAREERS_PUBLISHER_USER_ID is set
     const pubOther = await getPublicCareersJob(101);
-    expect(pubOther.job).toBeNull();
+    expect(pubOther.job?.id).toBe(101);
     const pubOwn = await getPublicCareersJob(100);
     expect(pubOwn.job?.id).toBe(100);
 
