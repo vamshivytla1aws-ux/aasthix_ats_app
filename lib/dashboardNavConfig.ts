@@ -40,15 +40,15 @@ export const DASHBOARD_PRIMARY_NAV: DashboardNavItem[] = [
 
 export const DASHBOARD_MORE_NAV: DashboardNavItem[] = [
   { id: "analytics", label: "Analytics", href: "/analytics", permissionKey: "analytics.view" },
-  { id: "alerts", label: "Alerts", href: "/alerts", permissionKey: "alerts.view" },
-  { id: "activity", label: "Activity Center", href: "/activity-center", permissionKey: "pipeline.view" },
-  { id: "screening", label: "Screening", href: "/screening", permissionKey: "pipeline.view" },
-  { id: "training", label: "Training", href: "/training/manage", permissionKey: "jobs.view" },
+  { id: "alerts", label: "Alerts", href: "/alerts", permissionKey: "more_modules.view" },
+  { id: "activity", label: "Activity Center", href: "/activity-center", permissionKey: "more_modules.view" },
+  { id: "screening", label: "Screening", href: "/screening", permissionKey: "more_modules.view" },
+  { id: "training", label: "Training", href: "/training/manage", permissionKey: "more_modules.view" },
   { id: "audit", label: "Audit trail", href: "/audit", permissionKey: "audit.view" },
-  { id: "roadmap", label: "Roadmap", href: "/roadmap", permissionKey: "pipeline.view" },
-  { id: "copilot", label: "Recruiter Copilot", href: "/recruiter/copilot", permissionKey: "jobs.view" },
-  { id: "workload", label: "Recruiter Workload", href: "/recruiter/workload", permissionKey: "jobs.view" },
-  { id: "governance", label: "AI Governance", href: "/governance", permissionKey: "jobs.view" },
+  { id: "roadmap", label: "Roadmap", href: "/roadmap", permissionKey: "more_modules.view" },
+  { id: "copilot", label: "Recruiter Copilot", href: "/recruiter/copilot", permissionKey: "more_modules.view" },
+  { id: "workload", label: "Recruiter Workload", href: "/recruiter/workload", permissionKey: "more_modules.view" },
+  { id: "governance", label: "AI Governance", href: "/governance", permissionKey: "more_modules.view" },
   { id: "finance", label: "Finance", href: "/finance", permissionKey: "finance.view" },
 ];
 
@@ -107,8 +107,8 @@ export const DASHBOARD_DOMAIN_ITEMS: Record<DashboardDomain, DashboardNavItem[]>
   ],
   delivery: [
     { id: "clients", label: "Clients", href: "/clients", permissionKey: "vendors.view" },
-    { id: "workload", label: "Recruiter Workload", href: "/recruiter/workload", permissionKey: "jobs.view" },
-    { id: "activity", label: "Activity Center", href: "/activity-center", permissionKey: "pipeline.view" },
+    { id: "workload", label: "Recruiter Workload", href: "/recruiter/workload", permissionKey: "more_modules.view" },
+    { id: "activity", label: "Activity Center", href: "/activity-center", permissionKey: "more_modules.view" },
   ],
   collaboration: [
     { id: "chat", label: "Chat", href: "/chat", permissionKey: "chat.view" },
@@ -117,13 +117,13 @@ export const DASHBOARD_DOMAIN_ITEMS: Record<DashboardDomain, DashboardNavItem[]>
   ],
   reporting: [
     { id: "analytics", label: "Analytics", href: "/analytics", permissionKey: "analytics.view" },
-    { id: "usage", label: "AI Usage", href: "/usage", permissionKey: "jobs.view" },
+    { id: "usage", label: "AI Usage", href: "/usage", permissionKey: "more_modules.view" },
     { id: "audit", label: "Audit trail", href: "/audit", permissionKey: "audit.view" },
   ],
   workforce: WORKFORCE_SELF_SERVICE_ITEMS,
   admin: [
     { id: "permissions", label: "Access control", href: "/admin/permissions", permissionKey: "access_control.manage" },
-    { id: "disposition", label: "Disposition reasons", href: "/admin/disposition-reasons", permissionKey: "jobs.view" },
+    { id: "disposition", label: "Disposition reasons", href: "/admin/disposition-reasons", permissionKey: "settings.view" },
     { id: "settings", label: "Settings", href: "/settings", permissionKey: "settings.view" },
   ],
 };

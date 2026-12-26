@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { writeAuditLog } from "@/lib/auditLog";
 import { query } from "@/lib/db";
-import { requireWorkspaceOwner } from "@/lib/rbac";
+import { canDelegatedAdminAssignRole, requireWorkspaceOwnerOrAdmin } from "@/lib/admin/accessAuth";
 import { INVITE_ROLES } from "@/lib/rbacConstants";
 import { createTemporaryPassword, TEMPORARY_PASSWORD_HOURS } from "@/lib/temporaryPasswords";
 
@@ -15,7 +15,7 @@ const newUserSchema = z.object({
 });
 
 export async function POST(request: Request) {
-  const auth = await requireWorkspaceOwner();
+  const auth = await requireWorkspaceOwnerOrAdmin();
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const input = newUserSchema.safeParse(await request.json().catch(() => null));
@@ -23,6 +23,9 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Enter a name, valid work email and role." }, { status: 400 });
   }
   const { name, email, role } = input.data;
+  if (!canDelegatedAdminAssignRole(auth.isOwner, role)) {
+    return NextResponse.json({ error: "Only the workspace owner can create admin or owner accounts." }, { status: 403 });
+  }
   if (email === process.env.WORKSPACE_OWNER_EMAIL?.trim().toLowerCase()) {
     return NextResponse.json({ error: "That email belongs to the workspace owner." }, { status: 409 });
   }

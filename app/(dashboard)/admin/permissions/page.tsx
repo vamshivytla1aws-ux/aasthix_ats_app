@@ -29,7 +29,7 @@ type UserRow = {
   location_name?: string | null;
   groups?: Array<{ id: number; name: string; slug: string }>;
   temporary_password_expires_at: string | null;
-  permission_sources?: Record<string, "owner" | "override" | "role_template">;
+  permission_sources?: Record<string, "owner" | "override" | "group" | "role_template">;
 };
 
 type MigrationSummary = {
@@ -280,7 +280,7 @@ export default function AdminPermissionsPage() {
                 Enterprise Access Control
               </h1>
               <p className="mt-1 text-sm text-[var(--ats-text-muted)]">
-                Manage 100–1,000+ employees with departments, groups, role templates, bulk actions, and CSV invites.
+                4 canonical groups — <strong>Employees</strong> (self-service HRMS), <strong>Recruiters</strong> (core recruiting + self-service HRMS; no Clients/Finance/More), <strong>Admins</strong> (full board except workspace deletion & owner controls), and <strong>Workspace Owners</strong> (unrestricted).
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -548,7 +548,7 @@ export default function AdminPermissionsPage() {
                                         }} />
                                         <span>{key.split(".").slice(1).join(" ").replace(/_/g, " ")}</span>
                                       </span>
-                                      <span className="rounded-full border border-[var(--ats-border)] px-2 py-0.5 text-[10px] text-[var(--ats-text-muted)]">{u.permission_sources?.[key]?.replace("_", " ") || "role template"}</span>
+                                      <span className="rounded-full border border-[var(--ats-border)] px-2 py-0.5 text-[10px] text-[var(--ats-text-muted)]">{u.permission_sources?.[key]?.replace(/_/g, " ") || "role template"}</span>
                                     </label>
                                   ))}
                                 </div>

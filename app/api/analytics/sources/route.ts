@@ -13,7 +13,7 @@ export async function GET(request: Request) {
   try {
     const access = await getAuthAccess();
     if (!access) return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers: NO_STORE_HEADERS });
-    if (access.permissions["jobs.view"] !== true) {
+    if (access.permissions["analytics.view"] !== true) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403, headers: NO_STORE_HEADERS });
     }
 

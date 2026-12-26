@@ -67,6 +67,7 @@ export const PERMISSION_CATALOG: PermissionModule[] = [
     advanced: ["payroll.run", "payroll.approve", "salary.manage"],
   },
   { id: "finance", label: "Finance", description: "Finance dashboards and ledger management.", view: ["finance.view"], manage: ["finance.manage"], advanced: ["finance.post", "finance.lock", "finance.restore"] },
+  { id: "more_modules", label: "More Modules", description: "Top-bar More menu: Activity Center, Screening, Training, Roadmap, Recruiter Copilot, Recruiter Workload, and AI Governance.", view: ["more_modules.view"], manage: [] },
   { id: "chat", label: "Chat", description: "Workspace chat and calls.", view: ["chat.view"], manage: [] },
   { id: "analytics", label: "Analytics", description: "Hiring analytics and reports.", view: ["analytics.view"], manage: [] },
   { id: "settings", label: "Settings", description: "Workspace configuration.", view: ["settings.view"], manage: ["settings.manage"] },

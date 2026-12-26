@@ -537,6 +537,7 @@ export default function MegaMenuNavbar() {
               })
             : null}
 
+          {resolvedMoreVisible.length > 0 || canViewUsage || canAdministerWorkspace || canManageDisposition ? (
           <div className="relative pl-1" ref={moreRef}>
             <button
               type="button"
@@ -630,6 +631,7 @@ export default function MegaMenuNavbar() {
               </div>
             ) : null}
           </div>
+          ) : null}
         </div>
       </nav>
 

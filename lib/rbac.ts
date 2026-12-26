@@ -71,6 +71,7 @@ export const BOARD_PERMISSION_KEYS = [
   "finance.post",
   "finance.lock",
   "finance.restore",
+  "more_modules.view",
   "analytics.view",
   "settings.view",
   "settings.manage",
@@ -130,10 +131,8 @@ const BASELINE_RECRUITER = mergeBaseline({
   "timesheet.view_self": true,
   "timesheet.manage_self": true,
   "team_calendar.view": true,
-  "team_calendar.manage": true,
   "leave.view_self": true,
   "leave.apply_self": true,
-  "leave.approve_team": true,
   "employee_directory.view_self": true,
   "documents.view_self": true,
   "onboarding_exit.view_self": true,
@@ -154,11 +153,9 @@ const BASELINE_RECRUITER = mergeBaseline({
   "ai_interviews.delete": true,
   "ai_interviews.review": true,
   "ai_interviews.delete_recording": true,
-  "vendors.view": true,
   "alerts.view": true,
   "recruiter.view": true,
   "chat.view": true,
-  "analytics.view": true,
 });
 
 const BASELINE_HIRING_MANAGER = mergeBaseline({
@@ -314,11 +311,10 @@ export function baselineForRole(role: string): Record<BoardPermissionKey, boolea
       return b;
     }
     case "admin": {
+      // Complete access to the board except workspace-owner-only destructive/ownership actions
+      // (enforced via requireWorkspaceOwner() / assertCanDeleteWorkspace()).
       const b = allFalse();
       for (const k of BOARD_PERMISSION_KEYS) b[k] = true;
-      b["access_control.view"] = false;
-      b["access_control.manage"] = false;
-      b["audit.view"] = false;
       return b;
     }
     case "hr":
@@ -380,6 +376,21 @@ export function getEffectivePermissions(
   if (process.env.AI_INTERVIEW_ENABLED === "false") {
     for (const key of BOARD_PERMISSION_KEYS) {
       if (key.startsWith("ai_interviews.")) permissions[key] = false;
+    }
+  }
+  if (role === "recruiter") {
+    for (const key of BOARD_PERMISSION_KEYS) {
+      const blockedByDefault =
+        key === "more_modules.view" ||
+        key === "analytics.view" ||
+        key === "audit.view" ||
+        key.startsWith("vendors.") ||
+        key.startsWith("finance.") ||
+        key.startsWith("access_control.") ||
+        key.startsWith("settings.");
+      if (blockedByDefault && !explicit.has(key)) {
+        permissions[key] = false;
+      }
     }
   }
   if (isHrmsSelfOnly(role)) {

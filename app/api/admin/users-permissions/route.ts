@@ -105,6 +105,8 @@ export async function GET(request: Request) {
 
     const userIds = (usersRes.rows as Array<{ id: number }>).map((u) => Number(u.id));
     const explicitByUser = new Map<number, Map<string, boolean>>();
+    const groupRolesByUser = new Map<number, string[]>();
+    const customGrantsByUser = new Map<number, Set<string>>();
     if (userIds.length > 0) {
       const permsRes = await query(
         `SELECT user_id, permission_key, allowed FROM user_permissions
@@ -116,21 +118,79 @@ export async function GET(request: Request) {
         if (!explicitByUser.has(uid)) explicitByUser.set(uid, new Map());
         explicitByUser.get(uid)!.set(p.permission_key, Boolean(p.allowed));
       }
+
+      if (hasOrgSchema) {
+        try {
+          const grRes = await query(
+            `SELECT gm.user_id, gr.role_key
+             FROM user_group_members gm
+             JOIN user_groups g ON g.id = gm.group_id AND g.is_active = TRUE
+             JOIN user_group_roles gr ON gr.group_id = gm.group_id
+             WHERE gm.user_id = ANY($1::bigint[])`,
+            [userIds],
+          );
+          for (const r of grRes.rows as Array<{ user_id: number; role_key: string }>) {
+            const uid = Number(r.user_id);
+            if (!groupRolesByUser.has(uid)) groupRolesByUser.set(uid, []);
+            groupRolesByUser.get(uid)!.push(r.role_key);
+          }
+
+          const allRoleKeys = new Set<string>();
+          for (const u of usersRes.rows as Array<{ id: number; role: string }>) {
+            allRoleKeys.add(normalizeRole(u.role));
+            for (const rk of groupRolesByUser.get(Number(u.id)) ?? []) allRoleKeys.add(rk);
+          }
+          if (allRoleKeys.size > 0) {
+            const crRes = await query(
+              `SELECT rr.role_key, rp.permission_key
+               FROM rbac_roles rr
+               JOIN rbac_role_permissions rp ON rp.role_id = rr.id
+               WHERE rr.is_active = TRUE AND rp.allowed = TRUE AND rr.role_key = ANY($1::text[])`,
+              [[...allRoleKeys]],
+            );
+            const grantsByRoleKey = new Map<string, Set<string>>();
+            for (const r of crRes.rows as Array<{ role_key: string; permission_key: string }>) {
+              if (!grantsByRoleKey.has(r.role_key)) grantsByRoleKey.set(r.role_key, new Set());
+              grantsByRoleKey.get(r.role_key)!.add(r.permission_key);
+            }
+            for (const u of usersRes.rows as Array<{ id: number; role: string }>) {
+              const uid = Number(u.id);
+              const set = new Set<string>();
+              const keys = [normalizeRole(u.role), ...(groupRolesByUser.get(uid) ?? [])];
+              for (const k of keys) {
+                for (const p of grantsByRoleKey.get(k) ?? []) set.add(p);
+              }
+              customGrantsByUser.set(uid, set);
+            }
+          }
+        } catch (err: unknown) {
+          const code = (err as { code?: string })?.code;
+          if (code !== "42P01" && code !== "42703") throw err;
+        }
+      }
     }
 
     const users = (
       usersRes.rows as Array<{ id: number; full_name: string; email: string; role: string }>
     ).map((u) => {
-      const explicit = explicitByUser.get(Number(u.id)) ?? new Map<string, boolean>();
+      const uid = Number(u.id);
+      const explicit = explicitByUser.get(uid) ?? new Map<string, boolean>();
+      const groupRoles = groupRolesByUser.get(uid) ?? [];
+      const customGrants = customGrantsByUser.get(uid) ?? new Set<string>();
       const role = isWorkspaceOwnerRow(u) ? "workspace_owner" : normalizeRole(u.role);
-      const permissions = getEffectivePermissions(role, explicit);
+      const permissions = getEffectivePermissions(role, explicit, groupRoles, customGrants);
       const baseline = baselineForRole(role);
       const explicitPermissions = Object.fromEntries(explicit);
       const permissionSources = Object.fromEntries(
-        BOARD_PERMISSION_KEYS.map((key) => [
-          key,
-          role === "workspace_owner" ? "owner" : explicit.has(key) ? "override" : "role_template",
-        ]),
+        BOARD_PERMISSION_KEYS.map((key) => {
+          if (role === "workspace_owner") return [key, "owner"];
+          if (explicit.has(key)) return [key, "override"];
+          const fromGroup =
+            groupRoles.some((gr) => Boolean(baselineForRole(normalizeRole(gr))[key])) ||
+            (customGrants.has(key) && !baseline[key]);
+          if (fromGroup && !baseline[key]) return [key, "group"];
+          return [key, "role_template"];
+        }),
       );
       return {
         ...u,
