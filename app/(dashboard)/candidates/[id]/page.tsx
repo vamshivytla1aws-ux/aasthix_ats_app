@@ -360,15 +360,18 @@ function CandidateProfilePageContent() {
       {editProfileOpen ? (
         <ViewportPortal onClose={() => setEditProfileOpen(false)}>
           <div
-            className="fixed inset-0 z-[var(--ats-layer-dialog,50)] overflow-y-auto bg-slate-950/45 p-4 backdrop-blur-[1px] md:p-6"
+            className="fixed inset-0 z-[var(--ats-layer-dialog,50)] flex items-start justify-center overflow-y-auto bg-slate-950/60 p-4 backdrop-blur-[2px] md:items-center md:p-6"
             role="dialog"
             aria-modal="true"
             aria-label="Edit Candidate Profile"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setEditProfileOpen(false);
+            }}
           >
-            <div className="mx-auto max-w-4xl">
-              <div className="mb-3 flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-3.5 shadow-sm dark:border-slate-700 dark:bg-slate-900">
+            <div className="my-auto w-full max-w-3xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+              <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-4 dark:border-slate-700 dark:bg-slate-900">
                 <div>
-                  <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Edit Candidate Profile</h2>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">Edit Candidate Profile</h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     Update profile details without leaving this page.
                   </p>
@@ -376,21 +379,23 @@ function CandidateProfilePageContent() {
                 <button
                   type="button"
                   onClick={() => setEditProfileOpen(false)}
-                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                 >
                   Close
                 </button>
               </div>
-              <CandidateForm
-                mode="edit"
-                initialCandidate={editableCandidate}
-                onCancel={() => setEditProfileOpen(false)}
-                onCreated={() => {
-                  setEditProfileOpen(false);
-                  showToast("Profile updated", "success");
-                  void loadProfile({ silent: true });
-                }}
-              />
+              <div className="max-h-[78vh] overflow-y-auto bg-white p-5 dark:bg-slate-900 sm:p-6">
+                <CandidateForm
+                  mode="edit"
+                  initialCandidate={editableCandidate}
+                  onCancel={() => setEditProfileOpen(false)}
+                  onCreated={() => {
+                    setEditProfileOpen(false);
+                    showToast("Profile updated", "success");
+                    void loadProfile({ silent: true });
+                  }}
+                />
+              </div>
             </div>
           </div>
         </ViewportPortal>

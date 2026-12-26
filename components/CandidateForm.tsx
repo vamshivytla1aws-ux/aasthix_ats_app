@@ -419,11 +419,11 @@ export default function CandidateForm({
 
       <form onSubmit={handleSubmit} className="space-y-4">
         {/* Resume drop / auto-parse */}
-        <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-3.5">
+        <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-3.5 dark:border-slate-700 dark:bg-slate-800/50">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label
               htmlFor="candidate-resume-file"
-              className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-sm hover:border-[#0f766e] hover:text-[#0f766e]"
+              className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-sm hover:border-[#0f766e] hover:text-[#0f766e] dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200"
             >
               {parsing ? <Loader2 className="h-4 w-4 animate-spin text-[#0f766e]" aria-hidden /> : <FileUp className="h-4 w-4" aria-hidden />}
               {parsing

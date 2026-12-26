@@ -193,6 +193,7 @@ export function formatINR(value: number | string | null | undefined): string {
   if (typeof value === "string") {
     const trimmed = value.trim();
     if (!trimmed) return "—";
+    if (/^(nan|null|undefined|infinity|-infinity)$/i.test(trimmed)) return "—";
     const parsed = Number(trimmed.replace(/,/g, ""));
     if (!Number.isFinite(parsed)) return trimmed;
     num = parsed;
