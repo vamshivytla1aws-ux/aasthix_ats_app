@@ -33,6 +33,7 @@ import CandidateScreeningFeedbackTab from "@/components/candidate/CandidateScree
 import CandidateAiAnalysisTab from "@/components/candidate/CandidateAiAnalysisTab";
 import CandidateSimilarJobsTab from "@/components/candidate/CandidateSimilarJobsTab";
 import CandidateOnboardingTab from "@/components/candidate/CandidateOnboardingTab";
+import CandidateOffersTab from "@/components/candidate/CandidateOffersTab";
 import CandidateWhatsAppTab from "@/components/candidate/CandidateWhatsAppTab";
 import AddToJobModal from "@/components/candidates/AddToJobModal";
 import Toast, { type ToastTone } from "@/components/Toast";
@@ -927,6 +928,15 @@ function CandidateProfilePageContent() {
                   canAnalyze={canManageCandidate}
                   error={aiAnalysisError}
                   onRunAnalysis={() => void runAiAnalysis()}
+                />
+              ) : null}
+
+              {tab === "offers" ? (
+                <CandidateOffersTab
+                  candidateId={c.id}
+                  applicationId={c.latest_application_id ?? null}
+                  jobTitle={c.job_title}
+                  canManage={canManageCandidate}
                 />
               ) : null}
 

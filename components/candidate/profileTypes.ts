@@ -181,6 +181,7 @@ export const PROFILE_TABS = [
   { id: "screening_feedback", label: "Screening & Feedback" },
   { id: "similar", label: "Similar Jobs" },
   { id: "ai_analysis", label: "AI Analysis" },
+  { id: "offers", label: "Offers" },
   { id: "onboarding", label: "Onboarding" },
 ] as const;
 

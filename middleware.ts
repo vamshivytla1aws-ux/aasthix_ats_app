@@ -50,6 +50,7 @@ export async function middleware(req: NextRequest) {
     pathname.startsWith("/ai-interview/") ||
     pathname.startsWith("/chat/external/") ||
     pathname.startsWith("/client-portal/") ||
+    pathname.startsWith("/offer/") ||
     pathname.startsWith("/schedule/") ||
     pathname.startsWith("/test/")
   ) {
