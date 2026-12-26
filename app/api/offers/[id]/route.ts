@@ -32,6 +32,8 @@ const patchOfferSchema = z.object({
   signatory_title: z.string().trim().max(120).optional().nullable(),
   rendered_subject: z.string().trim().max(240).optional(),
   rendered_body: z.string().trim().max(30_000).optional(),
+  candidate_address: z.string().trim().max(500).optional().nullable(),
+  ctc_breakup: z.record(z.coerce.number().finite().min(0)).optional().nullable(),
   esign_provider: z.enum(["built_in", "zoho_sign", "docusign"]).optional(),
   notes: z.string().trim().max(2000).optional().nullable(),
   reason: z.string().trim().max(500).optional(),
@@ -131,6 +133,11 @@ export async function PATCH(request: Request, context: { params: { id: string } 
   if (body.signatory_title !== undefined) push("signatory_title", body.signatory_title);
   if (body.rendered_subject !== undefined) push("rendered_subject", body.rendered_subject);
   if (body.rendered_body !== undefined) push("rendered_body", body.rendered_body);
+  if (body.candidate_address !== undefined) push("candidate_address", body.candidate_address);
+  if (body.ctc_breakup !== undefined) {
+    params.push(JSON.stringify(body.ctc_breakup || {}));
+    updates.push(`ctc_breakup = $${params.length}::jsonb`);
+  }
   if (body.esign_provider !== undefined) push("esign_provider", body.esign_provider);
   if (body.notes !== undefined) push("notes", body.notes);
 

@@ -1,6 +1,7 @@
 import { query } from "@/lib/db";
 import { buildOfferMergeValues, formatOfferReference, renderOfferTemplate } from "@/lib/offers/templates";
 import { generateOfferPdf } from "@/lib/offers/pdf";
+import { getOfferBrandSettings } from "@/lib/offers/branding";
 import type { OfferStatus } from "@/lib/offers/transitions";
 
 export type OfferRow = {
@@ -28,6 +29,8 @@ export type OfferRow = {
   signatory_name: string | null;
   signatory_title: string | null;
   custom_fields: Record<string, string | number | null>;
+  candidate_address?: string | null;
+  ctc_breakup?: Record<string, unknown> | null;
   notes: string | null;
   rendered_subject: string | null;
   rendered_body: string | null;
@@ -78,6 +81,7 @@ const OFFER_SELECT_COLUMNS = `
   o.designation, o.company_name, o.department, o.work_location, o.employment_type, o.currency,
   o.ctc_annual, o.fixed_pay, o.variable_pay, o.joining_bonus, o.probation_months, o.notice_period_days,
   o.joining_date, o.expiry_date, o.signatory_name, o.signatory_title, o.custom_fields, o.notes,
+  o.candidate_address, o.ctc_breakup,
   o.rendered_subject, o.rendered_body, o.status,
   o.esign_provider, o.esign_envelope_id, o.esign_status, o.esign_signing_url,
   o.pdf_sha256, o.signed_pdf_sha256, o.signed_by_name, o.signed_ip, o.declined_reason,
@@ -213,11 +217,14 @@ export async function generatePdfForOfferRow(offer: OfferRow) {
         }
       : null;
 
+  const branding = await getOfferBrandSettings(true);
+
   return generateOfferPdf({
     offerId: offer.id,
-    companyName: offer.company_name,
+    companyName: offer.company_name || branding.company_name,
     candidateName: offer.candidate_name || "Candidate",
     candidateEmail: offer.candidate_email,
+    candidateAddress: offer.candidate_address || offer.work_location,
     designation: offer.designation,
     department: offer.department,
     workLocation: offer.work_location,
@@ -227,12 +234,16 @@ export async function generatePdfForOfferRow(offer: OfferRow) {
     fixedPay: offer.fixed_pay,
     variablePay: offer.variable_pay,
     joiningBonus: offer.joining_bonus,
+    probationMonths: offer.probation_months,
+    noticePeriodDays: offer.notice_period_days,
     joiningDate: offer.joining_date,
     expiryDate: offer.expiry_date,
     issueDate: offer.sent_at || offer.created_at,
     renderedBody: body,
-    signatoryName: offer.signatory_name,
-    signatoryTitle: offer.signatory_title,
+    signatoryName: offer.signatory_name || branding.default_signatory_name,
+    signatoryTitle: offer.signatory_title || branding.default_signatory_title,
+    ctcBreakup: offer.ctc_breakup,
+    branding,
     signature,
   });
 }

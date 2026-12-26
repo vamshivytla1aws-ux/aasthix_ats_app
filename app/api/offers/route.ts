@@ -7,6 +7,8 @@ import { parsePositiveInt } from "@/lib/security";
 import { writeAuditLog } from "@/lib/auditLog";
 import { formatOfferReference } from "@/lib/offers/templates";
 import { getOfferWithDetails, OFFER_SELECT_COLUMNS, renderOfferSnapshot } from "@/lib/offers/service";
+import { buildDefaultBreakupForCtc } from "@/lib/offers/ctcBreakup";
+import { getOfferBrandSettings } from "@/lib/offers/branding";
 import { getDefaultEsignProvider } from "@/lib/offers/esign";
 
 export const runtime = "nodejs";
@@ -41,6 +43,8 @@ const createOfferSchema = z.object({
   esign_provider: z.enum(["built_in", "zoho_sign", "docusign"]).optional(),
   custom_subject: z.string().trim().max(240).optional().nullable(),
   custom_body: z.string().trim().max(30_000).optional().nullable(),
+  candidate_address: z.string().trim().max(500).optional().nullable(),
+  ctc_breakup: z.record(z.coerce.number().finite().min(0)).optional().nullable(),
   notes: z.string().trim().max(2000).optional().nullable(),
   approval_steps: z.array(approvalStepSchema).max(6).optional(),
 });
@@ -213,6 +217,10 @@ export async function POST(request: Request) {
 
     const creatorRes = await client.query(`SELECT full_name FROM users WHERE id = $1 LIMIT 1`, [user.user_id]);
     const creatorName = String((creatorRes.rows[0] as { full_name?: string })?.full_name || "Talent Team");
+    const branding = await getOfferBrandSettings(false);
+    const resolvedBreakup = input.ctc_breakup && Object.keys(input.ctc_breakup).length > 0
+      ? input.ctc_breakup
+      : buildDefaultBreakupForCtc(input.ctc_annual);
 
     const insRes = await client.query(
       `INSERT INTO offers (
@@ -220,13 +228,15 @@ export async function POST(request: Request) {
         designation, company_name, department, work_location, employment_type,
         currency, ctc_annual, fixed_pay, variable_pay, joining_bonus,
         probation_months, notice_period_days, joining_date, expiry_date,
-        signatory_name, signatory_title, notes, esign_provider, status, created_by_user_id
+        signatory_name, signatory_title, notes, esign_provider, status, created_by_user_id,
+        candidate_address, ctc_breakup
       ) VALUES (
         $1, $2, $3, $4, $5,
         $6, $7, $8, $9, $10,
         $11, $12, $13, $14, $15,
         $16, $17, $18, $19,
-        $20, $21, $22, $23, 'draft', $24
+        $20, $21, $22, $23, 'draft', $24,
+        $25, $26::jsonb
       ) RETURNING *`,
       [
         app.id,
@@ -248,11 +258,13 @@ export async function POST(request: Request) {
         input.notice_period_days,
         input.joining_date ?? null,
         expiryDate,
-        input.signatory_name ?? creatorName,
-        input.signatory_title ?? "Talent & Operations",
+        input.signatory_name ?? branding.default_signatory_name ?? creatorName,
+        input.signatory_title ?? branding.default_signatory_title ?? "DIRECTOR",
         input.notes ?? null,
         provider,
         user.user_id,
+        input.candidate_address ?? workLocation,
+        JSON.stringify(resolvedBreakup),
       ]
     );
     const created = insRes.rows[0] as { id: number; created_at: string };

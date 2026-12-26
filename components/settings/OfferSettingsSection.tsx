@@ -1,9 +1,22 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { CheckCircle2, Copy, FileSignature, Plus, Save, AlertCircle } from "lucide-react";
+import { CheckCircle2, Copy, FileSignature, Plus, Save, AlertCircle, Upload, Trash2 } from "lucide-react";
 import { apiFetchJson } from "@/lib/apiClient";
 import { buildSampleOfferValues, renderOfferTemplate, type OfferMergeFieldDef } from "@/lib/offers/templates";
+
+type BrandSettings = {
+  company_name: string;
+  tagline: string;
+  phone: string;
+  email: string;
+  website: string;
+  address_line_1: string;
+  address_line_2: string;
+  default_signatory_name: string;
+  default_signatory_title: string;
+  has_signature_image: boolean;
+};
 
 type EsignStatus = {
   defaultProvider: "built_in" | "zoho_sign" | "docusign";
@@ -27,6 +40,8 @@ type OfferTemplate = {
 
 export default function OfferSettingsSection() {
   const [esign, setEsign] = useState<EsignStatus | null>(null);
+  const [brand, setBrand] = useState<BrandSettings | null>(null);
+  const [brandSaving, setBrandSaving] = useState(false);
   const [templates, setTemplates] = useState<OfferTemplate[]>([]);
   const [mergeFields, setMergeFields] = useState<OfferMergeFieldDef[]>([]);
   const [selectedId, setSelectedId] = useState<number | "new" | null>(null);
@@ -44,13 +59,15 @@ export default function OfferSettingsSection() {
 
   const load = useCallback(async () => {
     try {
-      const [esignRes, tplRes] = await Promise.all([
+      const [esignRes, tplRes, brandRes] = await Promise.all([
         apiFetchJson<EsignStatus>("/api/settings/esign"),
         apiFetchJson<{ templates: OfferTemplate[]; merge_fields: OfferMergeFieldDef[] }>("/api/offer-templates"),
+        apiFetchJson<{ branding: BrandSettings }>("/api/settings/offer-branding").catch(() => null),
       ]);
       setEsign(esignRes);
       setTemplates(tplRes.templates || []);
       setMergeFields(tplRes.merge_fields || []);
+      if (brandRes?.branding) setBrand(brandRes.branding);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load offer settings.");
     }
@@ -112,8 +129,104 @@ export default function OfferSettingsSection() {
     }
   }
 
+  async function saveBranding(e: React.FormEvent) {
+    e.preventDefault();
+    if (!brand) return;
+    setBrandSaving(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiFetchJson<{ branding: BrandSettings }>("/api/settings/offer-branding", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(brand),
+      });
+      setBrand(res.branding);
+      setNotice("Offer letterhead & signatory saved.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save letterhead settings.");
+    } finally {
+      setBrandSaving(false);
+    }
+  }
+
+  async function uploadSignature(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setBrandSaving(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const fd = new FormData();
+      fd.set("signature", file);
+      const res = await fetch("/api/settings/offer-branding", { method: "PATCH", body: fd });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Upload failed");
+      if (data.branding) setBrand(data.branding as BrandSettings);
+      setNotice("Authorized signature image uploaded.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to upload signature.");
+    } finally {
+      setBrandSaving(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
+      {brand ? (
+        <form onSubmit={saveBranding} className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Official Letterhead & Signatory (4-Page PDF)</h2>
+              <p className="text-xs text-slate-500">Printed on every page of your AASTHIX TALENT offer letters.</p>
+            </div>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-200">
+              <Upload className="h-3.5 w-3.5" aria-hidden />
+              {brand.has_signature_image ? "Replace signature PNG" : "Upload signature PNG"}
+              <input type="file" accept="image/png,image/jpeg" className="hidden" onChange={(e) => void uploadSignature(e)} />
+            </label>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <input value={brand.company_name} onChange={(e) => setBrand((b) => b ? { ...b, company_name: e.target.value } : b)} placeholder="Company name" className="rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100" />
+            <input value={brand.tagline} onChange={(e) => setBrand((b) => b ? { ...b, tagline: e.target.value } : b)} placeholder="Tagline" className="rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100" />
+            <input value={brand.phone} onChange={(e) => setBrand((b) => b ? { ...b, phone: e.target.value } : b)} placeholder="Phone" className="rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100" />
+            <input value={brand.email} onChange={(e) => setBrand((b) => b ? { ...b, email: e.target.value } : b)} placeholder="Email" className="rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100" />
+            <input value={brand.website} onChange={(e) => setBrand((b) => b ? { ...b, website: e.target.value } : b)} placeholder="Website" className="rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100" />
+            <div className="grid grid-cols-2 gap-2">
+              <input value={brand.default_signatory_name} onChange={(e) => setBrand((b) => b ? { ...b, default_signatory_name: e.target.value } : b)} placeholder="Signatory name" className="rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100" />
+              <input value={brand.default_signatory_title} onChange={(e) => setBrand((b) => b ? { ...b, default_signatory_title: e.target.value } : b)} placeholder="Title (DIRECTOR)" className="rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100" />
+            </div>
+            <input value={brand.address_line_1} onChange={(e) => setBrand((b) => b ? { ...b, address_line_1: e.target.value } : b)} placeholder="Address line 1" className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100" />
+            <input value={brand.address_line_2} onChange={(e) => setBrand((b) => b ? { ...b, address_line_2: e.target.value } : b)} placeholder="Address line 2" className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100" />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            {brand.has_signature_image ? (
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await apiFetchJson<{ branding: BrandSettings }>("/api/settings/offer-branding", {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ clear_signature: true }),
+                  });
+                  setBrand(res.branding);
+                  setNotice("Signature image removed.");
+                }}
+                className="inline-flex items-center gap-1 text-xs text-rose-600 hover:underline"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden /> Remove signature image
+              </button>
+            ) : (
+              <span className="text-[11px] text-slate-500">No signature image uploaded yet (blank space printed).</span>
+            )}
+            <button type="submit" disabled={brandSaving} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60">
+              <Save className="h-3.5 w-3.5" aria-hidden />
+              {brandSaving ? "Saving..." : "Save letterhead"}
+            </button>
+          </div>
+        </form>
+      ) : null}
+
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900">
         <div className="flex items-center gap-2.5">
           <FileSignature className="h-5 w-5 text-indigo-600 dark:text-indigo-400" aria-hidden />

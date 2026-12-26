@@ -85,6 +85,7 @@ describe("Offer Management & E-Signature — Batch 2 full workflow", () => {
       INSERT INTO applications (candidate_id, job_id, stage, created_by_user_id, assigned_recruiter_user_id) VALUES (1, 1, 'Selected', 1, 1);
     `);
     await state.db.exec(readFileSync("migrations/0141_offer_management_and_esign.sql", "utf8"));
+    await state.db.exec(readFileSync("migrations/0143_offer_letter_brand_and_breakup.sql", "utf8"));
   }, 25_000);
 
   afterAll(async () => {
@@ -116,7 +117,8 @@ describe("Offer Management & E-Signature — Batch 2 full workflow", () => {
     const created = await createRes.json();
     const offerId = Number(created.offer.id);
     expect(created.offer.status).toBe("draft");
-    expect(created.offer.rendered_body).toContain("18,00,000");
+    expect(created.offer.rendered_body).toContain("Annexure B");
+    expect(Number(created.offer.ctc_breakup?.basic)).toBe(510000);
 
     // Cannot send while draft
     const earlySend = await sendOffer(

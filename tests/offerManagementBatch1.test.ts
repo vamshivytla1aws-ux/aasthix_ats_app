@@ -20,6 +20,8 @@ import {
   renderOfferTemplate,
 } from "@/lib/offers/templates";
 import { generateOfferPdf, sanitizeForPdfWinAnsi } from "@/lib/offers/pdf";
+import { computeOfferBreakupTotals, formatLpaLabel } from "@/lib/offers/ctcBreakup";
+import { PDFDocument } from "pdf-lib";
 import { canApplyEsignStatus } from "@/lib/offers/transitions";
 import { sendViaZohoSign, verifyZohoSignWebhookSignature } from "@/lib/offers/esign/zohoSign";
 import { sendViaDocuSign, verifyDocuSignWebhookSignature } from "@/lib/offers/esign/docusign";
@@ -54,9 +56,12 @@ describe("Offer Management & E-Signature — Batch 1", () => {
       INSERT INTO applications (candidate_id, job_id, stage) VALUES (1, 1, 'Selected');
     `);
     const sql = readFileSync("migrations/0141_offer_management_and_esign.sql", "utf8");
+    const sqlBrand = readFileSync("migrations/0143_offer_letter_brand_and_breakup.sql", "utf8");
     // Apply twice to verify full idempotency
     await state.db.exec(sql);
     await state.db.exec(sql);
+    await state.db.exec(sqlBrand);
+    await state.db.exec(sqlBrand);
   }, 25_000);
 
   beforeEach(() => {
@@ -67,9 +72,41 @@ describe("Offer Management & E-Signature — Batch 1", () => {
     await state.db?.close();
   });
 
-  it("applies migration 0141 idempotently and seeds India offer templates", async () => {
+  it("applies migrations 0141 & 0143 idempotently and seeds India offer templates + branding", async () => {
     const res = await state.db!.query<{ slug: string }>("SELECT slug FROM offer_templates ORDER BY slug ASC");
-    expect(res.rows.map((r) => r.slug)).toEqual(["contractor_agreement_in", "standard_full_time_in"]);
+    expect(res.rows.map((r) => r.slug)).toEqual(["aasthix_official_4page", "contractor_agreement_in", "standard_full_time_in"]);
+    const brand = await state.db!.query<{ default_signatory_name: string }>("SELECT default_signatory_name FROM offer_brand_settings WHERE id = 1");
+    expect(brand.rows[0].default_signatory_name).toBe("T KRISHNA SIMHA");
+  });
+
+  it("matches the exact 18 LPA AASTHIX CTC breakup and renders an exact 4-page branded PDF", async () => {
+    const calc = computeOfferBreakupTotals(null, 1800000);
+    expect(calc.lpaLabel).toBe("18 LPA");
+    expect(formatLpaLabel(1250000)).toBe("12.5 LPA");
+    expect(calc.totalAnnualIncome).toBe(1800000);
+    expect(calc.totalMonthlyIncome).toBe(150000);
+    expect(calc.totalAnnualDeductions).toBe(189800);
+    expect(calc.totalMonthlyDeductions).toBe(15817);
+    expect(calc.netMonthly).toBe(134183);
+    expect(calc.netSalaryInWords.toLowerCase()).toContain("one lakh thirty four thousand one hundred eighty three");
+
+    const pdfOut = await generateOfferPdf({
+      offerId: 12,
+      companyName: "AASTHIX TALENT",
+      candidateName: "GHANA SYAM PITHANI",
+      candidateAddress: "Bangalore\nKarnataka",
+      designation: "SDE II",
+      department: "Engineering & Product Development",
+      workLocation: "Bangalore",
+      employmentType: "Contract To Hire",
+      ctcAnnual: 1800000,
+      joiningDate: "2026-05-13",
+      probationMonths: 6,
+      noticePeriodDays: 30,
+      renderedBody: "",
+    });
+    const parsed = await PDFDocument.load(pdfOut.buffer);
+    expect(parsed.getPageCount()).toBe(4);
   });
 
   it("formats INR currency and renders merge fields accurately while flagging unknown keys", () => {

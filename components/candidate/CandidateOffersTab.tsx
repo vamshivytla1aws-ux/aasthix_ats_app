@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { apiFetchJson } from "@/lib/apiClient";
 import { formatDateTimeIST, formatINR } from "@/components/candidate/profileTypes";
+import { buildDefaultBreakupForCtc, computeOfferBreakupTotals, formatIndianWhole, type OfferCtcBreakup } from "@/lib/offers/ctcBreakup";
 
 type ApprovalStep = {
   id: number;
@@ -80,9 +81,11 @@ const STATUS_BADGE: Record<string, string> = {
 const EMPTY_FORM = {
   template_id: "",
   designation: "",
-  company_name: "AASTHIX",
-  work_location: "Hyderabad / Hybrid",
-  employment_type: "Full Time",
+  department: "Engineering & Product Development",
+  company_name: "AASTHIX TALENT",
+  candidate_address: "",
+  work_location: "Bangalore",
+  employment_type: "Contract To Hire",
   currency: "INR",
   ctc_annual: "",
   fixed_pay: "",
@@ -120,6 +123,10 @@ export default function CandidateOffersTab({
   const [confirmWithdrawId, setConfirmWithdrawId] = useState<number | null>(null);
   const [withdrawReason, setWithdrawReason] = useState("");
   const [form, setForm] = useState({ ...EMPTY_FORM, designation: jobTitle || "" });
+  const [breakup, setBreakup] = useState<OfferCtcBreakup>(() => buildDefaultBreakupForCtc(1800000));
+  const [showBreakup, setShowBreakup] = useState(false);
+
+  const computedBreakup = computeOfferBreakupTotals(breakup, form.ctc_annual || 0);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -164,11 +171,14 @@ export default function CandidateOffersTab({
           application_id: applicationId,
           template_id: form.template_id ? Number(form.template_id) : undefined,
           designation: form.designation.trim() || jobTitle || "Role",
-          company_name: form.company_name.trim() || "AASTHIX",
+          department: form.department.trim() || undefined,
+          company_name: form.company_name.trim() || "AASTHIX TALENT",
+          candidate_address: form.candidate_address.trim() || form.work_location.trim() || undefined,
           work_location: form.work_location.trim() || undefined,
           employment_type: form.employment_type,
           currency: form.currency,
           ctc_annual: ctc,
+          ctc_breakup: breakup,
           fixed_pay: form.fixed_pay ? Number(form.fixed_pay) : undefined,
           variable_pay: form.variable_pay ? Number(form.variable_pay) : undefined,
           joining_bonus: form.joining_bonus ? Number(form.joining_bonus) : undefined,
@@ -275,40 +285,64 @@ export default function CandidateOffersTab({
                 step="1000"
                 placeholder="1800000"
                 value={form.ctc_annual}
-                onChange={(e) => setForm((f) => ({ ...f, ctc_annual: e.target.value }))}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setForm((f) => ({ ...f, ctc_annual: val }));
+                  const num = Number(val);
+                  if (Number.isFinite(num) && num > 0) setBreakup(buildDefaultBreakupForCtc(num));
+                }}
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
               />
             </label>
             <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-              Fixed Pay (optional)
+              Department
               <input
-                type="number"
-                min="0"
-                placeholder="1600000"
-                value={form.fixed_pay}
-                onChange={(e) => setForm((f) => ({ ...f, fixed_pay: e.target.value }))}
+                value={form.department}
+                onChange={(e) => setForm((f) => ({ ...f, department: e.target.value }))}
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
               />
             </label>
             <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-              Variable Pay (optional)
+              Candidate Address (Page 1 &ldquo;To,&rdquo;)
               <input
-                type="number"
-                min="0"
-                placeholder="200000"
-                value={form.variable_pay}
-                onChange={(e) => setForm((f) => ({ ...f, variable_pay: e.target.value }))}
+                placeholder="Bangalore, Karnataka"
+                value={form.candidate_address}
+                onChange={(e) => setForm((f) => ({ ...f, candidate_address: e.target.value }))}
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
               />
             </label>
             <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-              Joining Bonus (optional)
+              Employment Type
+              <select
+                value={form.employment_type}
+                onChange={(e) => setForm((f) => ({ ...f, employment_type: e.target.value }))}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
+              >
+                <option value="Contract To Hire">Contract To Hire</option>
+                <option value="Full Time">Full Time</option>
+                <option value="Contract">Contract</option>
+                <option value="Internship">Internship</option>
+              </select>
+            </label>
+            <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+              Probation (Months)
               <input
                 type="number"
                 min="0"
-                placeholder="0"
-                value={form.joining_bonus}
-                onChange={(e) => setForm((f) => ({ ...f, joining_bonus: e.target.value }))}
+                max="24"
+                value={form.probation_months}
+                onChange={(e) => setForm((f) => ({ ...f, probation_months: e.target.value }))}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
+              />
+            </label>
+            <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+              Notice Period (Days)
+              <input
+                type="number"
+                min="0"
+                max="180"
+                value={form.notice_period_days}
+                onChange={(e) => setForm((f) => ({ ...f, notice_period_days: e.target.value }))}
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
               />
             </label>
@@ -350,6 +384,48 @@ export default function CandidateOffersTab({
                 <option value="docusign">DocuSign</option>
               </select>
             </label>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
+            <button
+              type="button"
+              onClick={() => setShowBreakup((v) => !v)}
+              className="flex w-full items-center justify-between text-xs font-semibold text-slate-800 dark:text-slate-200"
+            >
+              <span>Page 4 CTC Breakup ({computedBreakup.lpaLabel} · Net Monthly ₹{formatIndianWhole(computedBreakup.netMonthly)})</span>
+              <span className="text-[#0f766e] dark:text-teal-400">{showBreakup ? "Hide rows" : "Edit rows"}</span>
+            </button>
+            {showBreakup ? (
+              <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                {([
+                  ["basic", "Basic Salary (Annual)"],
+                  ["hra", "HRA (Annual)"],
+                  ["special", "Special Allowance (Annual)"],
+                  ["conveyance", "Conveyance Allowance (Annual)"],
+                  ["employerPf", "Employer PF Income (Annual)"],
+                  ["other", "Other Allowance (Annual)"],
+                  ["professionalTax", "Professional Tax (Annual)"],
+                  ["employerPfDeduction", "Employer PF Deduction (Annual)"],
+                  ["employeePf", "Employee PF (Annual)"],
+                  ["tds", "TDS (Annual)"],
+                ] as const).map(([key, label]) => (
+                  <label key={key} className="text-[11px] text-slate-600 dark:text-slate-400">
+                    {label}
+                    <input
+                      type="number"
+                      min="0"
+                      value={breakup[key]}
+                      onChange={(e) => setBreakup((prev) => ({ ...prev, [key]: Math.max(0, Number(e.target.value) || 0) }))}
+                      className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                  </label>
+                ))}
+                <div className="sm:col-span-2 rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                  <strong>Income Total:</strong> ₹{formatIndianWhole(computedBreakup.totalAnnualIncome)} / yr (₹{formatIndianWhole(computedBreakup.totalMonthlyIncome)} / mo) ·{" "}
+                  <strong>Deductions:</strong> ₹{formatIndianWhole(computedBreakup.totalAnnualDeductions)} / yr ·{" "}
+                  <strong>Net:</strong> ₹{formatIndianWhole(computedBreakup.netMonthly)} / mo ({computedBreakup.netSalaryInWords})
+                </div>
+              </div>
+            ) : null}
           </div>
           <div className="flex justify-end gap-2 pt-1">
             <button
@@ -406,7 +482,7 @@ export default function CandidateOffersTab({
                     className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                   >
                     <Download className="h-3.5 w-3.5" aria-hidden />
-                    {offer.status === "signed" ? "Signed PDF" : "PDF"}
+                    {offer.status === "signed" ? "Signed 4-Page PDF" : "4-Page PDF"}
                   </a>
                 </div>
 
