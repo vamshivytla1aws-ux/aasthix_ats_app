@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Check, Copy, Link2, Lock, Plus, Trash2 } from "lucide-react";
 import { apiFetchJson } from "@/lib/apiClient";
 import { formatInAtsTimezone, kolkataLocalToUtcIso } from "@/lib/timezones";
+import { DateTimePicker } from "@/components/ui/DateTimeFields";
 
 type BookingLinkRow = {
   id: number;
@@ -163,14 +164,13 @@ export default function SelfSchedulePanel({
                 <label htmlFor={`self-sched-slot-${applicationId}-${idx}`} className="w-14 shrink-0 text-[11px] font-medium text-slate-600">
                   Slot {idx + 1}
                 </label>
-                <input
+                <DateTimePicker
                   id={`self-sched-slot-${applicationId}-${idx}`}
-                  type="datetime-local"
                   value={slotVal}
-                  onChange={(e) =>
-                    setSlots((prev) => prev.map((item, i) => (i === idx ? e.target.value : item)))
+                  onChange={(nextVal) =>
+                    setSlots((prev) => prev.map((item, i) => (i === idx ? nextVal : item)))
                   }
-                  className="flex-1 rounded-lg border border-[#e2e8f0] bg-white px-2.5 py-1.5 text-xs focus:border-[#0f766e] focus:outline-none focus:ring-1 focus:ring-[#0f766e]"
+                  className="flex-1"
                 />
                 {slots.length > 1 ? (
                   <button

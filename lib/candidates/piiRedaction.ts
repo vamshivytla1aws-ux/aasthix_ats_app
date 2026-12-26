@@ -91,8 +91,10 @@ export function redactResumePiiForAi(
     }
   }
 
-  // Emails
-  text = text.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[REDACTED_EMAIL]");
+  // Emails (skip scan when no '@' present and bound token lengths to prevent O(n^2) ReDoS)
+  if (text.includes("@")) {
+    text = text.replace(/[A-Z0-9._%+-]{1,64}@[A-Z0-9.-]{1,253}\.[A-Z]{2,24}/gi, "[REDACTED_EMAIL]");
+  }
 
   // URLs & social handles (LinkedIn, GitHub, portfolios)
   text = text.replace(/\b(?:https?:\/\/|www\.)\S+/gi, "[REDACTED_URL]");

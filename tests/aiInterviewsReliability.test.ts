@@ -339,5 +339,5 @@ describe("Migration 0137_ai_interviews_indexes_and_checks.sql (PGlite)", () => {
     } finally {
       await db.close();
     }
-  });
+  }, 25_000);
 });

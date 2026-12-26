@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from "react";
 import { Bell, BellOff, Clock, Plus, Trash2, X } from "lucide-react";
 import { apiFetchJson } from "@/lib/apiClient";
+import { DatePicker, TimePicker } from "@/components/ui/DateTimeFields";
 
 export type ReminderAlert = {
   delivery_id: number;
@@ -289,11 +290,11 @@ export default function RemindersPanel({
           <div className="grid grid-cols-2 gap-2">
             <label className="block space-y-1 text-xs">
               <span className="text-[var(--chat-muted)]">Date (IST)</span>
-              <input type="date" required value={date} onChange={(e) => setDate(e.target.value)} className="w-full rounded-lg border border-[var(--chat-border)] bg-transparent px-3 py-2 text-sm" />
+              <DatePicker required value={date} onChange={setDate} aria-label="Reminder date" />
             </label>
             <label className="block space-y-1 text-xs">
               <span className="text-[var(--chat-muted)]">Time (IST)</span>
-              <input type="time" required value={time} onChange={(e) => setTime(e.target.value)} className="w-full rounded-lg border border-[var(--chat-border)] bg-transparent px-3 py-2 text-sm" />
+              <TimePicker value={time} onChange={setTime} showTimezone={false} aria-label="Reminder time" />
             </label>
           </div>
           <label className="block space-y-1 text-xs">

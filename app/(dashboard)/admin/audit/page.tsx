@@ -15,6 +15,7 @@ import EnterpriseTabs from "@/components/enterprise/EnterpriseTabs";
 import StatusBadge from "@/components/enterprise/StatusBadge";
 import { apiFetchJson } from "@/lib/apiClient";
 import { UI } from "@/lib/ui";
+import { DatePicker } from "@/components/ui/DateTimeFields";
 
 type AuditRow = {
   id: number;
@@ -232,18 +233,18 @@ export default function AdminAuditPage() {
                 placeholder="Search actor, email, or JSON"
                 className={UI.input}
               />
-              <input
-                type="date"
+              <DatePicker
                 value={fromDate}
-                onChange={(e) => setFromDate(e.target.value)}
-                className={UI.input}
+                onChange={setFromDate}
+                max={toDate || undefined}
+                placeholder="From date"
                 aria-label="From date"
               />
-              <input
-                type="date"
+              <DatePicker
                 value={toDate}
-                onChange={(e) => setToDate(e.target.value)}
-                className={UI.input}
+                onChange={setToDate}
+                min={fromDate || undefined}
+                placeholder="To date"
                 aria-label="To date"
               />
               <div className="flex flex-wrap gap-2">

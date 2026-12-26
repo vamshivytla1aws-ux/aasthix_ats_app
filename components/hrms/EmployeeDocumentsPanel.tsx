@@ -5,6 +5,7 @@ import useSWR, { useSWRConfig } from "swr";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { apiFetchJson } from "@/lib/apiClient";
 import { UI } from "@/lib/ui";
+import { DatePicker } from "@/components/ui/DateTimeFields";
 
 type Document = { id: number; file_name: string; category: string; expiry_date?: string | null };
 const categories = ["offer_letter", "id_proof", "address_proof", "experience_letter", "education_certificate", "payslip", "policy_acknowledgement"];
@@ -39,7 +40,7 @@ export default function EmployeeDocumentsPanel({ employeeId, canManage }: { empl
     {canManage && <form onSubmit={upload} className="mt-4 grid items-end gap-3 sm:grid-cols-2">
       <label className={UI.label}>Document category<select className={UI.select} value={category} onChange={event => setCategory(event.target.value)}>{categories.map(item => <option key={item} value={item}>{item.replaceAll("_", " ")}</option>)}</select></label>
       <label className={UI.label}>Choose document<input ref={input} className={UI.input} type="file" required onChange={event => setFile(event.target.files?.[0] || null)} /></label>
-      <label className={UI.label}>Expiry date (optional)<input className={UI.input} type="date" value={expiryDate} onChange={event => setExpiryDate(event.target.value)} /></label>
+      <label className={UI.label}>Expiry date (optional)<DatePicker value={expiryDate} onChange={setExpiryDate} placeholder="Select expiry date" /></label>
       <button className={UI.primaryButton} type="submit" disabled={busy || !file}>Upload document</button>
     </form>}
     {error ? <p className="mt-4" role="alert">Unable to load employee documents.</p> : !data ? <p className="mt-4">Loading documents…</p> : <div className="mt-5 space-y-3">

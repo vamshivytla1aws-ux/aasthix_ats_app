@@ -17,6 +17,7 @@ import {
 import { apiFetchJson } from "@/lib/apiClient";
 import { formatDateTimeIST, formatINR } from "@/components/candidate/profileTypes";
 import { buildDefaultBreakupForCtc, computeOfferBreakupTotals, formatIndianWhole, type OfferCtcBreakup } from "@/lib/offers/ctcBreakup";
+import { DatePicker } from "@/components/ui/DateTimeFields";
 
 type ApprovalStep = {
   id: number;
@@ -348,20 +349,21 @@ export default function CandidateOffersTab({
             </label>
             <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
               Joining Date
-              <input
-                type="date"
+              <DatePicker
                 value={form.joining_date}
-                onChange={(e) => setForm((f) => ({ ...f, joining_date: e.target.value }))}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
+                onChange={(val) => setForm((f) => ({ ...f, joining_date: val }))}
+                placeholder="Select joining date"
+                className="mt-1"
               />
             </label>
             <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
               Offer Expiry Date
-              <input
-                type="date"
+              <DatePicker
                 value={form.expiry_date}
-                onChange={(e) => setForm((f) => ({ ...f, expiry_date: e.target.value }))}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
+                onChange={(val) => setForm((f) => ({ ...f, expiry_date: val }))}
+                placeholder="Select expiry date"
+                min={form.joining_date ? undefined : undefined}
+                className="mt-1"
               />
             </label>
             <label className="text-xs font-medium text-slate-700 dark:text-slate-300">

@@ -9,6 +9,7 @@ import { useDensity } from"@/lib/useDensity";
 import ModulePageFrame from"@/components/enterprise/ModulePageFrame";
 import ModuleDataTable, { type ModuleDataTableColumn } from"@/components/enterprise/ModuleDataTable";
 import StatusBadge from"@/components/enterprise/StatusBadge";
+import { DatePicker } from "@/components/ui/DateTimeFields";
 
 type RecruiterRow = {
  user_id: number;
@@ -355,8 +356,8 @@ export default function RecruiterWorkloadPage() {
    if (to) next.set("to", to);
    setPeriod(next);
  }}>
-   <label className="text-sm">From (IST)<input className={UI.input} type="date" value={from} max={to || undefined} onChange={event => setFrom(event.target.value)} /></label>
-   <label className="text-sm">Through (IST)<input className={UI.input} type="date" value={to} min={from || undefined} onChange={event => setTo(event.target.value)} /></label>
+   <label className="text-sm">From (IST)<DatePicker value={from} max={to || undefined} onChange={setFrom} /></label>
+   <label className="text-sm">Through (IST)<DatePicker value={to} min={from || undefined} onChange={setTo} /></label>
    <button className={UI.secondaryButton} type="submit">Apply dates</button>
  </form>
  <p className="text-xs text-[var(--ats-text-muted)]">

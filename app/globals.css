@@ -426,9 +426,31 @@ html.dark .recharts-default-tooltip {
 .ats-calendar .rdp-button_next { border: 1px solid var(--ats-border); border-radius: 0.65rem; color: var(--ats-text-muted); }
 .ats-calendar .rdp-weekday { color: var(--ats-text-soft); font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; }
 .ats-calendar .rdp-day_button { border-radius: 0.65rem; font-size: 0.82rem; }
-.ats-calendar .rdp-today:not(.rdp-selected) .rdp-day_button { border: 1px solid var(--ats-primary); color: var(--ats-primary); }
-.ats-calendar .rdp-selected .rdp-day_button { border-color: var(--ats-primary); background: var(--ats-primary); color: white; }
+.ats-calendar .rdp-today:not(.rdp-selected) .rdp-day_button { border: 1px solid var(--ats-primary); color: var(--ats-primary); font-weight: 700; }
+.ats-calendar .rdp-selected .rdp-day_button { border-color: var(--ats-primary); background: var(--ats-primary); color: white; font-weight: 700; }
+.ats-calendar .rdp-range_middle .rdp-day_button { border-radius: 0; background: var(--ats-bg-panel-strong); color: var(--ats-text); }
 .ats-calendar .rdp-day_button:hover { background: var(--ats-bg-panel-strong); }
+.ats-calendar .rdp-dropdown {
+  border: 1px solid var(--ats-border);
+  border-radius: 0.5rem;
+  background: var(--ats-bg-panel);
+  color: var(--ats-text);
+  font-size: 0.82rem;
+  font-weight: 600;
+  padding: 0.2rem 0.35rem;
+}
+.ats-calendar .rdp-outside { opacity: 0.38; }
+.ats-calendar .rdp-disabled { opacity: 0.28; }
+.dark .ats-calendar .rdp-dropdown,
+[data-theme="dark"] .ats-calendar .rdp-dropdown {
+  background: #0f172a;
+  color: #f1f5f9;
+  border-color: #334155;
+}
+.dark .ats-calendar .rdp-day_button,
+[data-theme="dark"] .ats-calendar .rdp-day_button {
+  color: #e2e8f0;
+}
 
 @keyframes ats-page-enter {
   from { opacity: 0; transform: translateY(7px); }

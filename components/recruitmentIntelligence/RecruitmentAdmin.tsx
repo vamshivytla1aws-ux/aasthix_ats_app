@@ -4,6 +4,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import useSWR from "swr";
 import type { Source, SourceInput } from "@/lib/recruitmentIntelligence/sheet";
 import { endpoint, errorMessage, load, post } from "./ReportViews";
+import { DatePicker } from "@/components/ui/DateTimeFields";
 
 type Id = string | number;
 type Audience = "management" | "recruiting" | "hourly";
@@ -290,8 +291,8 @@ function DailyActivityPanel({ source }: { source: Source | null }) {
     {!data?.googleWriteEnabled && <p className="text-xs opacity-75">To enable automatic ATS → Google Sheet push, grant Editor access to the service account on your spreadsheet and set <code>RECRUITMENT_GOOGLE_WRITE_ENABLED=true</code>.</p>}
     {pushMsg && <p role="status" className="text-sm">{pushMsg}</p>}
     <div className="flex flex-wrap gap-3 text-sm">
-      <Field name="From (IST)"><input type="date" className={field} value={from} onChange={e => setFrom(e.target.value)} /></Field>
-      <Field name="To (IST)"><input type="date" className={field} value={to} onChange={e => setTo(e.target.value)} /></Field>
+      <Field name="From (IST)"><DatePicker value={from} onChange={setFrom} max={to || undefined} /></Field>
+      <Field name="To (IST)"><DatePicker value={to} onChange={setTo} min={from || undefined} /></Field>
     </div>
     {error && <p role="alert" className="text-sm">{errorMessage(error)}</p>}
     {data && <div className="overflow-x-auto">

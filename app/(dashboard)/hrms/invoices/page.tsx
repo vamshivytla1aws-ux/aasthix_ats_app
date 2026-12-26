@@ -8,6 +8,7 @@ import ModulePageFrame from "@/components/enterprise/ModulePageFrame";
 import { apiFetchJson } from "@/lib/apiClient";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { UI } from "@/lib/ui";
+import { DatePicker } from "@/components/ui/DateTimeFields";
 
 type Party = {
   name: string;
@@ -436,11 +437,10 @@ export default function HrmsClientInvoicesPage() {
           <div className="grid gap-3 md:grid-cols-6">
             <label className="text-xs font-medium text-[var(--ats-text-muted)]">
               Invoice Date
-              <input
-                type="date"
+              <DatePicker
                 value={invoiceDate}
-                onChange={(e) => setInvoiceDate(e.target.value)}
-                className={UI.input + " mt-1 text-sm"}
+                onChange={setInvoiceDate}
+                className="mt-1"
                 required
               />
             </label>
@@ -669,7 +669,7 @@ export default function HrmsClientInvoicesPage() {
                 <label>Name<input className={UI.input + " mt-1 text-xs"} name="full_name" defaultValue={editingProfile.full_name || ""} required /></label>
                 <label>Role Label (on PDF)<input className={UI.input + " mt-1 text-xs"} name="role_label" defaultValue={editingProfile.role_label || ""} required /></label>
                 <label>Monthly Billing (INR)<input className={UI.input + " mt-1 text-xs"} name="monthly_billing_inr" type="number" step="0.01" min="1" defaultValue={editingProfile.monthly_billing_inr || ""} required /></label>
-                <label>DOJ<input className={UI.input + " mt-1 text-xs"} name="date_of_joining" type="date" defaultValue={editingProfile.date_of_joining || ""} /></label>
+                <label>DOJ<DatePicker key={editingProfile.id} name="date_of_joining" defaultValue={editingProfile.date_of_joining || ""} className="mt-1" /></label>
                 <label>HSN/SAC<input className={UI.input + " mt-1 text-xs"} name="hsn_sac" defaultValue={editingProfile.hsn_sac || "998512"} required /></label>
                 <label>IGST %<input className={UI.input + " mt-1 text-xs"} name="gst_rate_percent" type="number" step="0.01" min="0" max="28" defaultValue={editingProfile.gst_rate_percent ?? 18} required /></label>
               </div>

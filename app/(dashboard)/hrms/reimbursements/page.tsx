@@ -10,6 +10,7 @@ import StatusBadge from "@/components/enterprise/StatusBadge";
 import { apiFetchJson } from "@/lib/apiClient";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { UI } from "@/lib/ui";
+import { DatePicker } from "@/components/ui/DateTimeFields";
 
 type ClaimRow = {
   id: number;
@@ -129,7 +130,7 @@ export default function ReimbursementsPage() {
               <input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="Category (travel)" className={UI.input + " text-xs"} />
               <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Description / title" className={UI.input + " md:col-span-2 text-xs"} required />
               <input type="number" min={1} step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Amount ₹" className={UI.input + " text-xs"} required />
-              <input type="date" value={incurredDate} onChange={(e) => setIncurredDate(e.target.value)} className={UI.input + " text-xs"} />
+              <DatePicker value={incurredDate} onChange={setIncurredDate} placeholder="Incurred date" aria-label="Incurred date" />
             </div>
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-3">

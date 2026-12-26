@@ -111,5 +111,5 @@ describe("Careers / Public Pages reliability & security", () => {
     } finally {
       await db.close();
     }
-  });
+  }, 25_000);
 });

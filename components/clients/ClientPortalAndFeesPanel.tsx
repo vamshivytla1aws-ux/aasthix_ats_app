@@ -6,6 +6,7 @@ import { Check, Copy, ExternalLink, Link2, Pencil, Receipt, ShieldCheck, Trash2,
 import { apiFetchJson } from "@/lib/apiClient";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import Toast from "@/components/Toast";
+import { DatePicker } from "@/components/ui/DateTimeFields";
 
 type InviteRow = { id: number; label: string; expires_at: string; revoked_at: string | null };
 type FeedbackRow = {
@@ -501,11 +502,10 @@ export default function ClientPortalAndFeesPanel({
                   className={INPUT_CLS}
                   required
                 />
-                <input
-                  type="date"
+                <DatePicker
                   value={dueDate}
-                  onChange={(e) => setDueDate(e.target.value)}
-                  className={INPUT_CLS}
+                  onChange={setDueDate}
+                  placeholder="Due date"
                   aria-label="Due date"
                 />
                 <button

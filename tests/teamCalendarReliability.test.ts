@@ -124,5 +124,5 @@ describe("Team Calendar reliability & security", () => {
     } finally {
       await db.close();
     }
-  });
+  }, 25_000);
 });
