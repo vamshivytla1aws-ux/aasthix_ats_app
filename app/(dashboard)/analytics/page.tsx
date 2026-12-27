@@ -19,6 +19,8 @@ import {
  CheckCircle2, Info, Calendar, Target, RefreshCw, ChevronDown,
 } from"lucide-react";
 import { DatePicker } from"@/components/ui/DateTimeFields";
+import ForecastTab from "@/components/analytics/ForecastTab";
+import { AnimatedTabs } from "@/components/ui/MotionPrimitives";
 
 /* ------------------------------------------------------------------ */
 /* Types */
@@ -103,7 +105,7 @@ type SourceData = {
 /* Tabs */
 /* ------------------------------------------------------------------ */
 
-const TABS = ["Overview","Recruiters","Jobs","Pipeline","Sources"] as const;
+const TABS = ["Overview","Recruiters","Jobs","Pipeline","Sources","Forecast"] as const;
 type Tab = (typeof TABS)[number];
 
 const TAB_ICONS: Record<Tab, React.ReactNode> = {
@@ -112,6 +114,7 @@ const TAB_ICONS: Record<Tab, React.ReactNode> = {
  Jobs: <Briefcase className="h-4 w-4" />,
  Pipeline: <TrendingUp className="h-4 w-4" />,
  Sources: <Target className="h-4 w-4" />,
+ Forecast: <Calendar className="h-4 w-4" />,
 };
 
 /* ------------------------------------------------------------------ */
@@ -202,26 +205,20 @@ export default function AnalyticsPage() {
  }
  >
  {/* Tab bar */}
- <div role="tablist" aria-label="Analytics sections" className="flex flex-wrap items-center gap-1 rounded-xl border border-[var(--ats-border)] bg-[var(--ats-bg-panel)] p-1 shadow-sm">
- {TABS.map((t) => (
- <button
- key={t}
- type="button"
- role="tab"
- aria-selected={tab === t}
- onClick={() => setTab(t)}
- className={[
-"inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold transition",
- tab === t
- ?"bg-[#0f766e] text-white shadow-sm"
- :"text-[var(--ats-text-muted)] hover:bg-[#f5f7f6]",
- ].join(" ")}
- >
+ <AnimatedTabs
+ layoutId="analytics-tab-pill"
+ active={tab}
+ onChange={setTab}
+ tabs={TABS.map((t) => ({
+ id: t,
+ label: (
+ <span className="inline-flex items-center gap-1.5">
  {TAB_ICONS[t]}
  {t}
- </button>
- ))}
- </div>
+ </span>
+ ),
+ }))}
+ />
 
  <div className="mt-4">
  {tab ==="Overview" && <OverviewTab qs={qs} />}
@@ -229,6 +226,7 @@ export default function AnalyticsPage() {
  {tab ==="Jobs" && <JobsTab qs={qs} />}
  {tab ==="Pipeline" && <PipelineTab qs={qs} />}
  {tab ==="Sources" && <SourcesTab qs={qs} />}
+ {tab ==="Forecast" && <ForecastTab />}
  </div>
  </ModulePageFrame>
  </AccessGate>

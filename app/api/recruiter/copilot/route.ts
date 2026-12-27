@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { hasJobTeamTable } from "@/lib/applicationVisibility";
+import { findSilverMedalists } from "@/lib/recruiter/silverMedalists";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -84,11 +85,14 @@ export async function GET() {
       [uid],
     );
 
+    const silverMedalists = await findSilverMedalists(uid, { hasTeamTable, limit: 8 });
+
     return NextResponse.json(
       {
         stuck_candidates: stuck.rows,
         open_jobs_low_pipeline: thinPipeline.rows,
         rediscovery: strongPool,
+        silver_medalists: silverMedalists,
         interviews_today: Number(interviewToday.rows[0]?.n ?? 0),
       },
       { headers: NO_STORE_HEADERS },

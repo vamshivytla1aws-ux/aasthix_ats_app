@@ -11,9 +11,13 @@ import {
   Send,
   ShieldCheck,
   ShieldOff,
+  Sparkles,
 } from "lucide-react";
+import { motion } from "framer-motion";
 import { apiFetchJson } from "@/lib/apiClient";
 import { formatDateTimeIST } from "@/components/candidate/profileTypes";
+import { triageInboundWhatsApp } from "@/lib/whatsapp/intentTriage";
+import { ATS_EASE } from "@/components/ui/MotionPrimitives";
 
 type WhatsAppTemplate = {
   id: number;
@@ -169,6 +173,19 @@ export default function CandidateWhatsAppTab({
       return val ? val : `{{${raw}}}`;
     });
   }, [activeTemplate, paramValues]);
+
+  const latestInboundTriage = useMemo(() => {
+    const msgs = data?.messages || [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].direction === "inbound") {
+        return triageInboundWhatsApp(msgs[i].body_text, {
+          candidateName,
+          jobTitle,
+        });
+      }
+    }
+    return null;
+  }, [data?.messages, candidateName, jobTitle]);
 
   async function toggleOptIn(nextOptIn: boolean) {
     setBusy(true);
@@ -338,6 +355,17 @@ export default function CandidateWhatsAppTab({
         ) : (
           data.messages.map((msg) => {
             const isOut = msg.direction === "outbound";
+            const triage = !isOut ? triageInboundWhatsApp(msg.body_text, { candidateName, jobTitle }) : null;
+            const toneClass =
+              triage?.tone === "emerald"
+                ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                : triage?.tone === "amber"
+                  ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                  : triage?.tone === "rose"
+                    ? "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+                    : triage?.tone === "sky"
+                      ? "bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300"
+                      : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300";
             return (
               <div key={msg.id} className={`flex ${isOut ? "justify-end" : "justify-start"}`}>
                 <div
@@ -351,6 +379,12 @@ export default function CandidateWhatsAppTab({
                   {msg.template_name ? (
                     <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide opacity-75">
                       Template · {msg.template_name}
+                    </div>
+                  ) : triage && triage.intent !== "general" ? (
+                    <div className="mb-1 flex items-center gap-1.5">
+                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${toneClass}`}>
+                        {triage.label}
+                      </span>
                     </div>
                   ) : null}
                   <p className="whitespace-pre-wrap break-words">{msg.body_text}</p>
@@ -368,6 +402,29 @@ export default function CandidateWhatsAppTab({
       {/* Free-form reply composer (24h window only) */}
       {canManage && data.window_open ? (
         <div className="rounded-xl border border-[var(--ats-border)] bg-[var(--ats-bg-elevated)] p-3.5">
+          {latestInboundTriage && latestInboundTriage.suggested_replies.length > 0 ? (
+            <div className="mb-2.5 space-y-1.5">
+              <div className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--ats-text-soft)]">
+                <Sparkles className="h-3 w-3 text-[#0f766e]" aria-hidden />
+                Smart replies · {latestInboundTriage.label}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {latestInboundTriage.suggested_replies.map((reply, idx) => (
+                  <motion.button
+                    key={reply}
+                    type="button"
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.18, delay: idx * 0.04, ease: ATS_EASE }}
+                    onClick={() => setReplyText(reply)}
+                    className="rounded-full border border-teal-200 bg-teal-50/70 px-3 py-1 text-left text-[11px] font-medium text-teal-900 transition hover:border-[#0f766e] hover:bg-teal-100/80 dark:border-teal-800 dark:bg-teal-950/40 dark:text-teal-200 dark:hover:bg-teal-900/50"
+                  >
+                    {reply.length > 68 ? `${reply.slice(0, 68)}…` : reply}
+                  </motion.button>
+                ))}
+              </div>
+            </div>
+          ) : null}
           <label htmlFor="wa-reply-input" className="mb-1.5 block text-xs font-semibold text-[var(--ats-text)]">
             Reply (free-form — 24h window open)
           </label>

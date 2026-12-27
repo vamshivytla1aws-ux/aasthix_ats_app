@@ -10,6 +10,7 @@ import { getOfferWithDetails, OFFER_SELECT_COLUMNS, renderOfferSnapshot } from "
 import { buildDefaultBreakupForCtc } from "@/lib/offers/ctcBreakup";
 import { getOfferBrandSettings } from "@/lib/offers/branding";
 import { getDefaultEsignProvider } from "@/lib/offers/esign";
+import { predictOfferOutcome } from "@/lib/offers/riskPredictor";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -101,6 +102,8 @@ export async function GET(request: Request) {
 
     const res = await query(
       `SELECT ${OFFER_SELECT_COLUMNS},
+              c.expected_salary AS candidate_expected_salary,
+              c.notice_period AS candidate_notice_period,
               (SELECT json_agg(json_build_object(
                 'id', s.id,
                 'step_order', s.step_order,
@@ -122,11 +125,50 @@ export async function GET(request: Request) {
       params
     );
 
-    const offers = (res.rows as Array<Record<string, unknown>>).map((row) => ({
-      ...row,
-      offer_ref: formatOfferReference(Number(row.id), row.created_at as string | null),
-      approval_steps: Array.isArray(row.approval_steps) ? row.approval_steps : [],
-    }));
+    const waByCandidate = new Map<number, { last_in: string | null; last_out: string | null }>();
+    const candidateIds = [...new Set((res.rows as Array<Record<string, unknown>>).map((r) => Number(r.candidate_id)).filter((n) => Number.isFinite(n) && n > 0))];
+    if (candidateIds.length > 0) {
+      try {
+        const waRes = await query(
+          `SELECT candidate_id,
+                  MAX(created_at) FILTER (WHERE direction = 'inbound') AS last_in,
+                  MAX(created_at) FILTER (WHERE direction = 'outbound') AS last_out
+           FROM whatsapp_messages
+           WHERE candidate_id = ANY($1::bigint[])
+           GROUP BY candidate_id`,
+          [candidateIds]
+        );
+        for (const w of waRes.rows as Array<{ candidate_id: number; last_in: string | null; last_out: string | null }>) {
+          waByCandidate.set(Number(w.candidate_id), { last_in: w.last_in, last_out: w.last_out });
+        }
+      } catch {
+        // whatsapp_messages table optional in legacy/mock setups
+      }
+    }
+
+    const offers = (res.rows as Array<Record<string, unknown>>).map((row) => {
+      const wa = waByCandidate.get(Number(row.candidate_id));
+      const risk_signal = predictOfferOutcome({
+        status: String(row.status || ""),
+        offer_kind: row.offer_kind as string | null,
+        ctc_annual: row.ctc_annual as number | string | null,
+        expected_salary: row.candidate_expected_salary as number | string | null,
+        monthly_stipend: row.monthly_stipend as number | string | null,
+        notice_period: row.candidate_notice_period as string | null,
+        sent_at: row.sent_at as string | null,
+        viewed_at: row.viewed_at as string | null,
+        signed_at: row.signed_at as string | null,
+        expiry_date: row.expiry_date as string | null,
+        last_inbound_whatsapp_at: wa?.last_in ?? null,
+        last_outbound_whatsapp_at: wa?.last_out ?? null,
+      });
+      return {
+        ...row,
+        offer_ref: formatOfferReference(Number(row.id), row.created_at as string | null),
+        approval_steps: Array.isArray(row.approval_steps) ? row.approval_steps : [],
+        risk_signal,
+      };
+    });
 
     return NextResponse.json({ offers }, { headers: NO_STORE });
   } catch (err) {

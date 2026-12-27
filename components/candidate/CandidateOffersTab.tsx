@@ -20,6 +20,7 @@ import { formatDateTimeIST, formatINR } from "@/components/candidate/profileType
 import { computeEndDateIso } from "@/lib/offers/templates";
 import { buildDefaultBreakupForCtc, computeOfferBreakupTotals, formatIndianWhole, type OfferCtcBreakup } from "@/lib/offers/ctcBreakup";
 import { DatePicker } from "@/components/ui/DateTimeFields";
+import { ScoreRing } from "@/components/ui/MotionPrimitives";
 
 type ApprovalStep = {
   id: number;
@@ -63,6 +64,12 @@ type OfferItem = {
   rendered_body: string | null;
   created_at: string;
   approval_steps: ApprovalStep[];
+  risk_signal?: {
+    accept_probability: number;
+    ghost_risk: "low" | "medium" | "high";
+    factors: string[];
+    nudges: string[];
+  };
 };
 
 type OfferTemplate = {
@@ -753,6 +760,53 @@ export default function CandidateOffersTab({
                       <Copy className="h-3 w-3" aria-hidden />
                       Copy link
                     </button>
+                  </div>
+                ) : null}
+
+                {offer.risk_signal && !["signed", "declined", "withdrawn", "expired", "rejected"].includes(offer.status) ? (
+                  <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 dark:border-slate-700 dark:bg-slate-900/60">
+                    <ScoreRing
+                      score={offer.risk_signal.accept_probability}
+                      size={48}
+                      strokeWidth={4.5}
+                      label={`${offer.risk_signal.accept_probability}%`}
+                      colorClassName={
+                        offer.risk_signal.ghost_risk === "high"
+                          ? "text-rose-500"
+                          : offer.risk_signal.ghost_risk === "medium"
+                            ? "text-amber-500"
+                            : "text-teal-500"
+                      }
+                    />
+                    <div className="min-w-0 flex-1 space-y-0.5 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-slate-900 dark:text-slate-100">
+                          Acceptance likelihood
+                        </span>
+                        <span
+                          className={[
+                            "rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase",
+                            offer.risk_signal.ghost_risk === "high"
+                              ? "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+                              : offer.risk_signal.ghost_risk === "medium"
+                                ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                                : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300",
+                          ].join(" ")}
+                        >
+                          {offer.risk_signal.ghost_risk} ghost risk
+                        </span>
+                      </div>
+                      {offer.risk_signal.nudges[0] ? (
+                        <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                          Next best move: {offer.risk_signal.nudges[0]}
+                        </p>
+                      ) : null}
+                      {offer.risk_signal.factors.length > 0 ? (
+                        <p className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+                          {offer.risk_signal.factors.join(" · ")}
+                        </p>
+                      ) : null}
+                    </div>
                   </div>
                 ) : null}
 
