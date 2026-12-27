@@ -4,6 +4,7 @@ import { getAuthAccess } from "@/lib/rbac";
 import { operationsPeriod, periodPredicate } from "@/lib/operationsPeriod";
 import { hasJobTeamTable } from "@/lib/applicationVisibility";
 import { parsePositiveInt } from "@/lib/security";
+import { findLeaveRebalanceSuggestions } from "@/lib/recruiter/leaveRebalancer";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -141,7 +142,18 @@ export async function GET(request: Request) {
       params,
     );
 
-    return NextResponse.json({ recruiters: res.rows }, { headers: NO_STORE_HEADERS });
+    const recruiters = res.rows as Array<{
+      user_id: number;
+      email: string;
+      full_name: string;
+      total_applications: number;
+      interviews_this_week: number;
+    }>;
+    const rebalance_suggestions = isLeadOrAdmin
+      ? await findLeaveRebalanceSuggestions(recruiters)
+      : [];
+
+    return NextResponse.json({ recruiters: res.rows, rebalance_suggestions }, { headers: NO_STORE_HEADERS });
   } catch (error) {
     console.error("workload GET", error);
     return NextResponse.json({ error: "Failed to load workload" }, { status: 500, headers: NO_STORE_HEADERS });

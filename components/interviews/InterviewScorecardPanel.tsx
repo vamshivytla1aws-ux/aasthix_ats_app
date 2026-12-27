@@ -2,9 +2,11 @@
 
 import React, { useEffect, useState } from "react";
 import useSWR from "swr";
-import { Lock } from "lucide-react";
+import { Lock, Sparkles } from "lucide-react";
+import { AnimatePresence, motion } from "framer-motion";
 import { apiFetchJson } from "@/lib/apiClient";
 import { dashboardFetcher } from "@/lib/swrFetcher";
+import { ATS_EASE } from "@/components/ui/MotionPrimitives";
 
 type CompetencyDef = {
   key: string;
@@ -51,6 +53,17 @@ export default function InterviewScorecardPanel({
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; tone: "success" | "warning" | "error" } | null>(null);
+  const [synthesisOpen, setSynthesisOpen] = useState(false);
+  const [synthesisLoading, setSynthesisLoading] = useState(false);
+  const [synthesis, setSynthesis] = useState<{
+    consensus: string;
+    consensus_label: string;
+    scorecards_count: number;
+    average_rating_5: number | null;
+    contradictions: string[];
+    competency_gaps: string[];
+    summary: string;
+  } | null>(null);
 
   useEffect(() => {
     setRatings({});
@@ -58,7 +71,29 @@ export default function InterviewScorecardPanel({
     setRoundLabel("");
     setRecommendation("hire");
     setFeedback(null);
+    setSynthesis(null);
+    setSynthesisOpen(false);
   }, [applicationId]);
+
+  async function loadSynthesis() {
+    if (synthesisOpen && synthesis) {
+      setSynthesisOpen(false);
+      return;
+    }
+    setSynthesisOpen(true);
+    setSynthesisLoading(true);
+    try {
+      const res = await apiFetchJson<{ synthesis: typeof synthesis }>(
+        `/api/interviews/synthesis?application_id=${encodeURIComponent(String(applicationId))}`
+      );
+      setSynthesis(res.synthesis ?? null);
+    } catch {
+      setFeedback({ text: "Could not synthesize panel evidence right now.", tone: "error" });
+      setSynthesisOpen(false);
+    } finally {
+      setSynthesisLoading(false);
+    }
+  }
 
   if (!jobId) return null;
   if (isLoading) {
@@ -148,10 +183,54 @@ export default function InterviewScorecardPanel({
             </span>
           ) : null}
         </div>
-        <span className="text-[11px] text-slate-500">
-          {data.template?.source === "saved" ? "Custom job rubric" : "Default rubric"}
-        </span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={synthesisLoading}
+            onClick={() => void loadSynthesis()}
+            className="inline-flex items-center gap-1 rounded-lg border border-teal-200 bg-teal-50/70 px-2.5 py-1 text-[11px] font-semibold text-[#0f766e] transition hover:bg-teal-100/80 disabled:opacity-50 dark:border-teal-800 dark:bg-teal-950/40 dark:text-teal-300"
+          >
+            <Sparkles className="h-3 w-3" aria-hidden />
+            {synthesisLoading ? "Synthesizing…" : "Synthesize Panel"}
+          </button>
+          <span className="text-[11px] text-slate-500">
+            {data.template?.source === "saved" ? "Custom job rubric" : "Default rubric"}
+          </span>
+        </div>
       </div>
+      <AnimatePresence initial={false}>
+        {synthesisOpen && synthesis ? (
+          <motion.div
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.18, ease: ATS_EASE }}
+            className="space-y-1.5 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 text-xs text-slate-800 dark:border-indigo-900/60 dark:bg-indigo-950/30 dark:text-slate-200"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-indigo-900 dark:text-indigo-200">
+                {synthesis.consensus_label}
+              </span>
+              {synthesis.average_rating_5 != null ? (
+                <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold tabular-nums text-indigo-800 ring-1 ring-indigo-200 dark:bg-slate-900 dark:text-indigo-200 dark:ring-indigo-800">
+                  {synthesis.average_rating_5}/5 avg · {synthesis.scorecards_count} scorecard(s)
+                </span>
+              ) : null}
+            </div>
+            <p className="text-[11px] text-slate-700 dark:text-slate-300">{synthesis.summary}</p>
+            {synthesis.contradictions.map((c, i) => (
+              <p key={i} className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                ⚠ {c}
+              </p>
+            ))}
+            {synthesis.competency_gaps.length > 0 ? (
+              <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                Gaps / variance: {synthesis.competency_gaps.join(" · ")}
+              </p>
+            ) : null}
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
       {feedback ? (
         <div
           role={feedback.tone === "error" ? "alert" : "status"}

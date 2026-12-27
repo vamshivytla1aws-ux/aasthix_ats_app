@@ -321,18 +321,79 @@ export async function rotateWebhookSecret(secretLabel = "default") {
 }
 
 export async function listSloMetrics(): Promise<SLOMetric[]> {
-  const seed = [
-    { metric_key: "api_latency_ms_p95", target_value: 350, current_value: 220, status: "healthy" },
-    { metric_key: "api_error_rate", target_value: 0.01, current_value: 0.006, status: "healthy" },
-    { metric_key: "queue_job_success_rate", target_value: 0.99, current_value: 0.972, status: "warning" },
-  ];
-  for (const metric of seed) {
+  // Derive real SLO snapshots from operational tables instead of hardcoded seed rows.
+  const nowIso = new Date().toISOString();
+  const computed: SLOMetric[] = [];
+
+  try {
+    const matchRes = await query(
+      `SELECT COUNT(*)::int AS total,
+              COUNT(*) FILTER (WHERE status = 'failed')::int AS failed,
+              ROUND((PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY latency_ms))::numeric, 1)::float8 AS p95_latency_ms
+       FROM ai_match_job_runs
+       WHERE created_at >= NOW() - INTERVAL '30 days'`
+    );
+    const row = matchRes.rows[0] as { total?: number; failed?: number; p95_latency_ms?: number | null } | undefined;
+    const total = Number(row?.total || 0);
+    const failed = Number(row?.failed || 0);
+    if (total > 0) {
+      const successRate = (total - failed) / total;
+      computed.push({
+        metric_key: "queue_job_success_rate",
+        target_value: 0.99,
+        current_value: Math.round(successRate * 1000) / 1000,
+        status: successRate >= 0.98 ? "healthy" : successRate >= 0.93 ? "warning" : "critical",
+        measured_at: nowIso,
+      });
+      if (row?.p95_latency_ms != null && Number.isFinite(Number(row.p95_latency_ms))) {
+        const p95 = Number(row.p95_latency_ms);
+        computed.push({
+          metric_key: "ai_match_latency_ms_p95",
+          target_value: 12000,
+          current_value: p95,
+          status: p95 <= 12000 ? "healthy" : p95 <= 20000 ? "warning" : "critical",
+          measured_at: nowIso,
+        });
+      }
+    }
+  } catch {
+    // ai_match_job_runs optional
+  }
+
+  try {
+    const cronRes = await query(
+      `SELECT COUNT(*)::int AS total,
+              COUNT(*) FILTER (WHERE status IN ('failed', 'error'))::int AS failed
+       FROM cron_job_runs
+       WHERE started_at >= NOW() - INTERVAL '30 days'`
+    );
+    const cRow = cronRes.rows[0] as { total?: number; failed?: number } | undefined;
+    const cTotal = Number(cRow?.total || 0);
+    const cFailed = Number(cRow?.failed || 0);
+    if (cTotal > 0) {
+      const errorRate = cFailed / cTotal;
+      computed.push({
+        metric_key: "cron_error_rate",
+        target_value: 0.01,
+        current_value: Math.round(errorRate * 10000) / 10000,
+        status: errorRate <= 0.01 ? "healthy" : errorRate <= 0.05 ? "warning" : "critical",
+        measured_at: nowIso,
+      });
+    }
+  } catch {
+    // cron_job_runs optional
+  }
+
+  for (const metric of computed) {
     await query(
       `INSERT INTO slo_metrics (metric_key, target_value, current_value, status, measured_at)
        VALUES ($1,$2,$3,$4,NOW())`,
       [metric.metric_key, metric.target_value, metric.current_value, metric.status]
-    );
+    ).catch(() => {});
   }
+
+  if (computed.length > 0) return computed;
+
   const res = await query(
     `SELECT DISTINCT ON (metric_key) metric_key, target_value, current_value, status, measured_at
      FROM slo_metrics
@@ -343,7 +404,7 @@ export async function listSloMetrics(): Promise<SLOMetric[]> {
     target_value: Number(row.target_value),
     current_value: Number(row.current_value),
     status: row.status === "critical" ? "critical" : row.status === "warning" ? "warning" : "healthy",
-    measured_at: row.measured_at ? new Date(row.measured_at).toISOString() : new Date().toISOString(),
+    measured_at: row.measured_at ? new Date(row.measured_at).toISOString() : nowIso,
   }));
 }
 
@@ -471,18 +532,73 @@ export async function listAiModels() {
   };
 }
 
-export async function recomputeDrift() {
-  const signals = [
-    { workflow_key: "hr_assistant", model_version: "gpt-4o", drift_score: 0.083, signal: { sample_size: 120 } },
-    { workflow_key: "candidate_matching", model_version: "gpt-4o-mini", drift_score: 0.117, signal: { sample_size: 85 } },
-  ];
-  for (const signal of signals) {
+export async function recomputeDrift(): Promise<DriftSignal[]> {
+  const computedSignals: Array<{
+    workflow_key: string;
+    model_version: string;
+    drift_score: number;
+    signal: Record<string, unknown>;
+  }> = [];
+
+  // 1. Candidate matching drift: absolute delta between heuristic baseline and AI rerank scores.
+  try {
+    const matchRes = await query(
+      `SELECT COUNT(*)::int AS sample_size,
+              ROUND(AVG(ABS(COALESCE(ai_rerank_score, match_score) - COALESCE(match_score_no_ai, match_score)))::numeric / 100.0, 4)::float8 AS avg_delta
+       FROM candidate_job_matches
+       WHERE updated_at >= NOW() - INTERVAL '30 days'
+         AND ai_rerank_score IS NOT NULL`
+    );
+    const mRow = matchRes.rows[0] as { sample_size?: number; avg_delta?: number | null } | undefined;
+    const sampleSize = Number(mRow?.sample_size || 0);
+    if (sampleSize > 0) {
+      computedSignals.push({
+        workflow_key: "candidate_matching",
+        model_version: "hybrid-rerank",
+        drift_score: Math.max(0, Math.min(1, Number(mRow?.avg_delta || 0))),
+        signal: { sample_size: sampleSize, metric: "mean_abs_score_delta" },
+      });
+    }
+  } catch {
+    // candidate_job_matches columns optional
+  }
+
+  // 2. AI Interview drift: share of completed AI interviews where recruiter decision disagreed with AI score bucket.
+  try {
+    const aiRes = await query(
+      `SELECT COUNT(*)::int AS sample_size,
+              COUNT(*) FILTER (
+                WHERE (overall_score >= 70 AND LOWER(COALESCE(recruiter_decision, '')) IN ('reject', 'no_hire'))
+                   OR (overall_score < 50 AND LOWER(COALESCE(recruiter_decision, '')) IN ('hire', 'strong_hire', 'shortlist'))
+              )::int AS overrides
+       FROM ai_interviews
+       WHERE updated_at >= NOW() - INTERVAL '60 days'
+         AND overall_score IS NOT NULL
+         AND recruiter_decision IS NOT NULL`
+    );
+    const aRow = aiRes.rows[0] as { sample_size?: number; overrides?: number } | undefined;
+    const sampleSize = Number(aRow?.sample_size || 0);
+    const overrides = Number(aRow?.overrides || 0);
+    if (sampleSize > 0) {
+      computedSignals.push({
+        workflow_key: "ai_interviews",
+        model_version: "evaluation-rubric",
+        drift_score: Math.round((overrides / sampleSize) * 1000) / 1000,
+        signal: { sample_size: sampleSize, overrides, metric: "ai_vs_human_override_rate" },
+      });
+    }
+  } catch {
+    // ai_interviews columns optional
+  }
+
+  for (const signal of computedSignals) {
     await query(
       `INSERT INTO ai_governance_drift_signals (workflow_key, model_version, drift_score, signal, created_at)
        VALUES ($1,$2,$3,$4::jsonb,NOW())`,
       [signal.workflow_key, signal.model_version, signal.drift_score, JSON.stringify(signal.signal)]
-    );
+    ).catch(() => {});
   }
+
   const res = await query(
     `SELECT workflow_key, model_version, drift_score, signal, created_at
      FROM ai_governance_drift_signals ORDER BY id DESC LIMIT 50`

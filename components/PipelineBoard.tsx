@@ -1050,12 +1050,15 @@ export default function PipelineBoard({
                     </div>
 
                     <Droppable droppableId={stage} ignoreContainerClipping>
-                      {(provided) => (
+                      {(provided, snapshot) => (
                         <div
                           ref={provided.innerRef}
                           {...provided.droppableProps}
                           className={[
-                            "min-h-[220px] max-h-[68vh] flex-1 overflow-y-auto overscroll-y-contain pr-0.5 touch-pan-y",
+                            "min-h-[220px] max-h-[68vh] flex-1 overflow-y-auto overscroll-y-contain rounded-xl pr-0.5 touch-pan-y transition-all duration-150",
+                            snapshot.isDraggingOver
+                              ? "bg-[#0f766e]/5 ring-2 ring-dashed ring-[#0f766e]/60 dark:bg-teal-950/30"
+                              : "",
                             cardGap,
                           ].join(" ")}
                         >

@@ -42,6 +42,19 @@ type RecruiterJobRow = {
  team_role: string;
 };
 
+type RebalanceSuggestion = {
+ from_user_id: number;
+ from_name: string;
+ leave_status: string;
+ leave_end_date: string | null;
+ urgent_interviews: number;
+ active_load: number;
+ suggested_to_user_id: number | null;
+ suggested_to_name: string | null;
+ suggested_to_load: number | null;
+ reason: string;
+};
+
 const ROLE_LABELS: Record<string, string> = {
  hiring_manager:"HM",
  recruiter:"Rec",
@@ -57,13 +70,17 @@ export default function RecruiterWorkloadPage() {
  const [period, setPeriod] = useState(() => new URLSearchParams());
  const [from, setFrom] = useState(period.get("from") ?? "");
  const [to, setTo] = useState(period.get("to") ?? "");
- const { data, error, isLoading, mutate } = useSWR<{ recruiters: RecruiterRow[] }>(
+ const { data, error, isLoading, mutate } = useSWR<{
+ recruiters: RecruiterRow[];
+ rebalance_suggestions?: RebalanceSuggestion[];
+ }>(
 `/api/recruiter/workload?${period}`,
  dashboardFetcher,
  { refreshInterval: 120_000 }
  );
 
  const recruiters = data?.recruiters ?? [];
+ const rebalanceSuggestions = data?.rebalance_suggestions ?? [];
  const [expandedUserId, setExpandedUserId] = useState<number | null>(null);
  useEffect(() => {
    const initial = new URLSearchParams(window.location.search);
@@ -364,6 +381,27 @@ export default function RecruiterWorkloadPage() {
    Application counts use the selected creation dates. Shared assignments can count toward multiple recruiters.
    {Number.isFinite(lastActivity) ? ` Latest activity: ${new Date(lastActivity).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST.` : " No application activity in this period."}
  </p>
+ {rebalanceSuggestions.length > 0 ? (
+   <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-4 dark:border-amber-800/70 dark:bg-amber-950/30">
+     <div className="text-xs font-semibold uppercase tracking-wider text-amber-900 dark:text-amber-300">
+       Leave-aware rebalance suggestions ({rebalanceSuggestions.length})
+     </div>
+     <ul className="mt-2 space-y-1.5 text-xs text-amber-950 dark:text-amber-100">
+       {rebalanceSuggestions.map((s) => (
+         <li key={s.from_user_id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200/80 bg-white/80 px-3 py-2 dark:border-amber-900/50 dark:bg-slate-900/70">
+           <span>
+             <strong>{s.from_name}</strong> is on approved leave{s.leave_end_date ? ` (until ${s.leave_end_date})` : ""} — {s.reason}
+           </span>
+           {s.suggested_to_name ? (
+             <span className="shrink-0 rounded-full bg-teal-100 px-2.5 py-0.5 font-semibold text-teal-800 dark:bg-teal-950/60 dark:text-teal-200">
+               Suggest: {s.suggested_to_name} ({s.suggested_to_load} apps)
+             </span>
+           ) : null}
+         </li>
+       ))}
+     </ul>
+   </div>
+ ) : null}
  <ModuleDataTable
  rows={recruiters}
  rowKey={(r) => r.user_id}
