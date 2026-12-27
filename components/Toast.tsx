@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useEffect } from "react";
+import { motion } from "framer-motion";
+import { ATS_EASE } from "@/components/ui/MotionPrimitives";
 
 export type ToastTone = "success" | "partial" | "blocked" | "error" | "info";
 
@@ -31,16 +33,30 @@ export default function Toast({
 
   const styles =
     variant === "success"
-      ? "border-emerald-200 text-emerald-800 bg-white"
+      ? "border-emerald-200 text-emerald-800 bg-white dark:border-emerald-800/70 dark:text-emerald-200 dark:bg-slate-900"
       : variant === "partial"
-        ? "border-amber-200 text-amber-800 bg-white"
+        ? "border-amber-200 text-amber-800 bg-white dark:border-amber-800/70 dark:text-amber-200 dark:bg-slate-900"
         : variant === "blocked" || variant === "error"
-          ? "border-rose-200 text-rose-800 bg-white"
-          : "border-sky-200 text-sky-800 bg-white";
+          ? "border-rose-200 text-rose-800 bg-white dark:border-rose-800/70 dark:text-rose-200 dark:bg-slate-900"
+          : "border-sky-200 text-sky-800 bg-white dark:border-sky-800/70 dark:text-sky-200 dark:bg-slate-900";
+
+  const barColor =
+    variant === "success"
+      ? "bg-emerald-500"
+      : variant === "partial"
+        ? "bg-amber-500"
+        : variant === "blocked" || variant === "error"
+          ? "bg-rose-500"
+          : "bg-sky-500";
 
   return (
     <div className="pointer-events-none fixed right-4 top-4 z-[var(--ats-layer-notification)] max-w-sm sm:max-w-md" aria-live="polite">
-      <div className={["pointer-events-auto rounded-2xl border px-4 py-2 shadow-sm text-sm", styles].join(" ")}>
+      <motion.div
+        initial={{ opacity: 0, x: 24, scale: 0.96 }}
+        animate={{ opacity: 1, x: 0, scale: 1 }}
+        transition={{ duration: 0.22, ease: ATS_EASE }}
+        className={["pointer-events-auto relative overflow-hidden rounded-2xl border px-4 py-2.5 shadow-lg text-sm", styles].join(" ")}
+      >
         <div className="flex items-start justify-between gap-3">
           <div>{message}</div>
           <button
@@ -58,7 +74,7 @@ export default function Toast({
             <button
               type="button"
               onClick={onAction}
-              className="rounded-lg border border-current/30 bg-white px-2.5 py-1 text-xs font-semibold transition hover:bg-slate-50"
+              className="rounded-lg border border-current/30 bg-white px-2.5 py-1 text-xs font-semibold transition hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700"
             >
               {actionLabel}
             </button>
@@ -69,7 +85,14 @@ export default function Toast({
             Ref: {requestId}
           </div>
         ) : null}
-      </div>
+        <motion.div
+          className={`absolute inset-x-0 bottom-0 h-[2px] origin-left opacity-70 ${barColor}`}
+          initial={{ scaleX: 1 }}
+          animate={{ scaleX: 0 }}
+          transition={{ duration: Math.max(0.2, autoHideMs / 1000), ease: "linear" }}
+          aria-hidden
+        />
+      </motion.div>
     </div>
   );
 }

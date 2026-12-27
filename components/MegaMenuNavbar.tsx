@@ -348,8 +348,15 @@ export default function MegaMenuNavbar() {
                     <ChevronDown className={`h-3 w-3 text-white/70 transition ${profileOpen ? "rotate-180" : ""}`} />
                   </button>
 
+                  <AnimatePresence>
                   {profileOpen && (
-                    <div className="absolute right-0 top-full z-50 mt-2 w-72 rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
+                    <motion.div
+                      initial={{ opacity: 0, y: -6, scale: 0.97 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -4, scale: 0.97 }}
+                      transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+                      className="absolute right-0 top-full z-50 mt-2 w-72 origin-top-right rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900"
+                    >
                       {/* User info header */}
                       <div className="border-b border-slate-100 px-4 py-3 dark:border-slate-700">
                         <div className="flex items-center gap-3">
@@ -469,8 +476,9 @@ export default function MegaMenuNavbar() {
                           {loading ? "Signing out…" : "Sign Out"}
                         </button>
                       </div>
-                    </div>
+                    </motion.div>
                   )}
+                  </AnimatePresence>
                 </div>
               </>
             ) : null}
@@ -554,11 +562,16 @@ export default function MegaMenuNavbar() {
               More
               <ChevronDown className={`h-3.5 w-3.5 transition ${moreOpen ? "rotate-180" : ""}`} aria-hidden />
             </button>
+            <AnimatePresence>
             {moreOpen ? (
-              <div
+              <motion.div
                 id="workspace-more-menu"
                 role="menu"
-                className="absolute left-0 top-full z-50 mt-1 min-w-[280px] rounded-lg border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-600 dark:bg-slate-900"
+                initial={{ opacity: 0, y: -5, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -4, scale: 0.97 }}
+                transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+                className="absolute left-0 top-full z-50 mt-1 min-w-[280px] origin-top-left rounded-lg border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-600 dark:bg-slate-900"
               >
                 {canViewUsage ? (
                   <>
@@ -628,8 +641,9 @@ export default function MegaMenuNavbar() {
                       </Link>
                     ))
                   : null}
-              </div>
+              </motion.div>
             ) : null}
+            </AnimatePresence>
           </div>
           ) : null}
         </div>
@@ -744,11 +758,16 @@ export default function MegaMenuNavbar() {
           </>
         )}
       </AnimatePresence>
+      <AnimatePresence>
       {shortcutsOpen ? (
-        <div
+        <motion.div
           role="dialog"
           aria-modal="true"
           aria-label="Keyboard shortcuts"
+          initial={{ opacity: 0, y: 14, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: 10, scale: 0.96 }}
+          transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
           className="fixed bottom-6 right-6 z-[150] w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
         >
           <div className="mb-2 flex items-center justify-between">
@@ -772,8 +791,9 @@ export default function MegaMenuNavbar() {
             <div className="flex justify-between"><span>Go to Chat</span><kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">G M</kbd></div>
             <div className="flex justify-between"><span>Close / Dismiss</span><kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">Esc</kbd></div>
           </div>
-        </div>
+        </motion.div>
       ) : null}
+      </AnimatePresence>
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} role={role} permissions={permissions} />
     </header>
   );

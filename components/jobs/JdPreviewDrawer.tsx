@@ -2,8 +2,10 @@
 
 import React from "react";
 import Link from "next/link";
+import { motion } from "framer-motion";
 import { Briefcase, Copy, ExternalLink, MapPin, Pencil, Sparkles, User, X } from "lucide-react";
 import ViewportPortal from "@/components/ui/ViewportPortal";
+import { ATS_EASE, ATS_SPRING } from "@/components/ui/MotionPrimitives";
 import {
   formatShortDate,
   jobDaysOpen,
@@ -34,8 +36,21 @@ export default function JdPreviewDrawer({
   return (
     <ViewportPortal onClose={onClose}>
       <div className="fixed inset-0 z-[var(--ats-layer-dialog,50)] flex justify-end" role="dialog" aria-modal="true" aria-label={`JD preview for ${job.title}`}>
-        <button type="button" className="absolute inset-0 bg-slate-950/35" aria-label="Close preview" data-viewport-close />
-        <aside className="relative z-10 flex h-full w-full max-w-xl flex-col border-l border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+        <motion.button
+          type="button"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ duration: 0.16, ease: ATS_EASE }}
+          className="absolute inset-0 bg-slate-950/35 backdrop-blur-[1px]"
+          aria-label="Close preview"
+          data-viewport-close
+        />
+        <motion.aside
+          initial={{ x: "100%" }}
+          animate={{ x: 0 }}
+          transition={ATS_SPRING}
+          className="relative z-10 flex h-full w-full max-w-xl flex-col border-l border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+        >
           <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-700">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
@@ -167,7 +182,7 @@ export default function JdPreviewDrawer({
               )}
             </div>
           </div>
-        </aside>
+        </motion.aside>
       </div>
     </ViewportPortal>
   );

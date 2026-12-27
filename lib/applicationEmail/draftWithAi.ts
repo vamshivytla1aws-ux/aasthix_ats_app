@@ -31,7 +31,7 @@ export async function draftApplicationEmailWithAi(input: {
     "\n\n## Task\n",
     guidance,
     extra,
-    '\n\nReturn a JSON object ONLY with keys "subject" and "body". Body should be plain text, suitable for email (greeting, paragraphs, sign-off). Use candidate name from context when available.',
+    '\n\nReturn a JSON object ONLY with keys "subject" and "body". Body should be plain text, suitable for email (greeting, paragraphs, sign-off). Preserve placeholders like [[CANDIDATE_NAME]] and [[RECRUITER_NAME]] verbatim whenever referring to the candidate or recruiter.',
   ].join("");
 
   try {

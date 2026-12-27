@@ -416,15 +416,15 @@ Rules:
 - If an answer is blank or too short, score it low and say why.
 - Keep the overall summary recruiter-friendly.
 
-Candidate name: ${input.fullName || "N/A"}
+Candidate: [REDACTED_TRAINEE]
 Resume context:
-${String(input.resumeText || "").slice(0, 12000)}
+${redactResumePiiForAi(String(input.resumeText || ""), { fullName: input.fullName || null }).slice(0, 12000)}
 
 Questions and internal guidance:
 ${JSON.stringify(
   input.questions.map((question) => ({
     category: question.category,
-    question: question.question,
+    question: redactResumePiiForAi(question.question, { fullName: input.fullName || null }),
     reference_answer: question.reference_answer,
     sort_order: question.sort_order,
   }))
@@ -434,8 +434,8 @@ Trainee answers:
 ${JSON.stringify(
   input.answers.map((answer) => ({
     category: answer.category,
-    question: answer.question,
-    answer: answer.answer,
+    question: redactResumePiiForAi(answer.question, { fullName: input.fullName || null }),
+    answer: redactResumePiiForAi(answer.answer, { fullName: input.fullName || null }),
     sort_order: answer.sort_order,
   }))
 )}

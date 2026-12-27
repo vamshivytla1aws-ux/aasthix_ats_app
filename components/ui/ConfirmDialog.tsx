@@ -2,6 +2,8 @@
 
 import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { motion } from "framer-motion";
+import { ATS_EASE } from "@/components/ui/MotionPrimitives";
 
 /**
  * Shared portaled confirmation (and optional text-input prompt) dialog.
@@ -58,16 +60,22 @@ export default function ConfirmDialog({
 
   return createPortal(
     <div className="fixed inset-0 z-[150]" data-ats-nested-dialog="true">
-      <div
+      <motion.div
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={{ duration: 0.14, ease: ATS_EASE }}
         className="absolute inset-0 bg-slate-950/50 backdrop-blur-[1px]"
         onClick={() => !busy && onClose()}
         aria-hidden
       />
       <div className="absolute inset-0 flex items-center justify-center p-4">
-        <div
+        <motion.div
           role="dialog"
           aria-modal="true"
           aria-labelledby="confirm-dialog-title"
+          initial={{ opacity: 0, scale: 0.96, y: 8 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          transition={{ duration: 0.18, ease: ATS_EASE }}
           className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
         >
           <h2 id="confirm-dialog-title" className="text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -111,7 +119,7 @@ export default function ConfirmDialog({
               {busy ? "Working…" : confirmLabel}
             </button>
           </div>
-        </div>
+        </motion.div>
       </div>
     </div>,
     document.body

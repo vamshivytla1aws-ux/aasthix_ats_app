@@ -1,7 +1,9 @@
 "use client";
 
 import React, { useState } from "react";
+import { motion } from "framer-motion";
 import Link from "next/link";
+import { ATS_EASE, ATS_SPRING } from "@/components/ui/MotionPrimitives";
 import { Calendar, Check, ClipboardList, Copy, ExternalLink, FileSignature, Lock, Mail, MessageCircle, Phone, Video, X } from "lucide-react";
 import { INTELLIGENCE_V3_ENABLED } from "@/lib/featureFlags";
 import { STAGES, type InterviewRoundHistoryEntry, type ScreeningTestSummary, type Stage } from "@/components/pipeline/types";
@@ -105,13 +107,19 @@ export default function PipelineApplicationDrawer({
 
   return (
     <>
-      <button
+      <motion.button
         type="button"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={{ duration: 0.16, ease: ATS_EASE }}
         className="fixed inset-0 z-[119] bg-black/35 backdrop-blur-[1px] dark:bg-black/60"
         aria-label="Close panel"
         onClick={onClose}
       />
-      <aside
+      <motion.aside
+        initial={{ x: "100%" }}
+        animate={{ x: 0 }}
+        transition={ATS_SPRING}
         className="fixed inset-y-0 right-0 z-[120] flex w-full max-w-md flex-col border-l border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-950"
         role="dialog"
         aria-modal="true"
@@ -435,7 +443,7 @@ export default function PipelineApplicationDrawer({
             </Link>
           </div>
         </div>
-      </aside>
+      </motion.aside>
     </>
   );
 }

@@ -1,6 +1,7 @@
 import { query } from "@/lib/db";
 import { applicationAccessPredicate, hasJobTeamTable } from "@/lib/applicationVisibility";
 import { candidateAccessPredicate, jobAccessPredicate } from "@/lib/dataScope";
+import { redactResumePiiForAi } from "@/lib/candidates/piiRedaction";
 
 function cap(s: string, max: number) {
   const t = s.trim();
@@ -136,20 +137,18 @@ export async function loadCandidateContext(
   );
   const apps = stageRes.rows as Array<{ stage: string; status: string; job_title: string; company: string }>;
 
+  const knownPii = { fullName: c.name, email: c.email, phone: c.phone };
   const parts = [
     `## Candidate #${c.id}`,
-    `Name: ${c.name}`,
-    c.email ? `Email: ${c.email}` : null,
-    c.phone ? `Phone: ${c.phone}` : null,
+    `Name: [CANDIDATE]`,
     c.location ? `Location: ${c.location}` : null,
-    c.job_title ? `Headline / target role: ${c.job_title}` : null,
-    c.linkedin_url ? `LinkedIn: ${c.linkedin_url}` : null,
+    c.job_title ? `Headline / target role: ${redactResumePiiForAi(c.job_title, knownPii)}` : null,
     "",
     "## Skills",
-    cap(c.skills?.trim() || "(none listed)", 8000),
+    cap(redactResumePiiForAi(c.skills?.trim() || "(none listed)", knownPii), 8000),
     "",
     "## Experience summary",
-    cap(c.experience_summary?.trim() || "(none)", 12000),
+    cap(redactResumePiiForAi(c.experience_summary?.trim() || "(none)", knownPii), 12000),
   ].filter((x) => x != null) as string[];
 
   if (apps.length > 0) {
@@ -162,7 +161,7 @@ export async function loadCandidateContext(
   if (noteRows.length > 0) {
     parts.push("", "## Recent internal notes (newest first)");
     for (const n of noteRows) {
-      parts.push(`- (${new Date(n.created_at).toISOString().slice(0, 10)}) ${cap(n.note, 400)}`);
+      parts.push(`- (${new Date(n.created_at).toISOString().slice(0, 10)}) ${cap(redactResumePiiForAi(n.note, knownPii), 400)}`);
     }
   }
 
@@ -247,6 +246,11 @@ export async function loadApplicationContext(
 
   if (!row) return { error: "not_found" };
 
+  const knownPii = {
+    fullName: row.candidate_name,
+    email: row.candidate_email,
+    phone: row.candidate_phone,
+  };
   const parts = [
     `## Application #${row.id}`,
     `Pipeline stage: ${row.stage}`,
@@ -257,11 +261,8 @@ export async function loadApplicationContext(
     "",
     "## Ownership",
     row.assigned_recruiter_name
-      ? `Assigned recruiter: ${row.assigned_recruiter_name} <${row.assigned_recruiter_email || ""}>`
+      ? `Assigned recruiter: [RECRUITER]`
       : "Assigned recruiter: (none)",
-    row.created_by_name
-      ? `Application created by: ${row.created_by_name} <${row.created_by_email || ""}>`
-      : "Application created by: (unknown)",
     "",
     "## Job",
     `Job #${row.job_id}: ${row.job_title} @ ${row.job_company} (${row.job_location})`,
@@ -272,17 +273,15 @@ export async function loadApplicationContext(
     cap(row.job_description || "(none)", Math.max(4000, Math.floor(maxChars * 0.35))),
     "",
     "## Candidate",
-    `Candidate #${row.candidate_id}: ${row.candidate_name}`,
-    row.candidate_email ? `Email: ${row.candidate_email}` : null,
-    row.candidate_phone ? `Phone: ${row.candidate_phone}` : null,
+    `Candidate #${row.candidate_id}: [CANDIDATE]`,
     row.candidate_location ? `Location: ${row.candidate_location}` : null,
-    row.candidate_headline ? `Headline: ${row.candidate_headline}` : null,
+    row.candidate_headline ? `Headline: ${redactResumePiiForAi(row.candidate_headline, knownPii)}` : null,
     "",
     "### Skills",
-    cap(row.candidate_skills?.trim() || "(none)", 6000),
+    cap(redactResumePiiForAi(row.candidate_skills?.trim() || "(none)", knownPii), 6000),
     "",
     "### Experience summary",
-    cap(row.candidate_experience_summary?.trim() || "(none)", 8000),
+    cap(redactResumePiiForAi(row.candidate_experience_summary?.trim() || "(none)", knownPii), 8000),
   ].filter((x) => x != null) as string[];
 
   return { text: cap(parts.join("\n"), maxChars) };

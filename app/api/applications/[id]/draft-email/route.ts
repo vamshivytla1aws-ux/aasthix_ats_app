@@ -3,7 +3,7 @@ import { query } from "@/lib/db";
 import { requirePermission } from "@/lib/rbac";
 import { fetchApplicationCardRow } from "@/lib/applicationCard";
 import { draftApplicationEmailWithAi, type EmailDraftIntent } from "@/lib/applicationEmail/draftWithAi";
-import { buildApplicationEmailContextBlock } from "@/lib/applicationEmail/buildContextBlock";
+import { buildApplicationEmailContextBlock, restoreEmailPlaceholders } from "@/lib/applicationEmail/buildContextBlock";
 import { checkApplicationEmailDraftRateLimit } from "@/lib/applicationEmail/rateLimit";
 
 export const runtime = "nodejs";
@@ -72,8 +72,8 @@ export async function POST(request: Request, context: { params: { id: string } }
         : null;
 
     return NextResponse.json({
-      subject: result.subject,
-      body: result.body,
+      subject: restoreEmailPlaceholders(result.subject, row),
+      body: restoreEmailPlaceholders(result.body, row),
       defaultTo,
       candidateName: row.candidate_full_name ?? null,
       jobTitle: row.job_title ?? null,

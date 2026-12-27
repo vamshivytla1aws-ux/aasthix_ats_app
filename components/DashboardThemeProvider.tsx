@@ -1,6 +1,7 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { MotionConfig } from "framer-motion";
 import {
   DASHBOARD_THEME_STORAGE_KEY,
   dashboardThemeLabel,
@@ -119,12 +120,14 @@ export function DashboardThemeProvider({ children }: { children: React.ReactNode
 
   return (
     <DashboardThemeContext.Provider value={value}>
-      <div
-        className="dashboard-root flex min-h-screen flex-col overflow-x-hidden bg-[var(--ats-bg-page)] text-[var(--ats-text)] transition-colors duration-200"
-        suppressHydrationWarning
-      >
-        {children}
-      </div>
+      <MotionConfig reducedMotion="user">
+        <div
+          className="dashboard-root flex min-h-screen flex-col overflow-x-hidden bg-[var(--ats-bg-page)] text-[var(--ats-text)] transition-colors duration-200"
+          suppressHydrationWarning
+        >
+          {children}
+        </div>
+      </MotionConfig>
     </DashboardThemeContext.Provider>
   );
 }

@@ -1,7 +1,9 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import { useRouter } from "next/navigation";
+import { ATS_EASE, ATS_SPRING_SNAPPY } from "@/components/ui/MotionPrimitives";
 import {
   Briefcase,
   Building2,
@@ -215,8 +217,6 @@ export default function CommandPalette({
     itemRefs.current[activeIndex]?.scrollIntoView({ block: "nearest" });
   }, [open, activeIndex]);
 
-  if (!open) return null;
-
   function go(href: string) {
     onClose();
     router.push(href);
@@ -259,20 +259,30 @@ export default function CommandPalette({
   }
 
   return (
-    <div
-      className="fixed inset-0 z-[150] flex items-start justify-center bg-slate-950/45 px-4 pt-20 backdrop-blur-sm"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Command palette"
-      onKeyDown={handleDialogKeyDown}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div
-        ref={dialogRef}
-        className="w-full max-w-2xl overflow-hidden rounded-2xl border border-[var(--ats-border)] bg-[var(--ats-bg-elevated)] shadow-2xl"
-      >
+    <AnimatePresence>
+      {open ? (
+        <motion.div
+          className="fixed inset-0 z-[150] flex items-start justify-center bg-slate-950/45 px-4 pt-20 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Command palette"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.14, ease: ATS_EASE }}
+          onKeyDown={handleDialogKeyDown}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) onClose();
+          }}
+        >
+          <motion.div
+            ref={dialogRef}
+            initial={{ opacity: 0, y: -12, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -8, scale: 0.97 }}
+            transition={{ duration: 0.18, ease: ATS_EASE }}
+            className="w-full max-w-2xl overflow-hidden rounded-2xl border border-[var(--ats-border)] bg-[var(--ats-bg-elevated)] shadow-2xl"
+          >
         <div className="flex items-center gap-2 border-b border-[var(--ats-border)] px-4 py-3">
           <Search className="h-4 w-4 text-[var(--ats-text-soft)]" aria-hidden />
           <input
@@ -325,18 +335,26 @@ export default function CommandPalette({
                     onMouseEnter={() => setActiveIndex(idx)}
                     onClick={() => go(item.href)}
                     className={[
-                      "flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm transition",
+                      "relative flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm transition-colors",
                       active
-                        ? "bg-[var(--ats-selection)] text-[var(--ats-primary)]"
+                        ? "text-[var(--ats-primary)]"
                         : "text-[var(--ats-text)] hover:bg-[var(--ats-bg-panel)]",
                     ].join(" ")}
                   >
-                    <span className="flex min-w-0 items-center gap-2.5">
+                    {active ? (
+                      <motion.span
+                        layoutId="cmd-active-row"
+                        transition={ATS_SPRING_SNAPPY}
+                        className="absolute inset-0 rounded-xl bg-[var(--ats-selection)]"
+                        aria-hidden
+                      />
+                    ) : null}
+                    <span className="relative z-10 flex min-w-0 items-center gap-2.5">
                       <Icon className="h-4 w-4 shrink-0 text-[var(--ats-text-soft)]" />
                       <span className="truncate font-medium">{item.label}</span>
                     </span>
                     {item.subtitle ? (
-                      <span className="max-w-[45%] shrink-0 truncate text-xs text-[var(--ats-text-soft)]">
+                      <span className="relative z-10 max-w-[45%] shrink-0 truncate text-xs text-[var(--ats-text-soft)]">
                         {item.subtitle}
                       </span>
                     ) : null}
@@ -351,7 +369,9 @@ export default function CommandPalette({
           <span>↑↓ Navigate · Enter Open · Esc Close</span>
           <span>Shortcuts: ? Help · G H/J/C/P/M</span>
         </div>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      ) : null}
+    </AnimatePresence>
   );
 }

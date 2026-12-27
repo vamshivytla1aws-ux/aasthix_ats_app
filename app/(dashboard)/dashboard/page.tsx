@@ -16,9 +16,19 @@ import {
   Sparkles,
   UsersRound,
 } from "lucide-react";
+import { AnimatePresence, motion } from "framer-motion";
 import AccessGate from "@/components/AccessGate";
 import DashboardAttendanceCard, { DASHBOARD_ATTENDANCE_KEY } from "@/components/attendance/DashboardAttendanceCard";
 import DashboardWorklist, { DASHBOARD_WORKLIST_KEY } from "@/components/DashboardWorklist";
+import {
+  AnimatedBar,
+  AnimatedCount,
+  ATS_EASE,
+  LiveDot,
+  SkeletonShimmer,
+  StaggerGroup,
+  StaggerItem,
+} from "@/components/ui/MotionPrimitives";
 import { apiFetchJson } from "@/lib/apiClient";
 import { formatInAtsTimezone } from "@/lib/timezones";
 import { UI } from "@/lib/ui";
@@ -109,7 +119,7 @@ function MetricCard({
     return (
       <Link
         href={href}
-        className={`${UI.enterprise.metricCard} block transition hover:border-[var(--ats-primary)] hover:bg-[var(--ats-bg-panel)]`}
+        className={`${UI.enterprise.metricCard} block transition-all duration-200 hover:-translate-y-0.5 hover:border-[var(--ats-primary)] hover:bg-[var(--ats-bg-panel)] hover:shadow-md`}
       >
         {body}
       </Link>
@@ -276,7 +286,7 @@ export default function DashboardPage() {
         key="jobs"
         title="Open jobs"
         href="/jobs?status=Open"
-        value={openJobs}
+        value={<AnimatedCount value={openJobs} />}
         detail={jobDetailParts.join(" · ")}
         icon={<BriefcaseBusiness className="h-5 w-5" aria-hidden />}
       />
@@ -286,7 +296,7 @@ export default function DashboardPage() {
         key="candidates"
         title="Candidate pool"
         href="/candidates"
-        value={totalCandidates}
+        value={<AnimatedCount value={totalCandidates} />}
         detail={canPipeline ? `${activeApplications} open applications` : "Accessible candidate records"}
         icon={<UsersRound className="h-5 w-5" aria-hidden />}
       />
@@ -296,7 +306,7 @@ export default function DashboardPage() {
         key="interviews"
         title="Interview stage"
         href="/pipeline?stage=Interview"
-        value={interviewLoad}
+        value={<AnimatedCount value={interviewLoad} />}
         detail={canInterviews ? `${alertSummary.upcoming} upcoming · ${alertSummary.ongoing} live` : "Active in Interview stage"}
         icon={<Clock3 className="h-5 w-5" aria-hidden />}
       />
@@ -306,7 +316,7 @@ export default function DashboardPage() {
         key="risk"
         title="At risk (SLA)"
         href="/pipeline?aging=1"
-        value={riskCount ?? "—"}
+        value={riskCount != null ? <AnimatedCount value={riskCount} /> : "—"}
         detail={
           sla
             ? `Unique stale ≥ ${sla.stale_days_threshold}d or overdue > ${sla.interview_stale_hours_threshold}h`
@@ -419,11 +429,19 @@ export default function DashboardPage() {
         {loading && !summary ? (
           <div className={`grid grid-cols-1 gap-4 md:grid-cols-2 ${kpiGridCols}`}>
             {Array.from({ length: Math.max(kpiCards.length, 2) }).map((_, i) => (
-              <div key={i} className={`${UI.enterprise.metricCard} h-32 animate-pulse bg-[var(--ats-bg-panel)]`} />
+              <div key={i} className={`${UI.enterprise.metricCard} space-y-3`}>
+                <SkeletonShimmer className="h-3 w-24 rounded" />
+                <SkeletonShimmer className="h-8 w-16 rounded-md" />
+                <SkeletonShimmer className="h-3 w-40 rounded" />
+              </div>
             ))}
           </div>
         ) : !error && kpiCards.length > 0 ? (
-          <div className={`grid grid-cols-1 gap-4 md:grid-cols-2 ${kpiGridCols}`}>{kpiCards}</div>
+          <StaggerGroup className={`grid grid-cols-1 gap-4 md:grid-cols-2 ${kpiGridCols}`}>
+            {kpiCards.map((card, i) => (
+              <StaggerItem key={i}>{card}</StaggerItem>
+            ))}
+          </StaggerGroup>
         ) : null}
 
         {!error && hasRecruitingBody ? (
@@ -448,21 +466,26 @@ export default function DashboardPage() {
                 </div>
 
                 <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                  {STAGES.map((s) => {
+                  {STAGES.map((s, idx) => {
                     const count = perStage[s];
-                    const widthPct = totalApplications > 0 && count > 0 ? Math.min(100, Math.round((count / totalApplications) * 100)) : 0;
+                    const ratio = totalApplications > 0 && count > 0 ? Math.min(1, count / totalApplications) : 0;
                     return (
                       <Link
                         key={s}
                         href={`/pipeline?stage=${encodeURIComponent(s)}`}
-                        className="rounded-xl border border-[var(--ats-border-subtle)] bg-[var(--ats-bg-panel)] p-4 transition hover:border-[var(--ats-primary)] hover:bg-[var(--ats-selection)]/35"
+                        className="rounded-xl border border-[var(--ats-border-subtle)] bg-[var(--ats-bg-panel)] p-4 transition-all duration-200 hover:-translate-y-0.5 hover:border-[var(--ats-primary)] hover:bg-[var(--ats-selection)]/35 hover:shadow-sm"
                       >
                         <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--ats-text-soft)]">{s}</div>
-                        <div className="mt-2 text-2xl font-semibold tracking-tight text-[var(--ats-text)]">{count}</div>
-                        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[var(--ats-border)]">
-                          <div
-                            className="h-full rounded-full bg-[var(--ats-primary)] transition-all"
-                            style={{ width: `${widthPct}%` }}
+                        <div className="mt-2 text-2xl font-semibold tracking-tight text-[var(--ats-text)]">
+                          <AnimatedCount value={count} />
+                        </div>
+                        <div className="mt-2">
+                          <AnimatedBar
+                            ratio={ratio}
+                            heightClassName="h-1.5"
+                            trackClassName="bg-[var(--ats-border)]"
+                            barClassName="bg-[var(--ats-primary)]"
+                            delay={idx * 0.04}
                           />
                         </div>
                       </Link>
@@ -504,12 +527,13 @@ export default function DashboardPage() {
                             {alert.candidate_full_name}
                           </span>
                           <span
-                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
                               alert.type === "ongoing"
                                 ? "bg-[color:rgb(22_116_84_/_0.14)] text-[var(--ats-success)]"
                                 : "bg-[var(--ats-selection)] text-[var(--ats-primary)]"
                             }`}
                           >
+                            {alert.type === "ongoing" ? <LiveDot className="bg-[var(--ats-success)]" /> : null}
                             {alert.type === "ongoing" ? "Live" : "Soon"}
                           </span>
                         </div>
@@ -555,7 +579,19 @@ export default function DashboardPage() {
           </div>
         ) : null}
 
-        {assistantOpen ? <HrAssistantPanel permissions={permissions} /> : null}
+        <AnimatePresence initial={false}>
+          {assistantOpen ? (
+            <motion.div
+              key="hr-assistant"
+              initial={{ opacity: 0, y: -10, scale: 0.99 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -8, scale: 0.99 }}
+              transition={{ duration: 0.22, ease: ATS_EASE }}
+            >
+              <HrAssistantPanel permissions={permissions} />
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
 
         {quickActions.length > 0 ? (
           <section className={`${UI.enterprise.elevatedCard} p-5 sm:p-6`}>
