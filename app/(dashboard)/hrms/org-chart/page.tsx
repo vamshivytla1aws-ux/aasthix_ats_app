@@ -1,11 +1,13 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import Link from "next/link";
 import useSWR from "swr";
 import { ChevronDown, ChevronRight, Network, Search } from "lucide-react";
 import AccessGate from "@/components/AccessGate";
 import ModulePageFrame from "@/components/enterprise/ModulePageFrame";
+import { ATS_EASE, SkeletonShimmer } from "@/components/ui/MotionPrimitives";
 import { dashboardFetcher } from "@/lib/swrFetcher";
 import { UI } from "@/lib/ui";
 
@@ -114,8 +116,15 @@ function OrgBranch({
           </div>
         </div>
       </div>
+      <AnimatePresence initial={false}>
       {hasChildren && !isCollapsed ? (
-        <div>
+        <motion.div
+          key="children"
+          initial={{ opacity: 0, y: -6 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -6 }}
+          transition={{ duration: 0.18, ease: ATS_EASE }}
+        >
           {node.children.map((child) => (
             <OrgBranch
               key={child.id}
@@ -126,8 +135,9 @@ function OrgBranch({
               depth={depth + 1}
             />
           ))}
-        </div>
+        </motion.div>
       ) : null}
+      </AnimatePresence>
     </div>
   );
 }
@@ -223,8 +233,10 @@ export default function OrgChartPage() {
               Failed to load organization chart.
             </div>
           ) : isLoading ? (
-            <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
-              Loading org chart…
+            <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-700 dark:bg-slate-900">
+              {[0, 1, 2, 3].map((i) => (
+                <SkeletonShimmer key={i} className={`h-14 rounded-xl ${i > 0 ? "ml-6 w-[calc(100%-1.5rem)]" : "w-full"}`} />
+              ))}
             </div>
           ) : roots.length === 0 ? (
             <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">

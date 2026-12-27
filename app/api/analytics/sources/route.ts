@@ -48,18 +48,41 @@ export async function GET(request: Request) {
       applicationParams,
     );
 
+    const offerSignedBySource = new Map<string, number>();
+    try {
+      const offerRes = await query(
+        `SELECT COALESCE(NULLIF(TRIM(a.source), ''), 'Unknown') AS source,
+                COUNT(DISTINCT o.id) FILTER (WHERE o.status = 'signed')::int AS offers_signed
+         FROM applications a
+         JOIN jobs j ON j.id = a.job_id
+         LEFT JOIN offers o ON o.application_id = a.id
+         WHERE ${jobWhere} ${dateFilter}
+         GROUP BY COALESCE(NULLIF(TRIM(a.source), ''), 'Unknown')`,
+        applicationParams,
+      );
+      for (const row of offerRes.rows as Array<{ source: string; offers_signed: number }>) {
+        offerSignedBySource.set(String(row.source), Number(row.offers_signed || 0));
+      }
+    } catch {
+      // offers table optional in older environments
+    }
+
     const sources = (srcRes.rows as Array<Record<string, unknown>>).map((r) => {
+      const source = r.source as string;
       const total = Number(r.total) || 0;
       const selected = Number(r.selected) || 0;
       const interview = Number(r.interview) || 0;
+      const offers_signed = offerSignedBySource.get(source) ?? 0;
       return {
-        source: r.source as string,
+        source,
         total,
         screening: Number(r.screening) || 0,
         interview,
         selected,
         rejected: Number(r.rejected) || 0,
+        offers_signed,
         conversion_pct: total > 0 ? Math.round((selected / total) * 100) : 0,
+        offer_conversion_pct: total > 0 ? Math.round((offers_signed / total) * 100) : 0,
         interview_pct: total > 0 ? Math.min(100, Math.round((interview / total) * 100)) : 0,
       };
     });

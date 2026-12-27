@@ -7,6 +7,8 @@ import { UI } from "@/lib/ui";
 import ModulePageFrame from "@/components/enterprise/ModulePageFrame";
 import { DatePicker, MonthYearPicker } from "@/components/ui/DateTimeFields";
 import OriginalFinanceHistory from "./OriginalFinanceHistory";
+import FinanceInsightsPanel from "./FinanceInsightsPanel";
+import { SkeletonShimmer } from "@/components/ui/MotionPrimitives";
 import {
   Card,
   Table,
@@ -144,7 +146,22 @@ export default function FinanceBooks() {
         </button>
       </Card>
     );
-  if (!data) return <p>Loading Finance…</p>;
+  if (!data) {
+    return (
+      <div className="space-y-4 p-4">
+        <SkeletonShimmer className="h-8 w-44" />
+        <div className="grid gap-3 sm:grid-cols-3">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="rounded-xl border border-[var(--ats-border)] bg-[var(--ats-bg-elevated)] p-4 space-y-2">
+              <SkeletonShimmer className="h-3 w-28" />
+              <SkeletonShimmer className="h-7 w-20" />
+            </div>
+          ))}
+        </div>
+        <SkeletonShimmer className="h-52 w-full rounded-xl" />
+      </div>
+    );
+  }
   if (!data.initialized)
     return (
       <ModulePageFrame
@@ -536,6 +553,7 @@ export default function FinanceBooks() {
       <div className="space-y-5">
         {tab === "dashboard" && (
           <>
+            <FinanceInsightsPanel />
             {originalImport ? (
               <>
                 <Card title={`Original Finance totals · ${data.range.label}`}>

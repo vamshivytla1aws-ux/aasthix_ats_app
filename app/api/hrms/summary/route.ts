@@ -3,6 +3,7 @@ import { requirePermission } from "@/lib/rbac";
 import { query } from "@/lib/db";
 import { getHrmsSchemaDiagnostics } from "@/lib/hrms/schemaDiagnostics";
 import { indiaTime } from "@/lib/recruitmentIntelligence/domain";
+import { detectHrmsAnomalies } from "@/lib/hrms/anomalyDetector";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -86,10 +87,15 @@ export async function GET() {
   const payrollStatus = payrollRun ? String(payrollRun.status || "draft") : "draft";
   const pendingTotal =
     pendingLeave + pendingCorrections + pendingWfh + pendingOnboardingExit + pendingReimbursements + pendingBankChanges;
+  const anomalies = await detectHrmsAnomalies({
+    expiringDocs30d: docsExpiringSoon,
+    missingManager,
+  });
 
   return NextResponse.json({
     operation_status: "success",
     summary: {
+      anomalies,
       pending_approvals: {
         leave: pendingLeave,
         attendance_corrections: pendingCorrections,
