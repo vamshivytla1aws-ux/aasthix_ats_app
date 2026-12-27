@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowDown, ArrowUp, ArrowUpDown, Briefcase, ExternalLink, Eye, Lock, Phone } from "lucide-react";
 import RowActionsMenu, { type RowActionItem } from "@/components/enterprise/RowActionsMenu";
+import HoverPreviewCard from "@/components/ui/HoverPreviewCard";
 import { normalizeResumeLink } from "@/lib/resumeLink";
 import { formatIstDateTimeTooltip, formatShortDate } from "@/components/jobs/jobTypes";
 
@@ -219,9 +220,40 @@ export default function CandidatesTable({
                           </span>
                         ))}
                         {skillsList.length > 2 ? (
-                          <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-500">
-                            +{skillsList.length - 2}
-                          </span>
+                          <HoverPreviewCard
+                            widthPx={340}
+                            trigger={
+                              <button
+                                type="button"
+                                className="cursor-pointer rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 transition hover:bg-teal-100 hover:text-[#0f766e] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0f766e]/40 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-teal-950/60 dark:hover:text-teal-300"
+                                aria-label={`View all ${skillsList.length} skills for ${displayName(c)}`}
+                              >
+                                +{skillsList.length - 2}
+                              </button>
+                            }
+                            content={
+                              <div>
+                                <div className="mb-2 flex items-center justify-between border-b border-slate-100 pb-1.5 dark:border-slate-800">
+                                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                    All Skills ({skillsList.length})
+                                  </span>
+                                  <span className="truncate pl-2 text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                                    {displayName(c)}
+                                  </span>
+                                </div>
+                                <div className="flex max-h-56 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                                  {skillsList.map((sk, idx) => (
+                                    <span
+                                      key={`${sk}-${idx}`}
+                                      className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                                    >
+                                      {sk}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            }
+                          />
                         ) : null}
                       </div>
                     ) : (
@@ -233,21 +265,87 @@ export default function CandidatesTable({
                   </td>
                   <td className="px-3 py-3">
                     {hasApp ? (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="max-w-[160px] truncate text-xs font-medium text-slate-800" title={c.latest_job_title || ""}>
-                          {c.latest_job_title}
-                        </span>
-                        {c.latest_stage ? (
-                          <span
-                            className={[
-                              "inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold",
-                              STAGE_BADGE[c.latest_stage] ?? STAGE_BADGE.Applied,
-                            ].join(" ")}
-                          >
-                            {c.latest_stage}
-                          </span>
-                        ) : null}
-                      </div>
+                      <HoverPreviewCard
+                        widthPx={330}
+                        trigger={
+                          <div className="flex cursor-pointer flex-wrap items-center gap-1.5 rounded-md py-0.5 transition hover:opacity-90">
+                            <span className="max-w-[160px] truncate text-xs font-medium text-slate-800 hover:text-[#0f766e] dark:text-slate-100 dark:hover:text-teal-300">
+                              {c.latest_job_title}
+                            </span>
+                            {c.latest_stage ? (
+                              <span
+                                className={[
+                                  "inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold",
+                                  STAGE_BADGE[c.latest_stage] ?? STAGE_BADGE.Applied,
+                                ].join(" ")}
+                              >
+                                {c.latest_stage}
+                              </span>
+                            ) : null}
+                          </div>
+                        }
+                        content={
+                          <div className="space-y-2.5 text-xs">
+                            <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2 dark:border-slate-800">
+                              <div className="min-w-0">
+                                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                  Latest Job / Stage
+                                </div>
+                                <div className="mt-1 text-sm font-semibold leading-snug text-slate-900 dark:text-slate-100">
+                                  {c.latest_job_title}
+                                </div>
+                                {c.applied_company_names ? (
+                                  <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                    {c.applied_company_names}
+                                  </div>
+                                ) : null}
+                              </div>
+                              {c.latest_stage ? (
+                                <span
+                                  className={[
+                                    "shrink-0 rounded-full border px-2.5 py-0.5 text-[10px] font-semibold",
+                                    STAGE_BADGE[c.latest_stage] ?? STAGE_BADGE.Applied,
+                                  ].join(" ")}
+                                >
+                                  {c.latest_stage}
+                                </span>
+                              ) : null}
+                            </div>
+                            {(() => {
+                              const allTitles = (c.applied_job_titles || "")
+                                .split(",")
+                                .map((t) => t.trim())
+                                .filter((t) => t && t !== c.latest_job_title);
+                              if (allTitles.length === 0) return null;
+                              return (
+                                <div>
+                                  <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                    Also applied to ({allTitles.length})
+                                  </div>
+                                  <ul className="max-h-32 space-y-1 overflow-y-auto text-[11px] text-slate-700 dark:text-slate-300">
+                                    {allTitles.map((t, idx) => (
+                                      <li key={`${t}-${idx}`} className="truncate">
+                                        • {t}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              );
+                            })()}
+                            {c.latest_application_id ? (
+                              <div className="flex justify-end pt-1">
+                                <Link
+                                  href={`/pipeline?application=${c.latest_application_id}`}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-[#0f766e] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0d5f59]"
+                                >
+                                  Open in Pipeline
+                                  <ExternalLink className="h-3 w-3" aria-hidden />
+                                </Link>
+                              </div>
+                            ) : null}
+                          </div>
+                        }
+                      />
                     ) : (
                       <span className="text-xs text-slate-400">No application</span>
                     )}
