@@ -118,11 +118,11 @@ export default function PipelineCard({
           {...draggableProvided.dragHandleProps}
           onClick={() => onOpenDetails(a)}
           className={[
-            "rounded-xl border bg-white shadow-sm transition-all duration-150 hover:border-slate-300 hover:shadow-md dark:bg-slate-900/70",
+            "rounded-xl border bg-white shadow-sm transition-[border-color,box-shadow,background-color] duration-150 hover:border-slate-300 hover:shadow-md dark:bg-slate-900/70",
             editable ? "border-slate-200 dark:border-slate-600" : "border-slate-200/80 bg-slate-50/60 dark:border-slate-700",
             isDragDisabled ? "cursor-pointer" : "cursor-grab active:cursor-grabbing",
             cardPad,
-            draggableSnapshot.isDragging ? "scale-[1.02] rotate-[0.6deg] ring-2 ring-[#0f766e] shadow-2xl" : "",
+            draggableSnapshot.isDragging ? "z-[150] select-none ring-2 ring-[#0f766e] shadow-2xl" : "",
             staleness?.tone === "rose"
               ? "border-rose-200"
               : staleness?.tone === "amber"
